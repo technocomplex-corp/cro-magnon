@@ -1,0 +1,7 @@
+# gitleaks configuration used by the secret-scan workflow.
+#
+# CI passes this file explicitly, so a pull request cannot weaken the scan with a
+# .gitleaks.toml at the repository root. It lives under .github/, which needs the owner's
+# review through CODEOWNERS. Any allowlist added here must be justified in the pull request.
+[extend]
+useDefault = true

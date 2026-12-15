@@ -21,10 +21,35 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Check out the repository
+      # The preset is taken from the base branch, not from the pull request, so a pull
+      # request cannot weaken the rules its own title is checked against. A change to the
+      # preset applies from the pull request after the one that merges it.
+      - name: Check out the preset from the base branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          sparse-checkout: presets/commitlint
           persist-credentials: false
+
+      # Bootstrap only: until the preset exists on the base branch, use the one of the pull
+      # request. This path is never taken once the preset is on main.
+      - name: Check out the preset from the pull request (bootstrap)
+        if: hashFiles('base/presets/commitlint/package-lock.json') == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          sparse-checkout: presets/commitlint
+          persist-credentials: false
+
+      - name: Select the preset
+        run: |
+          if [ -f base/presets/commitlint/package-lock.json ]; then
+            echo "PRESET_DIR=base/presets/commitlint" >> "$GITHUB_ENV"
+          else
+            echo "::warning::No commitlint preset on the base branch yet, using the pull request's."
+            echo "PRESET_DIR=head/presets/commitlint" >> "$GITHUB_ENV"
+          fi
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -32,7 +57,7 @@ jobs:
           node-version: 24
 
       - name: Install the commitlint preset
-        run: npm ci --prefix presets/commitlint --ignore-scripts --no-audit --no-fund
+        run: npm ci --prefix "$PRESET_DIR" --ignore-scripts --no-audit --no-fund
 
       # The title is passed through an environment variable, never interpolated into the
       # script, so a crafted title cannot inject shell commands.
@@ -40,5 +65,5 @@ jobs:
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          printf '%s\n' "$PR_TITLE" | presets/commitlint/node_modules/.bin/commitlint \
-            --config presets/commitlint/index.js --verbose
+          printf '%s\n' "$PR_TITLE" | "$PRESET_DIR/node_modules/.bin/commitlint" \
+            --config "$PRESET_DIR/index.js" --verbose

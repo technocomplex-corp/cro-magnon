@@ -65,8 +65,8 @@ infra repository, with secrets encrypted.
 
 - **Before every commit**, through a Git hook that scans the staged changes. Install it once
   per clone, as described below.
-- **In CI**, where the `secret-scan` workflow scans the full Git history on every pull request
-  and on every push to `main`. It is the check that counts: the hook only catches a leak
+- **In CI**, where the `secret-scan` workflow scans the whole history of `main` plus the
+  commits of the pull request, on every pull request and on every push to `main`. It is the check that counts: the hook only catches a leak
   earlier, before it reaches any history.
 
 The hook is managed by [pre-commit](https://pre-commit.com/) and declared in
@@ -78,12 +78,10 @@ pre-commit install        # installs the hook in .git/hooks/pre-commit
 ```
 
 pre-commit downloads and builds the pinned gitleaks version itself (Go is fetched
-automatically if missing). To scan every file of the working tree by hand:
-
-```sh
-pre-commit run gitleaks --all-files
-```
+automatically if missing). The hook scans only the staged changes; to check them without
+committing, run `pre-commit run gitleaks`.
 
 If gitleaks flags a value that is not a secret, change the content rather than silencing the
-check. If a real secret was committed, do not push: remove it from the history, rotate it, and
+check: CI ignores `.gitleaksignore` files and `gitleaks:allow` comments, and reads its
+configuration only from [`.github/gitleaks.toml`](.github/gitleaks.toml). If a real secret was committed, do not push: remove it from the history, rotate it, and
 follow [SECURITY.md](SECURITY.md) if it was already pushed.

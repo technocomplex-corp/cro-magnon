@@ -1,5 +1,5 @@
 {
-  "name": "@technocomplex-corp/commitlint-config",
+  "name": "ai-factory-commitlint-config",
   "version": "0.0.0",
   "private": true,
   "description": "Shared commitlint preset of the AI Factory: Conventional Commits for commit messages and pull request titles.",
