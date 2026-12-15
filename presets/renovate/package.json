@@ -1,0 +1,13 @@
+{
+  "name": "ai-factory-renovate-preset",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared Renovate preset of the AI Factory. This package only pins the Renovate CLI that CI uses to validate the preset.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24.22.3"
+  },
+  "devDependencies": {
+    "renovate": "45.6.3"
+  }
+}

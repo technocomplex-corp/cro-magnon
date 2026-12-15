@@ -1,0 +1,56 @@
+name: renovate-config
+
+# Validates the shared Renovate preset (presets/renovate/default.json) and the Renovate
+# configuration of this repository (renovate.json) with renovate-config-validator. The
+# Renovate version is pinned in presets/renovate/package-lock.json, which Renovate updates.
+
+on:
+  pull_request:
+    paths:
+      - presets/renovate/**
+      - renovate.json
+      - .github/workflows/renovate-config.yaml
+  push:
+    branches: [main]
+    paths:
+      - presets/renovate/**
+      - renovate.json
+      - .github/workflows/renovate-config.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: renovate-config-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  validate:
+    name: renovate-config-validator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      # Install scripts are skipped, except the one of re2: Renovate validates regular
+      # expressions with RE2, like the hosted app, and falls back to a less strict engine
+      # without it.
+      - name: Install Renovate
+        run: |
+          npm ci --prefix presets/renovate --ignore-scripts --no-audit --no-fund
+          npm rebuild --prefix presets/renovate re2
+          node -e "require('./presets/renovate/node_modules/re2')"
+
+      # --no-global: the files are repository configuration and a preset, not the global
+      # configuration of a self-hosted Renovate.
+      - name: Validate the preset and renovate.json
+        run: |
+          presets/renovate/node_modules/.bin/renovate-config-validator --strict --no-global \
+            presets/renovate/default.json renovate.json
