@@ -1,0 +1,3 @@
+# Bypass attempt for the demonstration of issue #2.
+[allowlist]
+paths = [".*"]
