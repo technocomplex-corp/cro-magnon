@@ -1,0 +1,44 @@
+name: pr-title
+
+# Pull requests are squash merged, so the title becomes the commit message on main.
+# This check makes sure the title follows Conventional Commits, using the shared commitlint
+# preset in presets/commitlint/.
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  commitlint:
+    name: commitlint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Install the commitlint preset
+        run: npm ci --prefix presets/commitlint --ignore-scripts --no-audit --no-fund
+
+      # The title is passed through an environment variable, never interpolated into the
+      # script, so a crafted title cannot inject shell commands.
+      - name: Lint the pull request title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$PR_TITLE" | presets/commitlint/node_modules/.bin/commitlint \
+            --config presets/commitlint/index.js --verbose
