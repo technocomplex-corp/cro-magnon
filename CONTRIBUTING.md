@@ -39,7 +39,8 @@ requests are not tied to an issue.
   `perf:`, `chore:`, `docs:`, `test:`, `ci:`, and `!` for a breaking change
   (for example `feat!: drop the v0 contract`).
 - Pull requests are **squash merged**: the pull request title becomes the commit message on
-  `main`, so the title must follow Conventional Commits. CI checks it.
+  `main`, so the title must follow Conventional Commits. The `pr-title` workflow checks it
+  with the shared commitlint preset in [`presets/commitlint/`](presets/commitlint/).
 - One pull request per issue. Reference the issue in the description (`Closes #<issue>`).
 - Versions follow [SemVer 2.0.0](https://semver.org/) and are computed by semantic-release:
   `feat` gives a minor version, `fix` and `perf` a patch, `!` a major; `chore`, `docs`,
@@ -57,3 +58,30 @@ External contributions are welcome. An external pull request is **untrusted cont
 This repository is public. Never commit secrets, tokens, keys, domains, IP addresses,
 internal hostnames or any value specific to one installation. Those belong in the private
 infra repository, with secrets encrypted.
+
+## Secret scanning
+
+[gitleaks](https://github.com/gitleaks/gitleaks) scans for secrets at two levels:
+
+- **Before every commit**, through a Git hook that scans the staged changes. Install it once
+  per clone, as described below.
+- **In CI**, where the `secret-scan` workflow scans the whole history of `main` plus the
+  commits of the pull request, on every pull request and on every push to `main`. It is the check that counts: the hook only catches a leak
+  earlier, before it reaches any history.
+
+The hook is managed by [pre-commit](https://pre-commit.com/) and declared in
+[`.pre-commit-config.yaml`](.pre-commit-config.yaml). To install it:
+
+```sh
+pipx install pre-commit   # or: pip install pre-commit, brew install pre-commit, uv tool install pre-commit
+pre-commit install        # installs the hook in .git/hooks/pre-commit
+```
+
+pre-commit downloads and builds the pinned gitleaks version itself (Go is fetched
+automatically if missing). The hook scans only the staged changes; to check them without
+committing, run `pre-commit run gitleaks`.
+
+If gitleaks flags a value that is not a secret, change the content rather than silencing the
+check: CI ignores `.gitleaksignore` files and `gitleaks:allow` comments, and reads its
+configuration only from [`.github/gitleaks.toml`](.github/gitleaks.toml). If a real secret was committed, do not push: remove it from the history, rotate it, and
+follow [SECURITY.md](SECURITY.md) if it was already pushed.
