@@ -8,3 +8,7 @@ content: documentation specific to one installation lives in the private infra r
 
 - [Product specification](product-spec.md): the factory's architecture, decisions and build
   plan, with a status (Decided, Proposed, Open) on every choice.
+- [Bootstrap](bootstrap.md): how a factory instance goes from an empty Kubernetes cluster to a
+  running factory, and how to test the bootstrap locally.
+- [Values contract](values-contract.md): what the private infra repository provides to this
+  repository, where, and how the factory reads it.

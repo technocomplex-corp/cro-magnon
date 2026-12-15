@@ -1,0 +1,116 @@
+# Values contract between ai-factory and infra
+
+This repository holds the generic factory; the private infra repository holds everything
+specific to one installation. This document is the contract between them: what the infra
+repository provides, where, and how the factory reads it.
+
+## Principles
+
+- **Product defaults live here**, in `values/<application>/values.yaml`. They never contain
+  instance-specific data (domains, addresses, sizes, credentials).
+- **Instance values live in infra** and are layered on top of the defaults, per Application.
+- **Infra pins the factory by release tag**: the root application and every child
+  Application read this repository at that tag.
+- **Secrets are encrypted with SOPS** in infra and decrypted by ksops in Argo CD. Helm value
+  files are plain text, so they hold no secret: a component that needs one takes it from a
+  Kubernetes Secret, deployed by a ksops-enabled kustomization.
+
+## How instance values reach the Applications
+
+Every Application rendered by [`apps/`](../apps/) is a multi-source Application:
+
+| Source | Role |
+| --- | --- |
+| The component's chart | Official chart (`chart`) or in-house chart of this repository (`path`) |
+| This repository, ref `$factory` | Default values: `values/<name>/values.yaml` |
+| The infra repository, ref `$infra` | Instance values: `<infra.valuesDir>/<name>/values.yaml` (only when `infra.enabled`) |
+
+Value files apply in that order, so instance values override the defaults. Missing value
+files are ignored: an instance overrides only what it needs.
+
+This is the multi-source lead of the issue, kept because it needs no extra tooling (no
+plugin, no ApplicationSet generator) and keeps each instance value next to its component.
+
+## What the infra repository provides
+
+```text
+<infra repository>
+├── bootstrap/
+│   └── kustomization.yaml          patches the root application (below)
+└── values/                         infra.valuesDir (default: values)
+    ├── argocd/values.yaml          instance values of the `argocd` Application
+    └── <application>/values.yaml   one directory per Application to override
+```
+
+### Root application patch
+
+The root application in [`bootstrap/root-app.yaml`](../bootstrap/root-app.yaml) is generic.
+The infra repository applies it through a kustomization that pins the factory tag and turns
+on the infra source. Example, with placeholders:
+
+```yaml
+# <infra>/bootstrap/kustomization.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  # Same tag as below. While this repository is private, use a local checkout path instead:
+  # the raw URL needs authentication.
+  - https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/v0.1.0/bootstrap/root-app.yaml
+patches:
+  - target:
+      kind: Application
+      name: root
+    patch: |-
+      - op: replace
+        path: /spec/source/targetRevision
+        value: v0.1.0
+      - op: add
+        path: /spec/source/helm/parameters/-
+        value: {name: infra.enabled, value: "true"}
+      - op: add
+        path: /spec/source/helm/parameters/-
+        value: {name: infra.repoURL, value: "git@github.com:example-org/example-infra.git", forceString: true}
+      - op: add
+        path: /spec/source/helm/parameters/-
+        value: {name: infra.targetRevision, value: main, forceString: true}
+```
+
+Applied with `kubectl apply -k <infra>/bootstrap`. Use JSON patches with `add .../-`:
+a strategic merge patch would replace the whole `parameters` list, and the root
+application needs its own `factory.*` parameters.
+
+### Parameters of the app-of-apps chart
+
+Set as Helm parameters on the root application, as above. See
+[`apps/values.yaml`](../apps/values.yaml) for the defaults.
+
+| Parameter | Default | Set by the instance |
+| --- | --- | --- |
+| `factory.repoURL` | Set by the root application from its own source | No |
+| `factory.targetRevision` | Set by the root application from its own source | No (patch the root's `targetRevision`) |
+| `infra.enabled` | `false` | `true` |
+| `infra.repoURL` | Placeholder | Yes |
+| `infra.targetRevision` | `main` | Optional |
+| `infra.valuesDir` | `values` | Optional |
+| `applications.<name>.enabled` | `true` | Optional, to turn a component off |
+| `project` | `default` | Optional |
+
+### Argo CD values
+
+Argo CD reads its own values twice, and both must agree:
+
+1. at `helm install argocd`: `--values values/argocd/values.yaml --values <infra>/<infra.valuesDir>/argocd/values.yaml`;
+2. through the `argocd` Application, from `$factory` and `$infra`.
+
+If the two differ, the `argocd` Application applies the Git version at its first sync.
+
+### Out-of-band secrets
+
+Two Secrets cannot come from Git, because Argo CD needs them to read Git. They are created
+once at bootstrap (see [bootstrap.md](bootstrap.md)) and never committed, even encrypted:
+
+| Secret (namespace `argocd`) | Contents |
+| --- | --- |
+| `sops-age` | Key `keys.txt`: the private age key of the instance |
+| `infra-repo` | Argo CD repository credentials (`argocd.argoproj.io/secret-type: repository`) for the infra repository |
+| `factory-repo` | The same for this repository, only while it is private |
