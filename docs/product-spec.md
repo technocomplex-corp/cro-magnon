@@ -190,7 +190,8 @@ Basic Memory (see [Components](#components)). The factory therefore has 2 fixed 
 | Storage | Volumes for monitoring and Basic Memory | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
 | Backup | Repositories, volumes, cluster | restic to off-site object storage (v1); Velero (target); code is hosted by the forge | **Proposed** |
 
-Renovate (**Decided**): a shared preset in a `renovate-config` repository; patch and minor
+Renovate (**Decided**): a shared preset in `presets/renovate/` of `ai-factory`, with no separate
+repository; patch and minor
 updates grouped every week; majors one by one; images and charts pinned by digest; Dependency
 Dashboard readable by the agents.
 
@@ -235,8 +236,8 @@ Guardrails (**Proposed**):
 - **Untrusted content**: Ops reads logs and issues, which may contain planted instructions; it
   acts only through pull requests, which bounds the impact.
 - **Isolation**: Dev runs code in worktrees and pods without access to production secrets.
-- **Cluster policies**: Kyverno rejects any resource outside the `factory.yaml` bounds, even
-  merged.
+- **Cluster policies**: Kyverno reports (`audit`, v1) then rejects (`enforce`, target) any
+  resource outside the `factory.yaml` bounds, even merged.
 - **Traceability**: every agent action leaves a trace in Git.
 - **Circuit breaker**: a single switch (for example scaling both agent deployments to zero
   replicas) suspends Ops and Dev without touching the workloads.
@@ -291,7 +292,8 @@ hallucination.
 
 The Argo CD rollback suspends automatic sync of the affected application: this is intended,
 otherwise Argo CD would reapply the broken version. Turning it back on is part of closing the
-incident.
+incident. Ops detects an automatic sync left disabled and raises an alert; the incident is then
+handled according to its urgency.
 
 **Degraded deployment, service still available → tuning through a pull request**
 
@@ -330,7 +332,7 @@ my-project/
 │   ├── alerts.yaml
 │   └── dashboards/
 ├── docs/runbook.md       # single source, referenced in the wiki without copying
-└── .forgejo/             # .github/ for a repository on GitHub
+└── .github/              # .forgejo/ for a repository on Forgejo (target)
     ├── workflows/
     │   ├── pr.yaml       # light CI: lint, unit tests, commitlint, secret scan
     │   ├── main.yaml     # build of the sha-<short> image, deployed to dev
@@ -372,7 +374,8 @@ live in `ai-factory/presets` and are checked by CI, not only by the agents' inst
 
 - `main` is the only permanent branch: protected, green CI required.
 - Short-lived branches named `<type>/<issue number>-<topic>`: `feat/` (Dev), `fix/` (Ops or
-  Dev), `tune/` (Ops), `chore/`, `renovate/`.
+  Dev), `tune/` (Ops), `chore/`, `docs/`, `ci/`, `test/`, `perf/` when they describe the change
+  better, and `renovate/`. [CONTRIBUTING.md](../CONTRIBUTING.md) is the reference.
 - No `develop` branch; a `release/X.Y` branch only to fix an older version still in production
   when `main` has moved too far ahead.
 - Squash merge: the pull request title becomes the commit message.
@@ -389,7 +392,8 @@ live in `ai-factory/presets` and are checked by CI, not only by the agents' inst
 
 - SemVer 2.0.0: `feat` gives a minor version, `fix` and `perf` a patch, `!` a major; `chore`,
   `docs`, `test` and `ci` do not produce a version.
-- Projects stay in `0.x` in v1.
+- Projects stay in `0.x` in v1: a breaking change (`!`) gives a minor version there, through a
+  semantic-release `releaseRules` rule (by default, it would go to `1.0.0`).
 - Pre-releases `-beta.N` then `-rc.N` (SemVer order: `1.0.0-beta.2 < 1.0.0-rc.1 < 1.0.0`).
 - Never deploy `latest`.
 
@@ -402,7 +406,7 @@ meantime.
 | --- | --- | --- | --- |
 | Pull request opened or updated | Light CI: lint, unit tests, commitlint, secret scan | None | None |
 | Merge to `main` | Build | Image `sha-<short>` | `dev`, automatically |
-| Pre-release, on demand | semantic-release + heavy pipeline | Image and chart `X.Y.Z-rc.N` | `staging` |
+| Pre-release, on demand | semantic-release + heavy pipeline | Image and chart `X.Y.Z-rc.N` | `dev` (no staging in v1) |
 | Release, scheduled or on demand | semantic-release + heavy pipeline (multi-architecture, end-to-end tests; target: cosign and SBOM) | Image `X.Y.Z`, `X.Y`, `X`; chart `X.Y.Z` | `prod`, through a Renovate pull request in `infra` merged by the owner |
 
 Going to production remains a pull request: Renovate detects the new version in `infra`, Ops
@@ -410,8 +414,8 @@ reviews, the owner merges, Argo CD deploys.
 
 **Merging pull requests (Proposed)**
 
-- GitHub (v1): automatic merge (auto-merge) as soon as the tests pass and the pull request is
-  approved.
+- GitHub (v1): automatic merge (auto-merge) as soon as the tests pass and the owner has
+  approved the pull request (mode A).
 - Merge queue only if pull requests pile up: native on GitHub, gitea-mq on the Forgejo side.
 - Fewer pull requests at the source: Dev delivers one pull request per issue, Renovate groups
   its updates every week.
@@ -479,7 +483,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Forge | GitHub, dedicated organization | Forgejo in the cluster for projects |
 | Policies | A few Kyverno rules in `audit` | Full policies in `enforce` |
 | Images | Unsigned | cosign signature, SBOM |
-| Backup | Nightly dump + restic | Scheduled Velero, PBS, regular restore tests |
+| Backup | Nightly restic to off-site object storage (code stays on GitHub) | Scheduled Velero, PBS, regular restore tests |
 
 Non-negotiable from v1: everything in Git and deployed by Argo CD; one account and minimal RBAC
 per agent; Helm values separated per environment; separation between public and private
