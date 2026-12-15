@@ -32,21 +32,17 @@ if grep -q "$expected" "$work/secret.enc.yaml"; then
   exit 1
 fi
 
-# Build it inside the repo-server, with the same flags as Argo CD (argocd-cm).
-pod="$(kubectl -n "$namespace" get pods -l app.kubernetes.io/component=repo-server \
-  -o jsonpath='{.items[0].metadata.name}')"
+# Build it inside the repo-server, with the same flags as Argo CD (argocd-cm). Wait for
+# any rollout first (for example after Argo CD adopted its release); `kubectl exec` on the
+# Deployment then picks an active pod. Everything runs in one exec, so in one pod.
+kubectl -n "$namespace" rollout status deployment/argocd-repo-server --timeout=5m
 build_options="$(kubectl -n "$namespace" get configmap argocd-cm \
   -o jsonpath='{.data.kustomize\.buildOptions}')"
-kubectl -n "$namespace" exec "$pod" -c repo-server -- rm -rf /tmp/ksops-test
-kubectl -n "$namespace" exec "$pod" -c repo-server -- mkdir -p /tmp/ksops-test
-for f in kustomization.yaml secret-generator.yaml secret.enc.yaml; do
-  kubectl -n "$namespace" exec -i "$pod" -c repo-server -- \
-    sh -c "cat > /tmp/ksops-test/$f" < "$work/$f"
-done
-# shellcheck disable=SC2086 # build options are a list of flags
-output="$(kubectl -n "$namespace" exec "$pod" -c repo-server -- \
-  kustomize build $build_options /tmp/ksops-test)"
-kubectl -n "$namespace" exec "$pod" -c repo-server -- rm -rf /tmp/ksops-test
+tar -C "$work" -cf "$work/ksops-test.tar" kustomization.yaml secret-generator.yaml secret.enc.yaml
+# shellcheck disable=SC2016 # expanded inside the pod
+output="$(kubectl -n "$namespace" exec -i deployment/argocd-repo-server -c repo-server -- \
+  sh -c 'dir=$(mktemp -d) && tar -xf - -C "$dir" && kustomize build $1 "$dir"; rc=$?; rm -rf "$dir"; exit $rc' \
+  sh "$build_options" < "$work/ksops-test.tar" || true)"
 
 if printf '%s\n' "$output" | grep -q "value: $expected"; then
   echo "OK: ksops decrypted the test secret in the repo-server"

@@ -15,8 +15,8 @@ kubeconform_args=(
   # The default schema catalog has no schema for CRDs themselves.
   -skip CustomResourceDefinition
   -schema-location default
-  # Schemas of custom resources (Argo CD Application, ...).
-  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+  # Schemas of custom resources (Argo CD Application, ...), pinned to a commit.
+  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/d2e317b7e8745be8edec578f8fab731be1a4a345/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 )
 
 echo "==> Root application"
@@ -44,12 +44,12 @@ for name in $(yq '.applications | to_entries | .[] | select(.value.enabled) | .k
     version="$(yq '.chart.version' <<<"$app")"
     echo "--> $name: $chart $version from $repo"
     helm template "$release" "$chart" --repo "$repo" --version "$version" \
-      --namespace "$namespace" --include-crds "${values[@]}" > "$out/$name.yaml"
+      --namespace "$namespace" --include-crds ${values[@]+"${values[@]}"} > "$out/$name.yaml"
   else
     path="$(yq '.path' <<<"$app")"
     echo "--> $name: $path"
     helm template "$release" "$root/$path" --namespace "$namespace" --include-crds \
-      "${values[@]}" > "$out/$name.yaml"
+      ${values[@]+"${values[@]}"} > "$out/$name.yaml"
   fi
   kubeconform "${kubeconform_args[@]}" "$out/$name.yaml"
 done
@@ -58,8 +58,8 @@ echo "==> Image versions"
 # Every image must carry an explicit tag or digest, never `latest`.
 images="$(yq -N '.. | select(has("image")) | .image | select(tag == "!!str")' "$out"/*.yaml | sort -u)"
 printf '%s\n' "$images" | sed 's/^/    /'
-bad="$(printf '%s\n' "$images" | grep -Ev '(:[^/:@]+|@sha256:[0-9a-f]{64})$' || true)"
-bad+="$(printf '%s\n' "$images" | grep -E ':latest(@|$)' || true)"
+bad="$(printf '%s\n' "$images" \
+  | grep -E -e ':latest(@|$)' -e '^[^@]*/[^/:@]+$' -e '^[^/:@]+$' || true)"
 if [[ -n "$bad" ]]; then
   echo "FAIL: images without a pinned version:" >&2
   printf '%s\n' "$bad" >&2

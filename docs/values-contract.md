@@ -53,7 +53,8 @@ on the infra source. Example, with placeholders:
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  # Same tag as below.
+  # Same tag as below. While this repository is private, use a local checkout path instead:
+  # the raw URL needs authentication.
   - https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/v0.1.0/bootstrap/root-app.yaml
 patches:
   - target:
@@ -98,7 +99,7 @@ Set as Helm parameters on the root application, as above. See
 
 Argo CD reads its own values twice, and both must agree:
 
-1. at `helm install argocd`: `--values values/argocd/values.yaml --values <infra>/values/argocd/values.yaml`;
+1. at `helm install argocd`: `--values values/argocd/values.yaml --values <infra>/<infra.valuesDir>/argocd/values.yaml`;
 2. through the `argocd` Application, from `$factory` and `$infra`.
 
 If the two differ, the `argocd` Application applies the Git version at its first sync.
@@ -112,3 +113,4 @@ once at bootstrap (see [bootstrap.md](bootstrap.md)) and never committed, even e
 | --- | --- |
 | `sops-age` | Key `keys.txt`: the private age key of the instance |
 | `infra-repo` | Argo CD repository credentials (`argocd.argoproj.io/secret-type: repository`) for the infra repository |
+| `factory-repo` | The same for this repository, only while it is private |

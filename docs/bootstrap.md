@@ -28,7 +28,7 @@ deployed at `latest`.
 ## Prerequisites
 
 - A Kubernetes cluster and a `kubectl` context pointing at it.
-- `helm` (v3.8 or later).
+- `helm`: CI tests Helm v4 (`HELM_VERSION` in `.github/workflows/bootstrap.yaml`).
 - The private age key of the instance (see [Secrets](#secrets-sops-age-and-ksops)).
 - While this repository is private: a read-only token or deploy key for it.
 
@@ -47,13 +47,21 @@ kubectl -n argocd create secret generic infra-repo \
   --from-literal=url=<infra repository URL> \
   --from-file=sshPrivateKey=<path/to/deploy-key>
 kubectl -n argocd label secret infra-repo argocd.argoproj.io/secret-type=repository
+# Only while this repository is private: the same kind of Secret for it.
+kubectl -n argocd create secret generic factory-repo \
+  --from-literal=type=git \
+  --from-literal=url=https://github.com/technocomplex-corp/cro-magnon.git \
+  --from-literal=username=x-access-token \
+  --from-literal=password=<read-only token>
+kubectl -n argocd label secret factory-repo argocd.argoproj.io/secret-type=repository
 
 # 1. Argo CD: same chart version as apps/values.yaml (applications.argocd.chart.version),
-#    product defaults first, then the instance values.
+#    product defaults first, then the instance values (omit the second --values if the
+#    instance does not override Argo CD).
 helm install argocd argo-cd --repo https://argoproj.github.io/argo-helm \
   --version 10.20.12 --namespace argocd \
   --values values/argocd/values.yaml \
-  --values <infra checkout>/values/argocd/values.yaml
+  --values <infra checkout>/<infra.valuesDir>/argocd/values.yaml
 
 # 2. Root application, patched by the infra repository (pinned tag, infra repository).
 kubectl apply -k <infra checkout>/bootstrap
