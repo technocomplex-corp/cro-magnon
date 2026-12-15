@@ -34,7 +34,11 @@ env:
   SOPS_SHA256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
   AGE_VERSION: v1.4.0
   AGE_SHA256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
+  # Renovate updates the versions annotated with `# renovate:`. Versions paired with a
+  # checksum are updated by hand, together with their checksum.
+  # renovate: datasource=github-releases depName=helm/helm
   HELM_VERSION: v4.3.3
+  # renovate: datasource=github-releases depName=kubernetes-sigs/kind
   KIND_VERSION: v0.33.0
 
 jobs:
