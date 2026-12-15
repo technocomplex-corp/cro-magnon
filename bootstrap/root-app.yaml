@@ -1,0 +1,40 @@
+# Root application of the factory (app of apps).
+#
+# Applied once, after `helm install argocd` (see docs/bootstrap.md):
+#   kubectl apply -f bootstrap/root-app.yaml
+# It renders the chart in apps/, which holds one Application per component, Argo CD
+# itself included.
+#
+# This file is generic. An instance pins the factory version and plugs in its infra
+# repository by patching this file from the infra repository (see
+# docs/values-contract.md); it never edits it here.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+  namespace: argocd
+  # No resources finalizer: deleting the root application never deletes the factory.
+spec:
+  project: default
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  source:
+    repoURL: https://github.com/technocomplex-corp/cro-magnon.git
+    # An instance pins a release tag here.
+    targetRevision: main
+    path: apps
+    helm:
+      # Child Applications read this repository at the same URL and revision as the
+      # root application. Argo CD substitutes these build environment variables.
+      parameters:
+        - name: factory.repoURL
+          value: $ARGOCD_APP_SOURCE_REPO_URL
+          forceString: true
+        - name: factory.targetRevision
+          value: $ARGOCD_APP_SOURCE_TARGET_REVISION
+          forceString: true
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true

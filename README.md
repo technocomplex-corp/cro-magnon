@@ -34,7 +34,7 @@ A new factory instance installs on an existing Kubernetes cluster in two steps:
 2. `kubectl apply -f bootstrap/root-app.yaml`: Argo CD then deploys everything else,
    including itself.
 
-These steps are the target; the bootstrap is not written yet.
+See [docs/bootstrap.md](docs/bootstrap.md) for the full procedure and the local test.
 
 ## Layout
 
@@ -48,6 +48,7 @@ These steps are the target; the bootstrap is not written yet.
 | [`presets/`](presets/) | Shared presets (Renovate, semantic-release, commitlint) |
 | [`template/`](template/) | The Copier template every project is generated from |
 | [`docs/`](docs/) | Factory documentation |
+| [`test/`](test/) | Tests of the factory itself (for example the bootstrap) |
 
 ## Contributing and security
 

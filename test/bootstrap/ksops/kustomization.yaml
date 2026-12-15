@@ -1,0 +1,6 @@
+# ksops test fixture. secret.enc.yaml is generated at test time with a throwaway age key
+# (see test/bootstrap/ksops-test.sh): no secret, even encrypted, is committed.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+generators:
+  - secret-generator.yaml
