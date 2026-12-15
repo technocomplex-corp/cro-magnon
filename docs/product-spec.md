@@ -215,18 +215,25 @@ validated by the owner. Ops notifies the owner by instant messaging, through the
 | Merge to `main` | No | Depending on the validation mode | No | Yes | No |
 | Change agents, protections, policies | No | No | No | Yes | No |
 
-**Validation flow (Open, to adjust with use).** Two modes, the first one to start with:
+**Validation flow (Decided: mode B from the start, with a rollback process).** Two modes: B for
+low-risk categories, A for everything else:
 
-- **Mode A, start (Proposed)**: cross-review by the agents, then human validation. A Dev pull
+- **Mode A, default (Decided)**: cross-review by the agents, then human validation. A Dev pull
   request is reviewed by Ops (operability: alerts, SLOs, `factory.yaml` bounds); an Ops pull
   request is reviewed by Dev (code: tests, consistency); a Renovate pull request is reviewed by
   Ops alone, since CI and the preview already cover the essentials. A required CI step
   `agents-approved` turns green when the required agent has approved. The pull request then
   waits for the owner's approval, the only approver that counts for merging to `main`.
-- **Mode B, evolution (Open)**: Dev merges some categories alone after Ops approval: Renovate
-  patch and minor updates, Ops fixes and tuning within the `factory.yaml` bounds, its own
-  non-production pull requests and the docs. The scope is checked by CI (labels, changed paths,
+- **Mode B, low-risk categories (Decided, list Proposed)**: Dev merges some categories alone
+  after Ops approval: Renovate patch and minor updates, Ops fixes and tuning within the
+  `factory.yaml` bounds, its own non-production pull requests and the docs. The scope is checked by CI (labels, changed paths,
   bounds), not by the agent's instructions.
+- **Mode B rollback (Decided, details Proposed)**: every pull request merged without the owner
+  must be quick to revert. Squash merge gives a single commit to revert. After the deployment,
+  Ops watches the SLOs during `health.observe_after_deploy`; if they degrade, Ops opens a revert
+  pull request, which itself falls under mode B, and notifies the owner by instant messaging. If
+  the service is down, the emergency mode applies (Argo CD rollback). Mode B is enabled only
+  once this rollback has been tested end to end.
 
 Models (**Proposed**): Ops and Dev may run on different models, which limits shared errors in
 cross-review; the choice is specific to the instance.
@@ -549,7 +556,8 @@ Order **Proposed**; each phase is deployable and testable on its own.
 
 Points still to decide.
 
-- [ ] Validation mode: stay in mode A, or move to mode B, and for which categories?
+- [ ] Validation mode: exact list of the mode B categories, and testing the rollback before
+  enabling it.
 - [ ] LLM wiki tool: Basic Memory chosen for the trial; to check: simultaneous remote access by
   several agents (MCP over HTTP) and a real need for web rendering.
 - [ ] How Dev receives its work: how Orca concretely implements the refinement session and the
