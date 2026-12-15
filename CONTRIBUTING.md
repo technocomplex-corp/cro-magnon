@@ -27,7 +27,11 @@ Branches are named `<type>/<issue>-<topic>`, for example `feat/12-preview-namesp
 | `renovate/` | Dependency updates (Renovate only) |
 
 Other Conventional Commits types (`docs/`, `ci/`, `test/`, `perf/`) may be used when they
-describe the change better.
+describe the change better. `tune` is a branch type only: the pull request title of a `tune/`
+branch uses a standard Conventional Commits type.
+
+Renovate is the exception: it names its own branches `renovate/<dependency>` and its pull
+requests are not tied to an issue.
 
 ## Commits and pull request titles
 

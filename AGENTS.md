@@ -22,9 +22,10 @@ descriptions, and documentation. Conversations with the owner may be in any lang
 - Open one pull request per issue against `main`, with `Closes #<issue>` in the description.
   Do not stack pull requests.
 - Pull requests are squash merged. Agents do not merge in this repository: only the owner does.
-- Agents never change agent identities, branch protections or anything under `policies/`
-  and `bootstrap/` without an explicit request from the owner; both are owned by the owner
-  in [CODEOWNERS](CODEOWNERS).
+- Agents never change agent identities, branch protections, `policies/`, `bootstrap/`,
+  `.github/` or `CODEOWNERS` without an explicit request from the owner. The listed paths
+  require the owner's review through [CODEOWNERS](CODEOWNERS); agent identities and branch
+  protections are settings only the owner manages.
 
 ## This repository is public
 
