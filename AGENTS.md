@@ -6,7 +6,9 @@ Human contributors follow the same rules, described in [CONTRIBUTING.md](CONTRIB
 ## Read first
 
 1. Read [`docs/`](docs/) before making a change: it holds the factory's specification and
-   decisions.
+   decisions, starting with the [product specification](docs/product-spec.md). Apply its
+   statuses: **Decided** (apply it), **Proposed** (default: say so and offer a better
+   alternative if any), **Open** (ask the owner before building on it).
 2. Read the `README.md` of the directory you are changing.
 3. Read the issue you are working on fully, including its acceptance criteria.
 

@@ -1,0 +1,572 @@
+# AI Factory: technical architecture (product specification)
+
+A context brief for building a self-hosted AI factory: a Kubernetes cluster where an Ops agent
+watches, a Dev agent builds, a GitOps tool deploys, and where the factory and some projects are
+published on a public Git host. Nothing is frozen: this brief will be reworked. It stays
+generic: anything specific to one installation (hypervisor, cluster creation, network, keys,
+accounts) belongs in the instance specification, which lives in the private infra repository.
+
+This document is the English translation of the owner's product specification. In this
+repository, `ai-factory` is the role of `cro-magnon`, and `infra` is the private infra
+repository (see the [README](../README.md#repositories)).
+
+## Contents
+
+- [How to read this brief](#how-to-read-this-brief)
+- [Goal and principles](#goal-and-principles)
+- [Overview](#overview)
+- [Technical foundation](#technical-foundation)
+- [Components](#components)
+- [Ops and Dev agents](#ops-and-dev-agents)
+- [Workflows](#workflows)
+- [Repository template and factory.yaml](#repository-template-and-factoryyaml)
+- [Repository standard and releases](#repository-standard-and-releases)
+- [Public publication and backup](#public-publication-and-backup)
+- [v1 and target](#v1-and-target)
+- [Prerequisites and success criteria](#prerequisites-and-success-criteria)
+- [Build plan](#build-plan)
+- [Open questions](#open-questions)
+- [Sources](#sources)
+
+## How to read this brief
+
+This brief describes a direction, not a contract. Every choice carries a status:
+
+| Status | Meaning | What a coding agent does |
+| --- | --- | --- |
+| **Decided** | Direction chosen by the owner, open to revision | Apply it; report it if it causes a problem instead of working around it |
+| **Proposed** | Suggestion not yet validated | Use it as the default, but say so and propose an alternative if a better one exists |
+| **Open** | Not decided yet | Ask the owner before building on it |
+
+The French source uses *Retenu* (**Decided**), *Proposé* (**Proposed**) and *Ouvert*
+(**Open**).
+
+Working rules:
+
+- **v1 first**: build clean but simple; a shortcut is acceptable if it is reversible (see
+  [v1 and target](#v1-and-target)).
+- **Everything in Git**: no configuration is applied by hand on the cluster; everything goes
+  through the repository and Argo CD.
+- **Public versus private**: never write a secret, an internal address or a value specific to
+  one installation in the public `ai-factory` repository.
+- **English in repositories**: everything written in a repository is in English (code, comments,
+  commit messages, pull request titles, docs, `AGENTS.md`, wiki notes). Conversations with the
+  agents may be in any language.
+- **Small steps**: one phase of the plan at a time, each deployable and testable on its own.
+- **Keep this brief up to date** when a decision changes, or propose to the owner to do so.
+
+Names: **Ops** is the operator agent (Hermes Agent), **Dev** is the builder agent (Orca
+server), and **the owner** is the human who states needs, validates and merges.
+
+## Goal and principles
+
+Goal: a self-hosted software factory where agents develop, watch and maintain projects, under
+human control, ready to scale later. The factory itself is an open source project published on
+a public Git host, like the projects it produces (repositories, images, games, websites).
+
+Principles (**Decided**):
+
+1. **Git is the source of truth**: every change goes through a pull request, including a
+   parameter change in production.
+2. **Only the GitOps tool deploys**: no agent has write access to the cluster outside its own
+   work namespaces, except the Ops emergency mode, validated by the owner (see
+   [Workflows](#workflows)).
+3. **Separation of roles**: Ops observes and proposes, Dev builds, the owner validates.
+4. **Standardized repositories**: every repository follows a template and declares its contract
+   in `factory.yaml`.
+5. **Publication and backup from the start**: they are a building block of phase 1, not an
+   option.
+6. **Clean, with reversible shortcuts**: redundancy, advanced security and heavy tooling come
+   after v1, without a rewrite.
+
+## Overview
+
+Agents write only through pull requests on the forge (GitHub in v1); Argo CD is the only
+deployer. What leaves the cluster takes two paths: publication, after a secret scan, and the
+encrypted backup.
+
+```mermaid
+flowchart LR
+    owner(["Owner"])
+
+    subgraph forge["Forge (GitHub in v1)"]
+        repos["Repositories: ai-factory, infra, projects"]
+        prs["Issues and pull requests"]
+    end
+
+    subgraph cluster["Kubernetes cluster"]
+        ops["Ops agent (Hermes Agent)"]
+        dev["Dev agent (Orca server)"]
+        argocd["Argo CD (only deployer)"]
+        monitoring["Monitoring (VictoriaMetrics, VictoriaLogs, Grafana)"]
+        wiki["LLM wiki (Basic Memory)"]
+        workloads["Workloads: dev and prod namespaces"]
+    end
+
+    subgraph outside["Outside the cluster"]
+        scan{"Secret scan"}
+        public["Public Git, images, sites"]
+        backup[("Encrypted off-site backup")]
+    end
+
+    owner -- "needs, reviews, merges" --> prs
+    ops -- "issues and pull requests only" --> prs
+    dev -- "issues and pull requests only" --> prs
+    prs -- "merge" --> repos
+    repos -- "Argo CD reads Git" --> argocd
+    argocd -- "deploys" --> workloads
+    workloads -- "metrics and logs" --> monitoring
+    monitoring -- "alerts" --> ops
+    ops -- "notifications" --> owner
+    ops <-- "MCP" --> wiki
+    dev <-- "MCP" --> wiki
+    repos --> scan
+    scan -- "clean" --> public
+    repos --> backup
+    wiki --> backup
+```
+
+## Technical foundation
+
+The factory runs on Kubernetes (**Decided**): a single declarative API, native GitOps and
+fine-grained permissions per agent. It installs on an existing Kubernetes cluster; creating
+that cluster is specific to each instance and outside the product.
+
+| Layer | Choice | Status |
+| --- | --- | --- |
+| Cluster | Existing Kubernetes provided by the instance; Talos Linux recommended (immutable, driven by API) | **Decided** |
+| Deployment | Argo CD as "app of apps" | **Decided** |
+| Packaging | Official charts for third-party tools plus our own values; in-house Helm charts only for our own building blocks (Ops, Dev, and Basic Memory if it has no official chart) | **Proposed** |
+| Policies | Kyverno (or OPA Gatekeeper) to enforce the guardrails on the cluster side | **Proposed** |
+
+**No single umbrella Helm chart** (**Proposed**): the factory assembles tools that already have
+their chart. An umbrella chart nests the values, handles CRDs and installation order poorly, and
+ties the fate of all components together. Argo CD deploys one application per component,
+ordered by sync waves (CRDs and cert-manager, then the factory tools, then the agents).
+
+Target installation, for any new factory instance:
+
+1. `helm install argocd`: the only manual installation.
+2. `kubectl apply -f bootstrap/root-app.yaml`: Argo CD deploys everything else, including
+   itself.
+
+Two repositories hosted outside the cluster (**Decided** for `ai-factory`, **Proposed** for
+`infra`): Argo CD reads them directly, which avoids the chicken-and-egg problem. The cluster
+can be rebuilt from scratch even if an internal forge is lost. In v1, the forge is GitHub
+(**Decided**); Forgejo remains the target for hosting projects inside the cluster, never the
+factory. External repositories live in a dedicated GitHub organization (**Decided**).
+`ai-factory` is a monorepo (**Decided**): the factory code, shared presets (`presets/`) and the
+project template (`template/`, generated with Copier, which can also update existing projects).
+It carries a single version for the whole factory. The wiki no longer has a repository: it is
+Basic Memory (see [Components](#components)). The factory therefore has 2 fixed repositories:
+`ai-factory` and `infra`.
+
+- **`ai-factory`, external public repository** (GitHub): a monorepo with the root application
+  (`bootstrap/`), the Argo CD applications (`apps/`), the in-house charts (`charts/`), the
+  default values (`values/`), the Kyverno policies (`policies/`), the shared presets
+  (`presets/`), the Copier project template (`template/`) and the docs; CODEOWNERS requires the
+  owner's approval on `policies/` and `bootstrap/`.
+- **`infra`, external private repository**: cluster creation and configuration, Helm values
+  specific to the installation (`values.yaml`), SOPS-encrypted secrets, domains and internal
+  addresses. It references `ai-factory` by version (tag) so that it does not follow `main`
+  blindly.
+- **Agents do not merge on the factory** (**Decided**): `ai-factory` and `infra` define their
+  own guardrails, so only the owner merges there. Ops and Dev may open issues and pull requests
+  there (**Decided**), for example a factory fix after a production incident.
+
+## Components
+
+| Component | Role | Choice | Status |
+| --- | --- | --- | --- |
+| Ops | Operator: watches, diagnoses, opens fix or tuning issues and pull requests, reviews the pull requests of Dev | [Hermes Agent](https://hermes-agent.nousresearch.com/docs) (Nous Research, MIT); LLM and notification channel chosen by the instance | **Decided** |
+| Dev | Builder: handles issues and needs, codes in isolated worktrees, opens pull requests, reviews the pull requests of Ops | [Orca server](https://github.com/stablyai/orca) headless (`orca serve`), compatible with self-hosted Git; Claude Code agents | **Decided** |
+| Git server | Sources, issues, pull requests, branch protections, CI, image registry | GitHub in v1: dedicated organization, Actions, GHCR; target: Forgejo (or Gitea) with Actions and built-in registry | **Decided** (v1) |
+| LLM wiki | Shared memory: architecture, runbooks, decisions, post-mortems; written through MCP, history kept | Basic Memory (AGPL): Obsidian-compatible Markdown notes, read and written by the agents through MCP; no Git repository, backed-up volume; web rendering possible with Quartz | **Decided** for the trial, replaceable since it is plugged in through MCP |
+| Monitoring | Metrics, logs, alerts, SLOs; alerts pushed to Ops | victoria-metrics-k8s-stack, VictoriaLogs, Grafana; Grafana MCP server for the agents | **Decided** |
+| GitOps | The only actor that deploys | Argo CD | **Decided** |
+| Renovate | Update pull requests: Renovate everywhere: hosted app on GitHub repositories (v1), self-hosted on an internal forge (target), same preset; Dependabot kept only for security alerts on GitHub; nothing on public mirrors | Hosted Renovate app (v1); self-hosted as a CronJob (target) | **Decided** |
+| Secrets | Agent tokens, publication keys | SOPS + age, decrypted in Argo CD by ksops (v1); Vault / OpenBao (target) | **Proposed** |
+| Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel | **Proposed** |
+| Storage | Volumes for monitoring and Basic Memory | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
+| Backup | Repositories, volumes, cluster | restic to off-site object storage (v1); Velero (target); code is hosted by the forge | **Proposed** |
+
+Renovate (**Decided**): a shared preset in a `renovate-config` repository; patch and minor
+updates grouped every week; majors one by one; images and charts pinned by digest; Dependency
+Dashboard readable by the agents.
+
+## Ops and Dev agents
+
+Each agent has its own identity on the forge (a GitHub App in v1) and its own Kubernetes
+ServiceAccount, with minimal permissions (**Decided**). No agent deploys: Argo CD applies what
+is merged. The only exception is the Ops emergency mode when a service is down, always
+validated by the owner. Ops notifies the owner by instant messaging, through the Hermes gateway
+(**Decided**; channel chosen by the instance).
+
+| Action | Ops | Dev | Renovate | Owner | Argo CD |
+| --- | --- | --- | --- | --- | --- |
+| Read code, issues, wiki | Yes | Yes | Yes | Yes | Code only |
+| Read cluster state | Yes, the whole cluster | `dev` namespaces | No | Yes | Yes |
+| Write to the cluster | No, except emergency mode validated by the owner | `dev` namespaces (previews) | No | Yes | Yes (the only one in prod) |
+| Create an issue | Yes | Yes | Yes (dashboard) | Yes | No |
+| Push a branch | `fix/*`, `tune/*` | `feat/*`, `fix/*` | `renovate/*` | Yes | No |
+| Open a pull request | Yes | Yes | Yes | Yes | No |
+| Approve a pull request | Those of Dev and Renovate | Those of Ops and Renovate | No | Yes | No |
+| Merge to `main` | No | Depending on the validation mode | No | Yes | No |
+| Change agents, protections, policies | No | No | No | Yes | No |
+
+**Validation flow (Open, to adjust with use).** Two modes, the first one to start with:
+
+- **Mode A, start (Proposed)**: cross-review by the agents, then human validation. A Dev pull
+  request is reviewed by Ops (operability: alerts, SLOs, `factory.yaml` bounds); an Ops pull
+  request is reviewed by Dev (code: tests, consistency); a Renovate pull request is reviewed by
+  Ops alone, since CI and the preview already cover the essentials. A required CI step
+  `agents-approved` turns green when the required agent has approved. The pull request then
+  waits for the owner's approval, the only approver that counts for merging to `main`.
+- **Mode B, evolution (Open)**: Dev merges some categories alone after Ops approval: Renovate
+  patch and minor updates, Ops fixes and tuning within the `factory.yaml` bounds, its own
+  non-production pull requests and the docs. The scope is checked by CI (labels, changed paths,
+  bounds), not by the agent's instructions.
+
+Models (**Proposed**): Ops and Dev may run on different models, which limits shared errors in
+cross-review; the choice is specific to the instance.
+
+Guardrails (**Proposed**):
+
+- **Untrusted content**: Ops reads logs and issues, which may contain planted instructions; it
+  acts only through pull requests, which bounds the impact.
+- **Isolation**: Dev runs code in worktrees and pods without access to production secrets.
+- **Cluster policies**: Kyverno rejects any resource outside the `factory.yaml` bounds, even
+  merged.
+- **Traceability**: every agent action leaves a trace in Git.
+- **Circuit breaker**: a single switch (for example scaling both agent deployments to zero
+  replicas) suspends Ops and Dev without touching the workloads.
+- **Bounded emergency mode**: actions limited to the emergency list, owner validation required,
+  every action logged and attached to an issue.
+
+## Workflows
+
+Every workflow ends with a pull request merged according to the validation mode, then applied by
+Argo CD.
+
+**Need → delivery**
+
+1. The owner submits a need: either a direct issue, or a refinement session with Dev through
+   Orca, which splits the need into issues and plans the work.
+2. Dev reads the repository, its `AGENTS.md` and the wiki, then works on a `feat/*` branch in an
+   isolated worktree.
+3. Dev opens the pull request; CI builds the image and Argo CD deploys a preview in the `dev`
+   namespace.
+4. Ops reviews the pull request from an operations angle and approves it or comments on it.
+5. The owner validates; Argo CD deploys to production.
+
+**Incident → fix**
+
+1. Alertmanager pushes an alert to Ops, which notifies the owner by instant messaging.
+2. Ops correlates metrics, logs and recent deployments, and checks the runbook in the wiki.
+3. Small and obvious fix: Ops opens a `fix/*` pull request; otherwise, a diagnosed issue that
+   Dev takes over.
+4. Cross-review, validation, deployment; Ops checks the return to normal and writes a short
+   post-mortem in the wiki, through MCP.
+
+**Service down → emergency mode (Decided, details Proposed)**
+
+When a service is down, waiting for a pull request to be merged takes too long. Ops can then act
+directly in production, but with the owner in the loop, because the diagnosis may be a
+hallucination.
+
+1. **Trigger**: only on a critical availability alert, confirmed by at least two signals (for
+   example an HTTP probe and the error rate).
+2. **Proposal**: Ops sends its diagnosis, the exact action and the expected diff by instant
+   messaging.
+3. **Validation**: the owner approves or refuses by instant messaging; without an answer, Ops
+   does not act.
+4. **Action**: Ops applies an action from the emergency list, through a dedicated and logged
+   tool, never with admin access to the cluster: Argo CD rollback to the last healthy version,
+   scale, restart, turning off a feature flag.
+5. **Trace**: Ops immediately opens an incident issue and comments on it as it finds things
+   out.
+6. **Back to Git**: a fix is pushed through a pull request (Ops or Dev); once merged, Argo CD
+   automatic sync is turned back on and Git becomes the only truth again. Post-mortem in the
+   wiki.
+
+The Argo CD rollback suspends automatic sync of the affected application: this is intended,
+otherwise Argo CD would reapply the broken version. Turning it back on is part of closing the
+incident.
+
+**Degraded deployment, service still available → tuning through a pull request**
+
+1. After a deployment, the SLOs degrade.
+2. Ops opens a `tune/*` pull request that changes a parameter from the allowlist (replicas,
+   resources, feature flag, timeout) or reverts the last deployment, with an issue that explains
+   why.
+3. Dev reviews, the owner validates, Argo CD applies; Ops checks the SLOs.
+
+**Dependency updates**
+
+1. Renovate opens its pull requests according to the shared preset.
+2. CI and the preview validate; Ops reviews and comments if something breaks.
+3. The owner validates (in mode B, Dev merges green patch and minor updates).
+
+## Repository template and factory.yaml
+
+Every project is born from a single template (**Decided** on the principle, structure
+**Proposed**). `factory.yaml` is the contract read by the agents, CI, Argo CD and the policies.
+
+```text
+my-project/
+├── factory.yaml          # contract: identity, health, SLOs, allowed tuning, publication
+├── AGENTS.md             # instructions for Ops and Dev: branches, commits, tests
+├── README.md
+├── CHANGELOG.md          # generated by semantic-release
+├── renovate.json         # extends the ai-factory Renovate preset
+├── .releaserc.json       # extends the ai-factory semantic-release preset
+├── commitlint.config.js  # extends the ai-factory commitlint preset
+├── CODEOWNERS
+├── src/
+├── tests/
+├── chart/                # the project's Helm chart (or values for a generic chart)
+│   └── values-*.yaml     # one per environment
+├── monitoring/
+│   ├── alerts.yaml
+│   └── dashboards/
+├── docs/runbook.md       # single source, referenced in the wiki without copying
+└── .forgejo/             # .github/ for a repository on GitHub
+    ├── workflows/
+    │   ├── pr.yaml       # light CI: lint, unit tests, commitlint, secret scan
+    │   ├── main.yaml     # build of the sha-<short> image, deployed to dev
+    │   └── release.yaml  # semantic-release + heavy pipeline + publication
+    ├── PULL_REQUEST_TEMPLATE.md
+    └── ISSUE_TEMPLATE/
+```
+
+Example `factory.yaml` (format **Proposed**, to refine):
+
+```yaml
+name: my-game
+owner: my-account
+environments: [dev, prod]
+health:
+  readiness: /healthz
+  observe_after_deploy: 10m
+slo:
+  error_rate: 1%
+  latency_p95: 300ms
+tunables:            # what Ops may change through a pull request, within bounds
+  replicas: { min: 1, max: 4 }
+  feature_flags: [new_ui]
+revert:
+  ops_can_propose: true
+publish:
+  code: github.com/my-account/my-game   # main + tags only
+  image: ghcr.io/my-account/my-game     # on every version tag
+  site: pages                           # pages | tunnel | none
+```
+
+## Repository standard and releases
+
+All repositories follow the same standard, built on existing conventions: trunk-based
+development, Conventional Commits, SemVer 2.0.0 and semantic-release (**Decided**). The rules
+live in `ai-factory/presets` and are checked by CI, not only by the agents' instructions.
+
+**Branches (Decided)**
+
+- `main` is the only permanent branch: protected, green CI required.
+- Short-lived branches named `<type>/<issue number>-<topic>`: `feat/` (Dev), `fix/` (Ops or
+  Dev), `tune/` (Ops), `chore/`, `renovate/`.
+- No `develop` branch; a `release/X.Y` branch only to fix an older version still in production
+  when `main` has moved too far ahead.
+- Squash merge: the pull request title becomes the commit message.
+
+**Commits (Decided)**
+
+- Conventional Commits: `feat:`, `fix:`, `perf:`, `chore:`, `docs:`, `test:`, `ci:`, and `!`
+  for a breaking change.
+- commitlint checks the title of every pull request in CI.
+- Renovate writes `chore(deps):` for development tools and `fix(deps):` for dependencies
+  shipped to production.
+
+**Versions (Decided)**
+
+- SemVer 2.0.0: `feat` gives a minor version, `fix` and `perf` a patch, `!` a major; `chore`,
+  `docs`, `test` and `ci` do not produce a version.
+- Projects stay in `0.x` in v1.
+- Pre-releases `-beta.N` then `-rc.N` (SemVer order: `1.0.0-beta.2 < 1.0.0-rc.1 < 1.0.0`).
+- Never deploy `latest`.
+
+**Releases decoupled from merges (Decided)**: a release does not start on every merge, so as
+not to multiply versions or rerun the heavy pipeline. semantic-release computes the version
+from all commits since the last tag: a release groups every pull request merged in the
+meantime.
+
+| Event | Pipeline | Artifact | Environment |
+| --- | --- | --- | --- |
+| Pull request opened or updated | Light CI: lint, unit tests, commitlint, secret scan | None | None |
+| Merge to `main` | Build | Image `sha-<short>` | `dev`, automatically |
+| Pre-release, on demand | semantic-release + heavy pipeline | Image and chart `X.Y.Z-rc.N` | `staging` |
+| Release, scheduled or on demand | semantic-release + heavy pipeline (multi-architecture, end-to-end tests; target: cosign and SBOM) | Image `X.Y.Z`, `X.Y`, `X`; chart `X.Y.Z` | `prod`, through a Renovate pull request in `infra` merged by the owner |
+
+Going to production remains a pull request: Renovate detects the new version in `infra`, Ops
+reviews, the owner merges, Argo CD deploys.
+
+**Merging pull requests (Proposed)**
+
+- GitHub (v1): automatic merge (auto-merge) as soon as the tests pass and the pull request is
+  approved.
+- Merge queue only if pull requests pile up: native on GitHub, gitea-mq on the Forgejo side.
+- Fewer pull requests at the source: Dev delivers one pull request per issue, Renovate groups
+  its updates every week.
+
+**Identical everywhere (Decided)**
+
+- A single template for every new repository.
+- Shared presets in `ai-factory/presets`: Renovate, semantic-release, commitlint; changing them
+  updates every repository.
+- semantic-release is forge-agnostic: GitHub plugin on GitHub, Gitea plugin on Forgejo.
+- Branch protections applied by code (OpenTofu on the GitHub side, API on the Forgejo side),
+  never by hand.
+
+## Public publication and backup
+
+Publishing the factory and some projects is a phase 1 priority (**Decided**). A single
+mechanism, driven by the `publish` section of `factory.yaml`, covers everything: repositories,
+Docker images, games, websites.
+
+Publication chain on `main` (**Proposed**):
+
+1. **Secret scan** (gitleaks): if it is red, nothing leaves.
+2. **Code**: in v1 on GitHub, publishing a project means making its repository public, after a
+   secret scan of its whole history. With an internal forge (target), a CI job pushes `main`
+   and the tags to the public Git host, never the agents' branches. The native Forgejo push
+   mirror is ruled out because it copies every branch.
+3. **Images**: on a version tag, build and push to GHCR, private or public depending on the
+   project (with an internal forge: Forgejo registry, then copy to GHCR). Target: cosign
+   signature and SBOM.
+4. **Websites and web games**: GitHub Pages / Cloudflare Pages, or exposure from the cluster
+   through Cloudflare Tunnel.
+5. **Factory**: no publication step, it already lives on the external public repository; its
+   external CI (GitHub Actions for example) runs the secret scan there and publishes its charts
+   as OCI artifacts.
+
+The mirror is one-way: external contributions are accepted (**Decided**); in v1, directly on
+the public GitHub repositories; with an internal forge (target), bringing external pull
+requests back into mirrored projects will come later. An external pull request is untrusted
+content: its CI runs without secrets, and Ops and Dev review it without executing what it asks.
+
+Backup (**Proposed**): the public mirror covers only the published code.
+
+| What | How | Where |
+| --- | --- | --- |
+| All repositories, issues, pull requests | v1: hosted by GitHub, no dump; target: nightly `forgejo dump`, encrypted with restic | Off-site (S3, B2 or other remote storage) |
+| Basic Memory notes | Volume backed up every night with restic | Same off-site destination |
+| `infra` repository | Already hosted off-site | To rebuild the cluster if the forge is lost |
+
+A full restore must be tested at least once in v1.
+
+## v1 and target
+
+v1 takes shortcuts on redundancy, advanced security and heavy tooling (**Decided**). Every
+shortcut must be removable by changing values or adding a component, without a rewrite.
+
+| Topic | v1 | Target |
+| --- | --- | --- |
+| Cluster | 1 node, control plane + worker | 3 control plane nodes, workers per environment |
+| Environments | `dev` / `prod` namespaces | Node pools or separate clusters |
+| Storage | `local-path` | Longhorn or Ceph |
+| Database | Postgres provided by the chart | CloudNativePG with replicas |
+| Secrets | SOPS + age | Vault / OpenBao |
+| Exposure | Ingress + cert-manager, VPN access | Dedicated load balancer, WAF if exposed |
+| Monitoring | VictoriaMetrics and VictoriaLogs, short retention | Long retention, distributed storage |
+| Forge | GitHub, dedicated organization | Forgejo in the cluster for projects |
+| Policies | A few Kyverno rules in `audit` | Full policies in `enforce` |
+| Images | Unsigned | cosign signature, SBOM |
+| Backup | Nightly dump + restic | Scheduled Velero, PBS, regular restore tests |
+
+Non-negotiable from v1: everything in Git and deployed by Argo CD; one account and minimal RBAC
+per agent; Helm values separated per environment; separation between public and private
+repositories; secret scan before any publication.
+
+## Prerequisites and success criteria
+
+Before the first commit of phase 1, a few points are settled once and for all; others can wait
+for their phase.
+
+**Blocking before the first commit**
+
+- [ ] **SOPS age key** (**Decided**): stored outside the cluster and outside Git, reachable even
+  if the factory is down. Create `.sops.yaml` before the first secret.
+- [ ] **Secret scan from day one**: gitleaks as a pre-commit hook and in CI on `ai-factory`,
+  public from its creation.
+- [ ] **`ai-factory` license** (MIT, **Decided**), with `README`, `CONTRIBUTING` and
+  `SECURITY.md`. Basic Memory (AGPL) is used as a service, without copying its code.
+- [ ] **Location of the briefs for Claude Code**: this product specification goes into
+  `ai-factory`, the instance specification into `infra`, both translated into English.
+
+**To look at early, for the next phases**
+
+- [ ] **LLM spending cap**: a limit at the LLM provider and a cost alert from the Ops phase.
+
+**v1 success criteria (Proposed)**: v1 is validated when these three scenarios pass end to
+end.
+
+1. Dev delivers a feature on a demo project, all the way to production through the Renovate
+   pull request.
+2. Ops detects a deliberately caused failure and proposes the fix.
+3. A full restore succeeds from the backups.
+
+## Build plan
+
+Order **Proposed**; each phase is deployable and testable on its own.
+
+1. **Foundation**: external repositories `ai-factory` (public) and `infra` (private), a
+   one-node Kubernetes cluster provided by the instance, Argo CD connected to the external
+   repositories, root application, SOPS.
+2. **Forge and publication**: GitHub organization, GitHub Apps for Ops and Dev, Actions CI,
+   GHCR, secret scan, publication by making the repository public, nightly off-site backup.
+3. **Maintenance**: hosted Renovate app on every repository (Argo CD manager configured on the
+   Application files); Dependabot limited to security alerts; shared presets in `ai-factory`
+   (Renovate, semantic-release, commitlint), Copier template and `factory.yaml`.
+4. **Observability**: VictoriaMetrics, VictoriaLogs, Grafana and its MCP server, default alerts
+   from the template.
+5. **Dev**: Orca server with Claude Code agents, console and multi-environment exposure sidecar
+   adapted to the factory model (Helm chart, repository template, GitOps), needs refinement
+   session, GitHub App, ServiceAccount limited to `dev`, previews.
+
+   In v1, reduced scope (**Decided**): Orca stays outside the cluster and drives it from the
+   outside; the Helm chart, the console and the multi-environment sidecar come after v1.
+6. **Read-only Ops**: Hermes Agent, reading monitoring and the cluster, creating issues only,
+   notifications by instant messaging.
+7. **Active Ops and cross-review**: `fix/*` and `tune/*` pull requests, cross approvals,
+   `agents-approved` step, Kyverno policies on the bounds.
+8. **LLM wiki**: Basic Memory in the cluster, connected through MCP to Ops and Dev; a trial of a
+   few days, replaceable if needed; optional web rendering (Quartz), runbooks and post-mortems.
+9. **Evaluation**: v1 review, choice of the validation mode, shortcuts to remove first.
+
+## Open questions
+
+Points still to decide.
+
+- [ ] Validation mode: stay in mode A, or move to mode B, and for which categories?
+- [ ] LLM wiki tool: Basic Memory chosen for the trial; to check: simultaneous remote access by
+  several agents (MCP over HTTP) and a real need for web rendering.
+- [ ] How Dev receives its work: how Orca concretely implements the refinement session and the
+  pickup of issues (bots, triggers, GitHub integration)?
+- [ ] Default allowlist of the tuning allowed in `factory.yaml`.
+- [ ] Release cadence: weekly, daily or on demand only?
+- [ ] Pre-releases with semantic-release: exact mechanism to cut an `-rc.N` on demand from
+  `main`, to validate with a test.
+- [ ] Orca in the cluster, after v1 (in v1, Orca stays outside the cluster): packaging the
+  AppImage as a container (without a display), persistent volume for sessions and worktrees,
+  exposing the console behind the VPN or the tunnel, Claude Code authentication stored as a SOPS
+  secret.
+
+## Sources
+
+- [Hermes Agent: documentation](https://hermes-agent.nousresearch.com/docs)
+- [Orca: stablyai/orca](https://github.com/stablyai/orca)
+- [Talos Linux](https://www.talos.dev/)
+- [Renovate: Argo CD manager](https://docs.renovatebot.com/modules/manager/argocd/)
+- [Semantic Versioning 2.0.0](https://semver.org/)
+- [semantic-release: commit-analyzer](https://github.com/semantic-release/commit-analyzer)
+- [semantic-release: Gitea plugin](https://www.npmjs.com/package/@saithodev/semantic-release-gitea)
+- [Trunk-based development: short-lived feature branches](https://trunkbaseddevelopment.com/short-lived-feature-branches/)
+- [gitea-mq: merge queue for Gitea and Forgejo](https://github.com/Mic92/gitea-mq/wiki)
