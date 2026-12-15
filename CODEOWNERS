@@ -1,0 +1,3 @@
+# The owner must review every change to the cluster bootstrap and to cluster policies.
+/bootstrap/ @felixilgatto
+/policies/  @felixilgatto
