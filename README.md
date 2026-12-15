@@ -47,7 +47,7 @@ See [docs/bootstrap.md](docs/bootstrap.md) for the full procedure and the local 
 | [`policies/`](policies/) | Cluster policies that enforce the factory's guardrails |
 | [`presets/`](presets/) | Shared presets (Renovate, semantic-release, commitlint) |
 | [`template/`](template/) | The Copier template every project is generated from |
-| [`docs/`](docs/) | Factory documentation |
+| [`docs/`](docs/) | Factory documentation, starting with the [product specification](docs/product-spec.md) |
 | [`test/`](test/) | Tests of the factory itself (for example the bootstrap) |
 
 ## Contributing and security
