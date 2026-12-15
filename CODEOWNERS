@@ -1,0 +1,6 @@
+# The owner must review every change to the cluster bootstrap, to cluster policies,
+# to CI workflows and to this file.
+/bootstrap/  @felixilgatto
+/policies/   @felixilgatto
+/.github/    @felixilgatto
+/CODEOWNERS  @felixilgatto
