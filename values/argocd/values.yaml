@@ -1,0 +1,80 @@
+# Default values of the Argo CD chart (argo/argo-cd) for every factory instance.
+#
+# Used twice, with the same chart version:
+#   1. by `helm install argocd` during the bootstrap (see docs/bootstrap.md);
+#   2. by the `argocd` Application in apps/, once Argo CD manages itself.
+#
+# Keep this file generic. Instance values (domain, ingress, SSO, resources, repository
+# credentials) live in the infra repository and are layered on top of this file.
+# See docs/values-contract.md.
+
+# Short resource names (argocd-server, argocd-repo-server, ...) whatever the release name.
+fullnameOverride: argocd
+
+configs:
+  cm:
+    # Required by ksops: kustomize runs ksops as an exec KRM plugin.
+    kustomize.buildOptions: --enable-alpha-plugins --enable-exec
+
+    # Report the health of child Applications, so that sync waves between Applications
+    # wait for the previous wave to be Healthy (app of apps). Argo CD does not assess the
+    # health of Application resources by default.
+    resource.customizations.health.argoproj.io_Application: |
+      hs = {}
+      hs.status = "Progressing"
+      hs.message = ""
+      if obj.status ~= nil then
+        if obj.status.health ~= nil then
+          hs.status = obj.status.health.status
+          if obj.status.health.message ~= nil then
+            hs.message = obj.status.health.message
+          end
+        end
+      end
+      return hs
+
+# SSO is an instance choice: Dex stays off until an instance enables it.
+dex:
+  enabled: false
+
+repoServer:
+  env:
+    # Private age key used by ksops (through SOPS) to decrypt secrets.
+    - name: SOPS_AGE_KEY_FILE
+      value: /sops-age/keys.txt
+
+  # Copy the ksops binary into a shared volume. The image is pinned by tag and digest.
+  initContainers:
+    - name: install-ksops
+      image: docker.io/viaductoss/ksops:v4.5.1@sha256:4def9fdd4e2f850265740ebe9592c5455d19b76891e88e602df8b52d74b95334
+      command: ["/usr/local/bin/ksops", "install", "/custom-tools"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        runAsUser: 999
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: RuntimeDefault
+      volumeMounts:
+        - name: custom-tools
+          mountPath: /custom-tools
+
+  volumes:
+    - name: custom-tools
+      emptyDir: {}
+    # The age key never lives in Git: the instance creates this Secret during the
+    # bootstrap (see docs/bootstrap.md). Optional, so Argo CD starts without it.
+    - name: sops-age
+      secret:
+        secretName: sops-age
+        optional: true
+
+  volumeMounts:
+    - name: custom-tools
+      mountPath: /usr/local/bin/ksops
+      subPath: ksops
+    - name: sops-age
+      mountPath: /sops-age
+      readOnly: true

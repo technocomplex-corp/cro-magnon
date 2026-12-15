@@ -1,0 +1,107 @@
+# Bootstrap
+
+How a factory instance goes from an empty Kubernetes cluster to a running factory, and how
+to test the bootstrap locally.
+
+## Overview
+
+1. `helm install argocd`: the only manual installation.
+2. `kubectl apply -f bootstrap/root-app.yaml`: the root application (app of apps) renders
+   [`apps/`](../apps/), which holds one Argo CD Application per component.
+3. Argo CD deploys every component, ordered by sync waves, **Argo CD itself included**: the
+   `argocd` Application uses the same chart, version and values as the manual install, so
+   it adopts the release and manages it from then on.
+
+```text
+bootstrap/root-app.yaml          (root, applied once)
+└── apps/  (Helm chart)          one Application per entry of apps/values.yaml
+    ├── argocd      wave -20     argo/argo-cd + values/argocd/values.yaml
+    ├── (CRDs)      wave -10
+    ├── (tools)     wave   0
+    └── (agents)    wave  10
+```
+
+Versions are pinned: the Argo CD chart version in [`apps/values.yaml`](../apps/values.yaml),
+the images through the chart version or an explicit tag and digest (ksops). Nothing is
+deployed at `latest`.
+
+## Prerequisites
+
+- A Kubernetes cluster and a `kubectl` context pointing at it.
+- `helm` (v3.8 or later).
+- The private age key of the instance (see [Secrets](#secrets-sops-age-and-ksops)).
+- While this repository is private: a read-only token or deploy key for it.
+
+## Install a factory instance
+
+The instance values and the patched root application come from the infra repository: see
+[values-contract.md](values-contract.md). From a checkout of this repository at the release
+tag the instance pins:
+
+```sh
+# 0. Namespace and the two secrets that never live in Git.
+kubectl create namespace argocd
+kubectl -n argocd create secret generic sops-age --from-file=keys.txt=<path/to/age.key>
+kubectl -n argocd create secret generic infra-repo \
+  --from-literal=type=git \
+  --from-literal=url=<infra repository URL> \
+  --from-file=sshPrivateKey=<path/to/deploy-key>
+kubectl -n argocd label secret infra-repo argocd.argoproj.io/secret-type=repository
+
+# 1. Argo CD: same chart version as apps/values.yaml (applications.argocd.chart.version),
+#    product defaults first, then the instance values.
+helm install argocd argo-cd --repo https://argoproj.github.io/argo-helm \
+  --version 10.20.12 --namespace argocd \
+  --values values/argocd/values.yaml \
+  --values <infra checkout>/values/argocd/values.yaml
+
+# 2. Root application, patched by the infra repository (pinned tag, infra repository).
+kubectl apply -k <infra checkout>/bootstrap
+```
+
+Without an infra repository (a test cluster), step 2 is the plain
+`kubectl apply -f bootstrap/root-app.yaml`: the factory runs on its defaults only.
+
+The release name must stay `argocd` and the namespace `argocd`: the chart puts the release
+name in immutable Deployment selectors, and the `argocd` Application uses that name.
+
+## Secrets: SOPS, age and ksops
+
+Secrets are encrypted with SOPS and age and decrypted by Argo CD through
+[ksops](https://github.com/viaduct-ai/kustomize-sops), enabled in the repo-server by
+[`values/argocd/values.yaml`](../values/argocd/values.yaml):
+
+- an init container copies the `ksops` binary into the repo-server;
+- `kustomize.buildOptions` enables exec KRM plugins;
+- the repo-server reads the private age key from the `sops-age` Secret (key `keys.txt`),
+  mounted at `/sops-age/keys.txt` through `SOPS_AGE_KEY_FILE`.
+
+The private age key is kept outside the cluster and outside Git (see the instance
+specification) and is loaded into the `sops-age` Secret at bootstrap. The Secret is
+optional, so Argo CD starts without it; decryption fails until it exists.
+
+To deploy an encrypted secret, reference it from a kustomization with a ksops generator, as
+in [`test/bootstrap/ksops/`](../test/bootstrap/ksops/).
+
+## Test locally
+
+The test runs the real bootstrap on a throwaway [kind](https://kind.sigs.k8s.io/) (or k3d)
+cluster and checks the acceptance criteria: every Application Synced/Healthy, Argo CD
+managing itself, and ksops decrypting a test secret. Never point it at a real instance.
+
+Requirements: `docker`, `kind`, `kubectl`, `helm`, `yq` (v4), `sops`, `age`.
+
+```sh
+kind create cluster --name factory-bootstrap
+
+# Argo CD reads the factory from Git: push the branch to test first.
+FACTORY_REVISION=<branch or commit> \
+GIT_TOKEN=<read-only token, only while the repository is private> \
+  test/bootstrap/e2e.sh
+
+kind delete cluster --name factory-bootstrap
+```
+
+`test/bootstrap/render.sh` renders every manifest (`helm template`) and validates it with
+`kubeconform`, without a cluster. CI runs both scripts on every pull request that changes
+the bootstrap (`.github/workflows/bootstrap.yaml`).

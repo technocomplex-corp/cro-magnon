@@ -5,3 +5,52 @@ on). The root application in [`bootstrap/`](../bootstrap/) deploys them, ordered
 waves: CRDs and cert-manager first, then the factory's tools, then the agents. Each
 application points to an official chart or to a chart in [`charts/`](../charts/), with its
 defaults from [`values/`](../values/).
+
+This directory is a small Helm chart: [`templates/applications.yaml`](templates/applications.yaml)
+renders one Application per entry of `applications` in [`values.yaml`](values.yaml). Each
+Application combines the component's chart, its defaults from this repository and, when the
+instance turns it on, its instance values from the infra repository (see
+[docs/values-contract.md](../docs/values-contract.md)).
+
+## Sync waves
+
+| Wave | Contents |
+| --- | --- |
+| `-20` | Argo CD itself |
+| `-10` | CRDs and cluster foundations (for example cert-manager) |
+| `0` | The factory's tools (monitoring, wiki, ...) |
+| `10` | The agents (Ops, Dev) |
+
+Argo CD waits for every Application of a wave to be Healthy before starting the next one
+(the health check of Applications is enabled in
+[`values/argocd/values.yaml`](../values/argocd/values.yaml)).
+
+## Add a component
+
+1. Add an entry under `applications` in [`values.yaml`](values.yaml). The key is the
+   Application name:
+
+   ```yaml
+   applications:
+     cert-manager:
+       enabled: true
+       syncWave: -10
+       namespace: cert-manager
+       chart:                         # an official chart...
+         repoURL: https://charts.jetstack.io
+         name: cert-manager
+         version: 1.0.0               # pinned, never `latest`
+       # path: charts/ops             # ...or an in-house chart of this repository
+       # releaseName: cert-manager    # defaults to the Application name
+       # project: default             # defaults to `project`
+       # prune: true                  # automated pruning (default true)
+       # syncOptions:                 # added to CreateNamespace=true
+       #   - ServerSideApply=true
+   ```
+
+2. Put its generic defaults in `values/<name>/values.yaml` (optional). Instance values go in
+   the infra repository, in `<infra.valuesDir>/<name>/values.yaml`.
+3. Run `test/bootstrap/render.sh` to render and validate the result.
+
+Applications have no resources finalizer: deleting an Application never deletes what it
+deployed.

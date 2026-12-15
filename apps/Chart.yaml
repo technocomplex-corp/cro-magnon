@@ -1,0 +1,6 @@
+apiVersion: v2
+name: factory-apps
+description: Argo CD Applications of the AI Factory, rendered by the root application (app of apps).
+type: application
+# Internal chart, never published: its version only changes with the chart's structure.
+version: 0.1.0

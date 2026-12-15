@@ -1,0 +1,75 @@
+{{- /*
+One Argo CD Application per enabled entry of `.Values.applications`.
+
+Each Application has up to three sources:
+  1. the component's chart: an official chart (`chart`) or an in-house chart of this
+     repository (`path`), with its value files;
+  2. this repository, as the `$factory` ref, for the default values in `values/`;
+  3. the infra repository, as the `$infra` ref, for the instance values (only when
+     `infra.enabled`).
+Value files are applied in that order, so instance values override the defaults.
+*/ -}}
+{{- range $name, $app := .Values.applications }}
+{{- if $app.enabled }}
+{{- if and $app.chart $app.path }}
+{{- fail (printf "applications.%s: set either chart or path, not both" $name) }}
+{{- end }}
+{{- if not (or $app.chart $app.path) }}
+{{- fail (printf "applications.%s: set chart or path" $name) }}
+{{- end }}
+{{- if not $app.namespace }}
+{{- fail (printf "applications.%s: namespace is required" $name) }}
+{{- end }}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ $name }}
+  namespace: {{ $.Release.Namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: {{ $app.syncWave | default 0 | quote }}
+  # No resources finalizer: deleting an Application, or the root application, never
+  # deletes what it deployed. Argo CD itself is one of them.
+spec:
+  project: {{ $app.project | default $.Values.project }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: {{ $app.namespace }}
+  sources:
+    {{- if $app.chart }}
+    - repoURL: {{ required (printf "applications.%s.chart.repoURL is required" $name) $app.chart.repoURL }}
+      chart: {{ required (printf "applications.%s.chart.name is required" $name) $app.chart.name }}
+      targetRevision: {{ required (printf "applications.%s.chart.version is required" $name) $app.chart.version | quote }}
+    {{- else }}
+    - repoURL: {{ $.Values.factory.repoURL }}
+      path: {{ $app.path }}
+      targetRevision: {{ $.Values.factory.targetRevision | quote }}
+    {{- end }}
+      helm:
+        releaseName: {{ $app.releaseName | default $name }}
+        # Instance value files are optional: an instance overrides only what it needs.
+        ignoreMissingValueFiles: true
+        valueFiles:
+          - $factory/values/{{ $name }}/values.yaml
+          {{- if $.Values.infra.enabled }}
+          - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/values.yaml
+          {{- end }}
+    - repoURL: {{ $.Values.factory.repoURL }}
+      targetRevision: {{ $.Values.factory.targetRevision | quote }}
+      ref: factory
+    {{- if $.Values.infra.enabled }}
+    - repoURL: {{ $.Values.infra.repoURL }}
+      targetRevision: {{ $.Values.infra.targetRevision | quote }}
+      ref: infra
+    {{- end }}
+  syncPolicy:
+    automated:
+      prune: {{ ne $app.prune false }}
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      {{- range $app.syncOptions }}
+      - {{ . }}
+      {{- end }}
+{{- end }}
+{{- end }}

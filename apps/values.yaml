@@ -1,0 +1,48 @@
+# Values of the app-of-apps chart. The root application (bootstrap/root-app.yaml) renders
+# this chart; the infra repository overrides these values through Helm parameters on the
+# root application (see docs/values-contract.md).
+
+# Argo CD project of every Application, unless an application sets its own.
+project: default
+
+# Where the factory repository (this one) is read from. The root application sets both
+# from its own source, so child Applications follow the same revision as the root.
+factory:
+  repoURL: https://github.com/technocomplex-corp/cro-magnon.git
+  targetRevision: main
+
+# The private infra repository, which holds the instance values. Disabled by default so
+# the factory can be installed and tested without any instance (for example on kind).
+infra:
+  enabled: false
+  # Placeholders: the instance sets the real values.
+  repoURL: https://github.com/example-org/example-infra.git
+  targetRevision: main
+  # Directory of the infra repository holding one `<application>/values.yaml` per
+  # Application, for example `values/argocd/values.yaml`.
+  valuesDir: values
+
+# One entry per component. The key is the Application name; it is also the directory of
+# the component's default values in this repository (`values/<name>/values.yaml`) and in
+# the infra repository (`<infra.valuesDir>/<name>/values.yaml`).
+#
+# Sync waves (lowest first), see apps/README.md:
+#   -20  Argo CD itself
+#   -10  CRDs and cluster foundations (for example cert-manager)
+#     0  factory tools (monitoring, wiki, ...)
+#    10  agents (Ops, Dev)
+applications:
+  argocd:
+    enabled: true
+    syncWave: -20
+    namespace: argocd
+    # Must match the release name used by `helm install` during the bootstrap: the
+    # chart's immutable Deployment selectors contain it.
+    releaseName: argocd
+    chart:
+      repoURL: https://argoproj.github.io/argo-helm
+      name: argo-cd
+      # Keep in sync with docs/bootstrap.md (the `helm install` command).
+      version: 10.20.12
+    syncOptions:
+      - ServerSideApply=true
