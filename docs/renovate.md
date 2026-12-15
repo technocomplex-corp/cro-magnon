@@ -27,8 +27,9 @@ Pull requests are squash merged, so the pull request title is the commit message
 semantic-release turns `fix` into a patch release while `chore` releases nothing.
 
 - `fix(deps):` for what ships to production:
-  - Argo CD Applications, Helm charts and Helm values, Kubernetes manifests, kustomizations,
-    Dockerfiles and Compose files;
+  - Argo CD Applications, Helm charts and Helm values, kustomizations, Dockerfiles and
+    Compose files (and Kubernetes manifests or Flux resources, where a project turns on
+    those managers, which need file patterns);
   - versions annotated with `# renovate:` (for example the Talos and Kubernetes versions of
     the infra repository);
   - production dependencies of language package managers (for example npm `dependencies`,
@@ -61,8 +62,9 @@ values, GitHub Actions, Terraform, and so on), the preset adds:
 
 ### Annotated versions
 
-Put the annotation on the line right above the version. The version line is
-`<key>: <version>` or `<key> = <version>`, quoted or not:
+Put the annotation on the line right above the version, with no blank line in between. The
+version line is `<key>: <version>` or `<key> = <version>` (also `:=`, `?=` and `+=` in
+Makefiles), quoted or not:
 
 ```yaml
 # renovate: datasource=github-releases depName=siderolabs/talos
@@ -95,6 +97,10 @@ custom managers on top of the preset:
   `repoURL`, `name`, `version`);
 - the `helm install` command of [`docs/bootstrap.md`](bootstrap.md), which must use the same
   Argo CD chart version as `apps/values.yaml`. Both are updated in the same pull request.
+
+It also leaves the gitleaks pre-commit hook to manual updates: it is bumped together with the
+gitleaks version and checksum of the `secret-scan` workflow, so local hooks and CI run the
+same rules.
 
 The Renovate CLI that CI uses to validate the configuration is pinned in
 [`presets/renovate/package.json`](../presets/renovate/package.json).

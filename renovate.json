@@ -1,11 +1,15 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>technocomplex-corp/cro-magnon//presets/renovate/default"],
+  "extends": [
+    "github>technocomplex-corp/cro-magnon//presets/renovate/default"
+  ],
   "customManagers": [
     {
       "customType": "regex",
       "description": "Chart versions of the Applications in apps/values.yaml (the Application template renders them, so the argocd manager cannot read them). Keys of `chart` must stay in the order repoURL, name, version.",
-      "managerFilePatterns": ["/^apps/values\\.yaml$/"],
+      "managerFilePatterns": [
+        "/^apps/values\\.yaml$/"
+      ],
       "matchStrings": [
         "chart:\\s*\\n\\s+repoURL:\\s*[\"']?(?<registryUrl>https?://[^\\s\"'#]+)[\"']?\\s*\\n\\s+name:\\s*[\"']?(?<depName>[^\\s\"'#]+)[\"']?\\s*\\n(?:\\s*#[^\\n]*\\n)*\\s+version:\\s*[\"']?(?<currentValue>[^\\s\"'#]+)"
       ],
@@ -14,11 +18,25 @@
     {
       "customType": "regex",
       "description": "Chart version of the manual `helm install` in the bootstrap guide, kept equal to apps/values.yaml.",
-      "managerFilePatterns": ["/^docs/bootstrap\\.md$/"],
+      "managerFilePatterns": [
+        "/^docs/bootstrap\\.md$/"
+      ],
       "matchStrings": [
         "helm install \\S+ (?<depName>\\S+) --repo (?<registryUrl>https?://\\S+)\\s*\\\\\\n\\s*--version (?<currentValue>\\S+)"
       ],
       "datasourceTemplate": "helm"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The gitleaks pre-commit hook is updated by hand, together with the gitleaks version and checksum of the secret-scan workflow, so local hooks and CI run the same rules.",
+      "matchManagers": [
+        "pre-commit"
+      ],
+      "matchPackageNames": [
+        "gitleaks/gitleaks"
+      ],
+      "enabled": false
     }
   ]
 }
