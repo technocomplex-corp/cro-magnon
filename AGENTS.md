@@ -29,6 +29,13 @@ descriptions, and documentation. Conversations with the owner may be in any lang
   require the owner's review through [CODEOWNERS](CODEOWNERS); agent identities and branch
   protections are settings only the owner manages.
 
+## Tests
+
+Fast checks run on pull requests: gitleaks and commitlint on every one, rendering and schema
+validation when the manifests change. End-to-end tests on a cluster are never added to pull request CI: they run only by
+hand (`workflow_dispatch`), when needed. Do not add a new end-to-end job unless an issue asks
+for it. See [CONTRIBUTING.md](CONTRIBUTING.md#tests).
+
 ## This repository is public
 
 - Never commit secrets, tokens, keys or credentials, even encrypted.
