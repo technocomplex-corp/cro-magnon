@@ -15,7 +15,7 @@ repository provides, where, and how the factory reads it.
   files are plain text, so they hold no secret: a component that needs one takes it from a
   Kubernetes Secret, deployed by a ksops-enabled kustomization.
   The exceptions are the [out-of-band secrets](#out-of-band-secrets) Argo CD needs to read
-  Git: they are created by hand at bootstrap.
+  and decrypt Git: they are created by hand at bootstrap.
 
 ## How instance values reach the Applications
 
@@ -114,16 +114,25 @@ part of any Application and are never decrypted by ksops:
 
 | Secret (namespace `argocd`) | Contents | Encrypted backup in infra |
 | --- | --- | --- |
-| `sops-age` | Key `keys.txt`: the private age key of the instance | No: kept outside the cluster and outside Git |
+| `sops-age` | Key `keys.txt`: the private age key of the instance | No: its master copy is kept outside the cluster and outside Git |
 | `infra-repo` | Argo CD repository credentials (`argocd.argoproj.io/secret-type: repository`) for the infra repository | Optional |
 | `factory-repo` | The same for this repository, only while it is private | Optional |
 
 An instance may keep a **SOPS-encrypted backup** of its repository credentials in its private
-infra repository, so that it can restore them after a rebuild of the cluster. The backup is
-only a copy: no Application and no ksops kustomization reads it, and it is decrypted and
-applied by hand, after the `sops-age` Secret exists and before Argo CD needs to read Git.
-Where the backup lives and how it is restored is up to the instance and documented in its
-infra repository.
+infra repository, so that it can restore them after a rebuild of the cluster (**Decided**,
+owner, 2026-12-15, issue #13). The backup is only a copy:
+
+- It sits outside every path that Argo CD or the bootstrap renders: not under
+  `<infra.valuesDir>`, not in the `bootstrap/` kustomization, not referenced by a ksops
+  generator. Otherwise Argo CD would manage, and could prune, the Secrets it needs to read Git.
+- It is restored by hand: the operator decrypts it with the private age key on their own
+  machine (for example through `SOPS_AGE_KEY_FILE`) and applies it with `kubectl`, in place of
+  creating the repository Secrets from scratch, before installing Argo CD.
+- It is re-encrypted whenever the credentials are rotated, so that a rebuild does not restore
+  revoked credentials.
+
+Where the backup lives and the exact restore steps are up to the instance and documented in
+its infra repository.
 
 The private age key is never backed up in Git, not even encrypted: SOPS would need that same
 key to decrypt it.
