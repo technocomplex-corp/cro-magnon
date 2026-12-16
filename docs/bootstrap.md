@@ -38,10 +38,16 @@ The instance values and the patched root application come from the infra reposit
 [values-contract.md](values-contract.md). From a checkout of this repository at the release
 tag the instance pins:
 
+Step 0 creates the [out-of-band secrets](values-contract.md#out-of-band-secrets) Argo CD
+needs to read and decrypt Git. They are not deployed from Git. If the instance keeps an
+encrypted backup of its repository credentials, restore that backup instead of running the
+`infra-repo` and `factory-repo` commands.
+
 ```sh
-# 0. Namespace and the two secrets that never live in Git.
+# 0. Namespace and the out-of-band secrets.
 kubectl create namespace argocd
 kubectl -n argocd create secret generic sops-age --from-file=keys.txt=<path/to/age.key>
+# Repository credentials: skip these if you restore them from an encrypted backup.
 kubectl -n argocd create secret generic infra-repo \
   --from-literal=type=git \
   --from-literal=url=<infra repository URL> \
