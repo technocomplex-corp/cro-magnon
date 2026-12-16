@@ -31,8 +31,8 @@ descriptions, and documentation. Conversations with the owner may be in any lang
 
 ## Tests
 
-Fast checks (render, schema validation, lint, gitleaks, commitlint) run on every pull
-request. End-to-end tests on a cluster are never added to pull request CI: they run only by
+Fast checks run on pull requests: gitleaks and commitlint on every one, rendering and schema
+validation when the manifests change. End-to-end tests on a cluster are never added to pull request CI: they run only by
 hand (`workflow_dispatch`), when needed. Do not add a new end-to-end job unless an issue asks
 for it. See [CONTRIBUTING.md](CONTRIBUTING.md#tests).
 

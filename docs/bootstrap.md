@@ -120,4 +120,5 @@ kind delete cluster --name factory-bootstrap
 `kubeconform`, without a cluster. CI runs it on every pull request that changes the
 bootstrap (`.github/workflows/bootstrap.yaml`). CI never runs the end-to-end test on pull
 requests: start it by hand from the Actions tab (`bootstrap-e2e` workflow, on the branch to
-test) when a change needs it.
+test) when a change needs it. It only runs on branches of this repository: to test an
+external pull request, review it, then push its commit to a branch here.

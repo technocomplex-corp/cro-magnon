@@ -48,8 +48,8 @@ requests are not tied to an issue.
 
 ## Tests
 
-- Fast checks (render, schema validation, lint, gitleaks, commitlint) run on every pull
-  request.
+- Fast checks run on pull requests: gitleaks and commitlint on every one, rendering and
+  schema validation (`bootstrap` workflow) when the manifests change.
 - End-to-end tests on a cluster are never part of pull request CI. They run only by hand
   (`workflow_dispatch`, from the Actions tab), when a change needs them, for example the
   `bootstrap-e2e` workflow.
