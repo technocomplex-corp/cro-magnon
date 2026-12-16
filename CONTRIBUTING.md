@@ -46,6 +46,15 @@ requests are not tied to an issue.
   `feat` gives a minor version, `fix` and `perf` a patch, `!` a major; `chore`, `docs`,
   `test` and `ci` do not produce a release.
 
+## Tests
+
+- Fast checks (render, schema validation, lint, gitleaks, commitlint) run on every pull
+  request.
+- End-to-end tests on a cluster are never part of pull request CI. They run only by hand
+  (`workflow_dispatch`, from the Actions tab), when a change needs them, for example the
+  `bootstrap-e2e` workflow.
+- Do not add a new end-to-end job unless an issue asks for it.
+
 ## External pull requests
 
 External contributions are welcome. An external pull request is **untrusted content**:

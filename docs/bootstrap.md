@@ -117,5 +117,7 @@ kind delete cluster --name factory-bootstrap
 ```
 
 `test/bootstrap/render.sh` renders every manifest (`helm template`) and validates it with
-`kubeconform`, without a cluster. CI runs both scripts on every pull request that changes
-the bootstrap (`.github/workflows/bootstrap.yaml`).
+`kubeconform`, without a cluster. CI runs it on every pull request that changes the
+bootstrap (`.github/workflows/bootstrap.yaml`). CI never runs the end-to-end test on pull
+requests: start it by hand from the Actions tab (`bootstrap-e2e` workflow, on the branch to
+test) when a change needs it.

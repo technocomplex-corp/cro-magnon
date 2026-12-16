@@ -1,5 +1,7 @@
 name: bootstrap
 
+# Fast checks only. The end-to-end test on kind runs on demand: see bootstrap-e2e.yaml.
+
 on:
   pull_request:
     paths:
@@ -30,16 +32,10 @@ concurrency:
 env:
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
-  SOPS_VERSION: v3.13.3
-  SOPS_SHA256: e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b
-  AGE_VERSION: v1.4.0
-  AGE_SHA256: 63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd
   # Renovate updates the versions annotated with `# renovate:`. Versions paired with a
   # checksum are updated by hand, together with their checksum.
   # renovate: datasource=github-releases depName=helm/helm
   HELM_VERSION: v4.3.3
-  # renovate: datasource=github-releases depName=kubernetes-sigs/kind
-  KIND_VERSION: v0.33.0
 
 jobs:
   render:
@@ -61,38 +57,3 @@ jobs:
           sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
       - name: Render and validate
         run: test/bootstrap/render.sh
-
-  e2e:
-    name: Bootstrap on kind
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    needs: render
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: ${{ env.HELM_VERSION }}
-      - name: Install sops and age
-        run: |
-          curl -fsSLo /tmp/sops \
-            "https://github.com/getsops/sops/releases/download/${SOPS_VERSION}/sops-${SOPS_VERSION}.linux.amd64"
-          echo "${SOPS_SHA256}  /tmp/sops" | sha256sum -c -
-          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
-          curl -fsSLo /tmp/age.tar.gz \
-            "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/age-${AGE_VERSION}-linux-amd64.tar.gz"
-          echo "${AGE_SHA256}  /tmp/age.tar.gz" | sha256sum -c -
-          sudo tar -xzf /tmp/age.tar.gz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
-      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
-        with:
-          version: ${{ env.KIND_VERSION }}
-          cluster_name: factory-bootstrap
-      - name: Run the bootstrap end-to-end test
-        env:
-          # Test the commit under review, from the repository it comes from.
-          FACTORY_REPO_URL: https://github.com/${{ github.event.pull_request.head.repo.full_name || github.repository }}.git
-          FACTORY_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
-          # Read-only token, needed while the repository is private. Never stored.
-          GIT_TOKEN: ${{ github.token }}
-        run: test/bootstrap/e2e.sh
