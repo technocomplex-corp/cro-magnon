@@ -39,7 +39,9 @@ The instance values and the patched root application come from the infra reposit
 tag the instance pins:
 
 ```sh
-# 0. Namespace and the two secrets that never live in Git.
+# 0. Namespace and the out-of-band secrets Argo CD needs to read Git. They are not deployed
+#    from Git; the repository credentials may be restored from an encrypted backup instead
+#    (see "Out-of-band secrets" in values-contract.md).
 kubectl create namespace argocd
 kubectl -n argocd create secret generic sops-age --from-file=keys.txt=<path/to/age.key>
 kubectl -n argocd create secret generic infra-repo \
