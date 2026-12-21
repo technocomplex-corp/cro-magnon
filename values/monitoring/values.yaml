@@ -76,7 +76,9 @@ grafana:
   # Grafana re-reads the dashboard files by itself.
   sidecar:
     datasources:
+      # Loaded once by an init container. LIST, because it would never exit with WATCH.
       initDatasources: true
+      watchMethod: LIST
       skipReload: true
     dashboards:
       skipReload: true
