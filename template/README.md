@@ -30,7 +30,7 @@ and keeps the project's own changes. `README.md`, `LICENSE`, `docs/runbook.md`,
 | `chart/` | Helm chart: Deployment, Service, optional Ingress and volume. Non-root, read-only filesystem, no ServiceAccount token |
 | `factory.yaml` | Contract of the project: identity, health, published artifacts |
 | `.github/workflows/checks.yaml` | Calls [`project-checks`](../.github/workflows/project-checks.yaml): title, secret scan, template, chart, image build |
-| `.github/workflows/release.yaml` | Calls [`project-release`](../.github/workflows/project-release.yaml): SemVer version, image and chart on GHCR, GitHub release |
+| `.github/workflows/release.yaml` | Calls [`project-release`](../.github/workflows/project-release.yaml): SemVer version, image and chart on GHCR, GitHub release. The Dockerfile receives the version as the build argument `VERSION`, if it declares it |
 | `README.md`, `LICENSE` | Presentation, with a status badge; the license is chosen at creation, none by default |
 | `.github/` (other files) | Contribution guide, security policy, issue and pull request templates |
 | `AGENTS.md`, `docs/runbook.md` | Rules for agents, operation |

@@ -83,6 +83,8 @@ jobs:
         with:
           context: project
           push: true
+          # Without a tag in the repository yet, this is the only way for the application to know it.
+          build-args: VERSION=${{ steps.version.outputs.version }}
           tags: ${{ steps.names.outputs.image }}:${{ steps.version.outputs.version }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
