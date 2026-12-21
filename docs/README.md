@@ -12,3 +12,5 @@ content: documentation specific to one installation lives in the private infra r
   running factory, and how to test the bootstrap locally.
 - [Values contract](values-contract.md): what the private infra repository provides to this
   repository, where, and how the factory reads it.
+- [Shared memory](memory.md): what the agents write in the shared memory and the rules they
+  follow.
