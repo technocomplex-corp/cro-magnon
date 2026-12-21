@@ -3,6 +3,7 @@ name: project-release
 # Reusable: releases a project generated from template/. Called by the project's own
 # .github/workflows/release.yaml, on demand.
 #
+# It refuses a commit whose checks (checks.yaml, on the default branch) have not passed.
 # semantic-release computes the version from the commits since the last tag. The image and the
 # chart are published first and the tag last, so that a tag always has its artifacts; after a
 # failure, run the workflow again.
@@ -33,9 +34,25 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
+      actions: read # the checks of the commit
       contents: write
       packages: write
     steps:
+      - name: The checks of this commit passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          # The latest run of checks.yaml on the default branch for this commit, not one of a pull request.
+          result=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yaml/runs" \
+            -f branch="$BRANCH" -f event=push -f head_sha="$GITHUB_SHA" -f per_page=1 \
+            --jq '.workflow_runs[0] | if . == null then "missing" else "\(.conclusion // .status) \(.html_url)" end')
+          case $result in
+            "success "*) echo "Checks passed: ${result#* }" ;;
+            missing) echo "::error::No checks on $BRANCH for $GITHUB_SHA: nothing is released"; exit 1 ;;
+            *) echo "::error::The checks of $BRANCH are not green ($result): nothing is released. Run this workflow again once they are"; exit 1 ;;
+          esac
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: project

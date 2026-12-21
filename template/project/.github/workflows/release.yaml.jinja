@@ -11,6 +11,7 @@ jobs:
   factory:
     uses: technocomplex-corp/cro-magnon/.github/workflows/project-release.yaml@{{ _copier_conf.vcs_ref_hash }}
     permissions:
+      actions: read
       contents: write
       packages: write
     with:
