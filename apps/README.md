@@ -17,7 +17,7 @@ instance turns it on, its instance values from the infra repository (see
 | Wave | Contents |
 | --- | --- |
 | `-20` | Argo CD itself |
-| `-10` | CRDs and cluster foundations (for example storage, cert-manager) |
+| `-10` | CRDs and cluster foundations (for example storage, ingress controller, cert-manager) |
 | `0` | The factory's tools (monitoring, wiki, ...) |
 | `10` | The agents (Ops, Dev) |
 
