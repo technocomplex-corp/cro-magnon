@@ -73,3 +73,20 @@ applications:
     # Its CRDs are too large for the annotation of a client-side apply.
     syncOptions:
       - ServerSideApply=true
+
+  # Metrics, logs, alert rules and dashboards: VictoriaMetrics, VictoriaLogs and Grafana.
+  monitoring:
+    enabled: true
+    syncWave: 0
+    namespace: monitoring
+    # node-exporter and the log collector read the node through hostPath volumes and the host
+    # network, which the baseline level forbids.
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: privileged
+    chart:
+      repoURL: https://victoriametrics.github.io/helm-charts/
+      name: victoria-metrics-k8s-stack
+      version: 0.101.0
+    # Its CRDs are too large for the annotation of a client-side apply.
+    syncOptions:
+      - ServerSideApply=true

@@ -1,0 +1,87 @@
+# Defaults of the victoria-metrics-k8s-stack chart: metrics (VMSingle, VMAgent), logs (VLSingle,
+# VLAgent), alert rules (VMAlert, Alertmanager) and Grafana, sized for a small single-node
+# cluster.
+#
+# Alerts are computed and visible in Grafana, but sent nowhere: Alertmanager keeps the chart's
+# empty receiver until the Ops agent exists.
+#
+# The instance provides Grafana's host name (ingress) and its login: there is no local account
+# (see grafana below).
+fullnameOverride: monitoring
+
+victoria-metrics-operator:
+  # The webhook's certificate is generated at each render, which would keep the Application
+  # OutOfSync. The CRD schemas still validate the resources.
+  admissionWebhooks:
+    enabled: false
+  crds:
+    # This hook deletes every VictoriaMetrics resource when the chart is uninstalled.
+    cleanup:
+      enabled: false
+
+vmsingle:
+  spec:
+    retentionPeriod: 7d
+    resources:
+      requests: {cpu: 50m, memory: 256Mi}
+      limits: {memory: 1Gi}
+    storage:
+      resources:
+        requests:
+          storage: 5Gi
+
+vlsingle:
+  enabled: true
+  spec:
+    retentionPeriod: 7d
+    resources:
+      requests: {cpu: 20m, memory: 128Mi}
+      limits: {memory: 512Mi}
+    storage:
+      resources:
+        requests:
+          storage: 5Gi
+
+vlagent:
+  enabled: true
+
+# These listen on the node's loopback address on common distributions (kubeadm, kind, Talos).
+# Scraping them would fail and raise false "down" alerts. An instance that exposes them turns
+# them on.
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+defaultRules:
+  groups:
+    etcd:
+      enabled: false
+
+grafana:
+  # No local administrator is ever created: this value only replaces the random one the chart
+  # would generate at each render. People log in through the instance's SSO.
+  adminPassword: unused
+  grafana.ini:
+    security:
+      disable_initial_admin_creation: true
+    analytics:
+      check_for_updates: false
+      reporting_enabled: false
+  testFramework:
+    enabled: false
+  # Stateless: dashboards and data sources come from ConfigMaps. The sidecars cannot call
+  # Grafana's reload API without an administrator: data sources are loaded at startup, and
+  # Grafana re-reads the dashboard files by itself.
+  sidecar:
+    datasources:
+      # Loaded once by an init container. LIST, because it would never exit with WATCH.
+      initDatasources: true
+      watchMethod: LIST
+      skipReload: true
+    dashboards:
+      skipReload: true
+  # VictoriaLogs has no built-in data source in Grafana. Version updated by hand.
+  plugins:
+    - victoriametrics-logs-datasource@0.36.1
