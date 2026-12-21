@@ -1,7 +1,7 @@
 name: project-checks
 
 # Reusable: the checks of every project generated from template/. Called by the project's own
-# .github/workflows/checks.yaml on pull requests.
+# .github/workflows/checks.yaml on pull requests and on main.
 #
 # The rules (commitlint preset, gitleaks configuration) are read from this repository at the
 # commit the project calls (`job.workflow_sha`), never from the pull request under test.
@@ -29,6 +29,7 @@ env:
 jobs:
   title:
     name: Pull request title
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

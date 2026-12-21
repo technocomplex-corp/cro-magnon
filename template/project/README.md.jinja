@@ -1,16 +1,41 @@
 # {{ name }}
 
+[![checks](https://github.com/{{ owner }}/{{ name }}/actions/workflows/checks.yaml/badge.svg)](https://github.com/{{ owner }}/{{ name }}/actions/workflows/checks.yaml)
+[![release](https://github.com/{{ owner }}/{{ name }}/actions/workflows/release.yaml/badge.svg)](https://github.com/{{ owner }}/{{ name }}/releases)
+
 {{ description }}
+{% if builds_image %}
+## Quick start
 
-## Run in the cluster
+```sh
+docker build -t {{ name }} .
+docker run --rm -p {{ port }}:{{ port }} {{ name }}
+```
 
-The Helm chart is in [`chart/`](chart/). Each release publishes it to
-`oci://ghcr.io/{{ owner | lower }}/charts/{{ name }}`{% if builds_image %}, with the image
-`ghcr.io/{{ owner | lower }}/{{ name }}` at the same version{% endif %}.
+Then open <http://localhost:{{ port }}>.
+{% endif %}
+## Deploy on Kubernetes
 
-Host names and secrets belong to the instance that deploys the project, not to this repository.
+Each release publishes a Helm chart{% if builds_image %} and its image, at the same version{% endif %}:
 
-## Release
+```sh
+helm install {{ name }} oci://ghcr.io/{{ owner | lower }}/charts/{{ name }} \
+  --set ingress.host={{ name }}.example.com
+```
 
-Run the `release` workflow from the Actions tab. The version comes from the pull request titles
-merged since the last release: `feat` gives a minor version, `fix` and `perf` a patch.
+The settings are described in [`chart/values.yaml`](chart/values.yaml).
+
+## Repository
+
+| Path | Content |
+| --- | --- |
+| [`src/`](src/) | Source code and its tests |
+| [`chart/`](chart/) | Helm chart |
+| [`docs/`](docs/) | Documentation, starting with the [runbook](docs/runbook.md) |
+
+See the [contribution guide](.github/CONTRIBUTING.md) to change something, and the
+[security policy](.github/SECURITY.md) to report a vulnerability.
+
+## License
+
+{% if license == 'MIT' %}[MIT](LICENSE){% else %}All rights reserved.{% endif %}

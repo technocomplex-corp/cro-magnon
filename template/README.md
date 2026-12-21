@@ -20,8 +20,8 @@ cd my-project && uvx copier update
 ```
 
 It applies what changed in the template since the version recorded in `.copier-answers.yml`,
-and keeps the project's own changes. `README.md`, `docs/runbook.md`, `.gitignore` and
-`chart/values.yaml` are written once and never touched again.
+and keeps the project's own changes. `README.md`, `LICENSE`, `docs/runbook.md`,
+`.gitignore` and `chart/values.yaml` are written once and never touched again.
 
 ## What a project gets
 
@@ -31,7 +31,9 @@ and keeps the project's own changes. `README.md`, `docs/runbook.md`, `.gitignore
 | `factory.yaml` | Contract of the project: identity, health, published artifacts |
 | `.github/workflows/checks.yaml` | Calls [`project-checks`](../.github/workflows/project-checks.yaml): title, secret scan, chart, image build |
 | `.github/workflows/release.yaml` | Calls [`project-release`](../.github/workflows/project-release.yaml): SemVer version, image and chart on GHCR, GitHub release |
-| `AGENTS.md`, `README.md`, `docs/runbook.md` | Rules for agents, presentation, operation |
+| `README.md`, `LICENSE` | Presentation, with a status badge; the license is chosen at creation, none by default |
+| `.github/` (other files) | Contribution guide, security policy, issue and pull request templates |
+| `AGENTS.md`, `docs/runbook.md` | Rules for agents, operation |
 | `renovate.json` | Extends the shared preset |
 
 The workflows are called at a fixed commit, so a change here reaches a project only through a
@@ -41,7 +43,7 @@ A project made of third-party images (`builds_image: false`) keeps the same work
 replaces the manifests of `chart/templates/` with its own.
 
 Not generated yet, compared with the product specification: `CHANGELOG.md` (the notes are in
-the GitHub releases), `monitoring/`, issue and pull request templates, `CODEOWNERS`, and the
+the GitHub releases), `monitoring/`, `CODEOWNERS`, and the
 `dev` environment with its `sha-<short>` images.
 
 ## Test
