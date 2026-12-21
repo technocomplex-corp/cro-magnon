@@ -103,6 +103,10 @@ The test runs the real bootstrap on a throwaway [kind](https://kind.sigs.k8s.io/
 cluster and checks the acceptance criteria: every Application Synced/Healthy, Argo CD
 managing itself, and ksops decrypting a test secret. Never point it at a real instance.
 
+On k3d, turn off the built-in storage and ingress controller, which conflict with the factory's:
+`k3d cluster create --k3s-arg '--disable=traefik,local-storage@server:*'`. On kind, the test removes the built-in
+storage itself.
+
 Requirements: `docker`, `kind`, `kubectl`, `helm`, `yq` (v4), `sops`, `age`.
 
 ```sh
