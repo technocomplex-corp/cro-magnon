@@ -1,0 +1,50 @@
+name: template
+
+# Generates projects from the template and validates them.
+
+on:
+  pull_request:
+    paths:
+      - copier.yml
+      - template/**
+      - test/template/**
+      - .github/workflows/template.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: template-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Versions paired with a checksum are updated by hand, together with their checksum.
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  # renovate: datasource=github-releases depName=helm/helm
+  HELM_VERSION: v4.3.3
+  # renovate: datasource=pypi depName=copier
+  COPIER_VERSION: 9.19.1
+
+jobs:
+  render:
+    name: Generate and validate projects
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Copier clones the repository, which needs its history.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install copier and kubeconform
+        run: |
+          pipx install "copier==${COPIER_VERSION}"
+          curl -fsSLo /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
+      - run: test/template/render.sh

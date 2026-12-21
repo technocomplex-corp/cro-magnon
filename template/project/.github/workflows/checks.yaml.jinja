@@ -1,0 +1,21 @@
+name: checks
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-{% raw %}${{ github.event.pull_request.number }}{% endraw %}
+  cancel-in-progress: true
+
+jobs:
+  # Pull request title, secret scan, chart{% if builds_image %} and image build{% endif %}.
+  factory:
+    uses: technocomplex-corp/cro-magnon/.github/workflows/project-checks.yaml@{{ _copier_conf.vcs_ref_hash }}
+    with:
+      image: {{ builds_image | lower }}
+
+  # Add the project's own tests here, as separate jobs.

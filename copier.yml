@@ -1,0 +1,51 @@
+# Questions of the project template. See template/README.md.
+_min_copier_version: "9.4.0"
+_subdirectory: template/project
+_skip_if_exists:
+  # Written once, then owned by the project.
+  - README.md
+  - docs/runbook.md
+  - chart/values.yaml
+  - .gitignore
+
+name:
+  type: str
+  help: Name of the project (also the repository, the image and the chart)
+  validator: >-
+    {% if not (name | regex_search('^[a-z]([a-z0-9-]{0,48}[a-z0-9])?$')) %}Lowercase letters, digits and hyphens, 50 characters at most.{% endif %}
+
+description:
+  type: str
+  help: What it does, in one sentence
+  validator: "{% if not description %}Required.{% endif %}"
+
+owner:
+  type: str
+  help: GitHub organization or account that owns the repository
+  validator: "{% if not owner %}Required.{% endif %}"
+
+builds_image:
+  type: bool
+  help: Does the project build its own container image (a Dockerfile at its root)?
+  default: true
+
+port:
+  type: int
+  help: HTTP port the container listens on
+  default: 8080
+
+health_path:
+  type: str
+  help: HTTP path that answers 200 when the application is ready
+  default: /healthz
+
+persistence:
+  type: bool
+  help: Does it keep data on disk?
+  default: false
+
+data_path:
+  type: str
+  help: Directory of the container where the data is kept
+  default: /data
+  when: "{{ persistence }}"

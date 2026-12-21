@@ -1,0 +1,45 @@
+# Defaults of {{ name }}. The instance overrides what is specific to it: ingress.host, secrets.
+image:
+  repository: {% if builds_image %}ghcr.io/{{ owner | lower }}/{{ name }}{% else %}""{% endif %}
+  # Empty: the version of the chart.
+  tag: ""
+imagePullSecrets: []
+
+port: {{ port }}
+healthPath: {{ health_path }}
+
+# Environment variables: plain values in `env`, Secrets and ConfigMaps in `envFrom`.
+env: {}
+envFrom: []
+
+ingress:
+  # The Ingress is created when a host is set.
+  host: ""
+  className: ""
+  annotations: {}
+
+persistence:
+  enabled: {{ persistence | lower }}
+  mountPath: {{ data_path if persistence else '/data' }}
+  size: 1Gi
+  storageClass: ""
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 256Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]

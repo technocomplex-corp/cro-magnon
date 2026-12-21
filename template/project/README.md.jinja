@@ -1,0 +1,16 @@
+# {{ name }}
+
+{{ description }}
+
+## Run in the cluster
+
+The Helm chart is in [`chart/`](chart/). Each release publishes it to
+`oci://ghcr.io/{{ owner | lower }}/charts/{{ name }}`{% if builds_image %}, with the image
+`ghcr.io/{{ owner | lower }}/{{ name }}` at the same version{% endif %}.
+
+Host names and secrets belong to the instance that deploys the project, not to this repository.
+
+## Release
+
+Run the `release` workflow from the Actions tab. The version comes from the pull request titles
+merged since the last release: `feat` gives a minor version, `fix` and `perf` a patch.

@@ -1,0 +1,16 @@
+{
+  "name": "ai-factory-semantic-release-config",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared semantic-release preset of the AI Factory: SemVer from Conventional Commits, staying in 0.x.",
+  "license": "MIT",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=26.13"
+  },
+  "dependencies": {
+    "conventional-changelog-conventionalcommits": "10.4.3",
+    "semantic-release": "26.0.3"
+  }
+}

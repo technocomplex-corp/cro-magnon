@@ -1,0 +1,4 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["github>technocomplex-corp/cro-magnon//presets/renovate/default"]
+}

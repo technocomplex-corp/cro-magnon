@@ -1,0 +1,17 @@
+name: release
+
+# On demand: publishes every pull request merged since the last release as one version.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  factory:
+    uses: technocomplex-corp/cro-magnon/.github/workflows/project-release.yaml@{{ _copier_conf.vcs_ref_hash }}
+    permissions:
+      contents: write
+      packages: write
+    with:
+      image: {{ builds_image | lower }}
