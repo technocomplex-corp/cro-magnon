@@ -32,6 +32,15 @@ release="$(yq '.applications.argocd.releaseName' "$root/apps/values.yaml")"
 echo "==> Testing $repo_url at $revision (cluster: $(kubectl config current-context))"
 kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
 
+# kind ships its own local-path-provisioner, in the namespace and under the name the factory
+# uses, with other immutable selectors: remove it, and its default StorageClass. Only on kind,
+# so that a wrong context never loses its storage.
+if [[ "$(kubectl config current-context)" == kind-* ]]; then
+  echo "==> Removing kind's built-in storage"
+  kubectl delete namespace local-path-storage --ignore-not-found --timeout=120s
+  kubectl delete storageclass standard --ignore-not-found
+fi
+
 echo "==> age key for ksops (Secret sops-age)"
 if [[ -z "${AGE_KEY_FILE:-}" ]]; then
   AGE_KEY_FILE="$work/age.key"
