@@ -1,0 +1,46 @@
+# Set by the instance.
+host: ""
+ingressClassName: traefik
+# Secret with the keys `secretKey` and `utilsSecret` (64 hexadecimal characters each) and
+# `databasePassword` (letters and digits only: it goes into a URL).
+existingSecret: memory
+
+oidc:
+  displayName: SSO
+  clientId: ""
+  # Secret with the key `clientSecret`.
+  existingSecret: memory-sso
+  authUrl: ""
+  tokenUrl: ""
+  userinfoUrl: ""
+
+# More environment variables for Outline.
+env: {}
+
+outline:
+  image: outlinewiki/outline:1.14.0
+  resources:
+    requests: {cpu: 50m, memory: 384Mi}
+    limits: {memory: 1Gi}
+  # Images and attachments.
+  storage: 2Gi
+
+valkey:
+  image: valkey/valkey:9.2.2-alpine
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {memory: 128Mi}
+
+postgresql:
+  # A new major version cannot read the old data: dump and restore (see README.md).
+  image: postgres:18.7-alpine
+  resources:
+    requests: {cpu: 20m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  storage: 2Gi
+
+backup:
+  schedule: "30 3 * * *"
+  # Number of dumps kept.
+  keep: 7
+  storage: 2Gi

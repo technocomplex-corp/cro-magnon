@@ -29,13 +29,18 @@ helm template root "$root/apps" --namespace argocd --set infra.enabled=true > "$
 kubeconform "${kubeconform_args[@]}" "$out/apps.yaml" "$out/apps-infra.yaml"
 
 echo "==> Applications"
-for name in $(yq '.applications | to_entries | .[] | select(.value.enabled) | .key' "$root/apps/values.yaml"); do
+# Every application, even those off by default. Values an instance must provide come from
+# test/bootstrap/values/<name>.yaml.
+for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   app="$(yq ".applications.\"$name\"" "$root/apps/values.yaml")"
   namespace="$(yq '.namespace' <<<"$app")"
   release="$(yq ".releaseName // \"$name\"" <<<"$app")"
   values=()
   if [[ -f "$root/values/$name/values.yaml" ]]; then
     values=(--values "$root/values/$name/values.yaml")
+  fi
+  if [[ -f "$root/test/bootstrap/values/$name.yaml" ]]; then
+    values+=(--values "$root/test/bootstrap/values/$name.yaml")
   fi
 
   if [[ "$(yq '.chart != null' <<<"$app")" == "true" ]]; then
