@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Pull request title, secret scan, chart{% if builds_image %} and image build{% endif %}.
+  # Pull request title, secret scan, template, chart{% if builds_image %} and image build{% endif %}.
   factory:
     uses: technocomplex-corp/cro-magnon/.github/workflows/project-checks.yaml@{{ _copier_conf.vcs_ref_hash }}
     with:

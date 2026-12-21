@@ -39,4 +39,21 @@ grep -q 'type: Recreate' "$work/stateful.yaml" || { echo "FAIL: stateful must no
 if copier copy --quiet --defaults --vcs-ref HEAD --data name=Bad_Name --data description=x --data owner=x "$root" "$work/bad" 2>/dev/null; then
   echo "FAIL: an invalid name was accepted" >&2; exit 1
 fi
+
+echo "==> template/check.sh"
+check() { "$root/template/check.sh" "$@" >"$work/check.log"; }
+check "$work/stateless" || { cat "$work/check.log"; echo "FAIL: a fresh project does not pass the check" >&2; exit 1; }
+check "$work/stateless" v999.0.0 && grep -q '^::warning::' "$work/check.log" ||
+  { echo "FAIL: no warning for an outdated project" >&2; exit 1; }
+refuse() { # what, command run in a copy of the project
+  rm -rf "$work/broken"; cp -r "$work/stateless" "$work/broken"
+  (cd "$work/broken" && eval "$2")
+  if check "$work/broken"; then echo "FAIL: accepted: $1" >&2; exit 1; fi
+}
+refuse "missing file" 'rm factory.yaml'
+refuse "no template version" 'rm .copier-answers.yml'
+refuse "other chart name" 'sed -i "s/^name: .*/name: other/" chart/Chart.yaml'
+refuse "own workflow" 'echo "name: checks" > .github/workflows/checks.yaml'
+refuse "moving workflow" 'sed -i "s/@[0-9a-f]*$/@main/" .github/workflows/release.yaml'
+
 echo "OK: generated projects are valid"

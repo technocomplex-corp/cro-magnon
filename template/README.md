@@ -29,10 +29,17 @@ and keeps the project's own changes. `README.md`, `docs/runbook.md`, `.gitignore
 | --- | --- |
 | `chart/` | Helm chart: Deployment, Service, optional Ingress and volume. Non-root, read-only filesystem, no ServiceAccount token |
 | `factory.yaml` | Contract of the project: identity, health, published artifacts |
-| `.github/workflows/checks.yaml` | Calls [`project-checks`](../.github/workflows/project-checks.yaml): title, secret scan, chart, image build |
+| `.github/workflows/checks.yaml` | Calls [`project-checks`](../.github/workflows/project-checks.yaml): title, secret scan, template, chart, image build |
 | `.github/workflows/release.yaml` | Calls [`project-release`](../.github/workflows/project-release.yaml): SemVer version, image and chart on GHCR, GitHub release |
 | `AGENTS.md`, `README.md`, `docs/runbook.md` | Rules for agents, presentation, operation |
 | `renovate.json` | Extends the shared preset |
+
+The source code goes in `src/`, so that the root stays readable.
+
+`project-checks` also runs [`check.sh`](check.sh), which fails when a required file is missing,
+the template version is not recorded, a workflow does not call the shared one, or the names
+differ. It warns when a newer template exists. It does not compare the chart: adapting it is
+expected.
 
 The workflows are called at a fixed commit, so a change here reaches a project only through a
 pull request.
