@@ -1,0 +1,17 @@
+# Runbook of {{ name }}
+
+## Is it working?
+
+`GET {{ health_path }}` on port {{ port }} answers 200.
+
+## Data
+
+{% if persistence -%}
+Kept in `{{ data_path }}`, on a persistent volume. The volume must be backed up before any risky change.
+{%- else -%}
+None: the application can be deleted and recreated at any time.
+{%- endif %}
+
+## Known problems
+
+None yet.

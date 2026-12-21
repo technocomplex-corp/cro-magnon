@@ -1,6 +1,50 @@
 # template
 
-The single [Copier](https://copier.readthedocs.io/) template every new project is generated
-from. It provides `factory.yaml` (the contract read by agents, CI, Argo CD and policies),
-`AGENTS.md`, CI workflows and the preset configuration files. Copier can also update existing
-projects when the template changes.
+The single [Copier](https://copier.readthedocs.io/) template every project is generated from.
+The questions are in [`copier.yml`](../copier.yml), at the root because Copier looks for it
+there; the generated files are in [`project/`](project/).
+
+## Create a project
+
+```sh
+uvx copier copy gh:technocomplex-corp/cro-magnon my-project
+```
+
+Copier uses the latest release of this repository. The same command on an existing repository
+adds the missing files, and asks before overwriting one.
+
+## Update a project
+
+```sh
+cd my-project && uvx copier update
+```
+
+It applies what changed in the template since the version recorded in `.copier-answers.yml`,
+and keeps the project's own changes. `README.md`, `docs/runbook.md`, `.gitignore` and
+`chart/values.yaml` are written once and never touched again.
+
+## What a project gets
+
+| File | Role |
+| --- | --- |
+| `chart/` | Helm chart: Deployment, Service, optional Ingress and volume. Non-root, read-only filesystem, no ServiceAccount token |
+| `factory.yaml` | Contract of the project: identity, health, published artifacts |
+| `.github/workflows/checks.yaml` | Calls [`project-checks`](../.github/workflows/project-checks.yaml): title, secret scan, chart, image build |
+| `.github/workflows/release.yaml` | Calls [`project-release`](../.github/workflows/project-release.yaml): SemVer version, image and chart on GHCR, GitHub release |
+| `AGENTS.md`, `README.md`, `docs/runbook.md` | Rules for agents, presentation, operation |
+| `renovate.json` | Extends the shared preset |
+
+The workflows are called at a fixed commit, so a change here reaches a project only through a
+pull request.
+
+A project made of third-party images (`builds_image: false`) keeps the same workflows and
+replaces the manifests of `chart/templates/` with its own.
+
+Not generated yet, compared with the product specification: `CHANGELOG.md` (the notes are in
+the GitHub releases), `monitoring/`, issue and pull request templates, `CODEOWNERS`, and the
+`dev` environment with its `sha-<short>` images.
+
+## Test
+
+`test/template/render.sh` generates projects and validates them. It needs copier, helm and
+kubeconform, and runs on every pull request that changes the template.

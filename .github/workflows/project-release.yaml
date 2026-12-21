@@ -1,0 +1,114 @@
+name: project-release
+
+# Reusable: releases a project generated from template/. Called by the project's own
+# .github/workflows/release.yaml, on demand.
+#
+# semantic-release computes the version from the commits since the last tag. The image and the
+# chart are published first and the tag last, so that a tag always has its artifacts; after a
+# failure, run the workflow again.
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Build and publish the Dockerfile at the root of the project
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  # renovate: datasource=github-releases depName=helm/helm
+  HELM_VERSION: v4.3.3
+
+jobs:
+  release:
+    name: Release
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: project
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: factory
+          sparse-checkout: presets/semantic-release
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+      - run: npm ci --prefix factory/presets/semantic-release --ignore-scripts --no-audit --no-fund
+
+      - name: Compute the version
+        id: version
+        working-directory: project
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node ../factory/presets/semantic-release/release.mjs --dry-run
+
+      - name: Names of the artifacts
+        if: steps.version.outputs.version != ''
+        id: names
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          echo "image=ghcr.io/$owner/${GITHUB_REPOSITORY#*/}" >> "$GITHUB_OUTPUT"
+          echo "charts=oci://ghcr.io/$owner/charts" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: steps.version.outputs.version != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: inputs.image && steps.version.outputs.version != ''
+      - name: Publish the image
+        if: inputs.image && steps.version.outputs.version != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: project
+          push: true
+          tags: ${{ steps.names.outputs.image }}:${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        if: steps.version.outputs.version != ''
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Publish the chart
+        if: steps.version.outputs.version != ''
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CHARTS: ${{ steps.names.outputs.charts }}
+          TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$TOKEN" | helm registry login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          helm package project/chart --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP/chart"
+          helm push "$RUNNER_TEMP"/chart/*.tgz "$CHARTS"
+
+      - name: Tag and publish the release
+        if: steps.version.outputs.version != ''
+        working-directory: project
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node ../factory/presets/semantic-release/release.mjs

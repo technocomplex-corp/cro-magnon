@@ -1,0 +1,11 @@
+# Contract of the project, read by the agents.
+name: {{ name }}
+owner: {{ owner }}
+environments: [prod]
+health:
+  readiness: {{ health_path }}
+publish:
+{%- if builds_image %}
+  image: ghcr.io/{{ owner | lower }}/{{ name }}
+{%- endif %}
+  chart: ghcr.io/{{ owner | lower }}/charts/{{ name }}
