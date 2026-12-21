@@ -33,8 +33,10 @@ expect() { # project, kind, count
 generate stateless
 expect stateless PersistentVolumeClaim 0
 expect stateless Ingress 1
-generate stateful --data persistence=true --data builds_image=false --data port=9000
+[ ! -e "$work/stateless/LICENSE" ] || { echo "FAIL: a license nobody chose" >&2; exit 1; }
+generate stateful --data license=MIT --data persistence=true --data builds_image=false --data port=9000
 expect stateful PersistentVolumeClaim 1
+grep -qE '^Copyright \(c\) 20[0-9]{2} Example-Org$' "$work/stateful/LICENSE" || { echo "FAIL: wrong license" >&2; exit 1; }
 grep -q 'type: Recreate' "$work/stateful.yaml" || { echo "FAIL: stateful must not run two pods" >&2; exit 1; }
 if copier copy --quiet --defaults --vcs-ref HEAD --data name=Bad_Name --data description=x --data owner=x "$root" "$work/bad" 2>/dev/null; then
   echo "FAIL: an invalid name was accepted" >&2; exit 1

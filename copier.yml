@@ -7,6 +7,8 @@ _skip_if_exists:
   - docs/runbook.md
   - chart/values.yaml
   - .gitignore
+  - LICENSE
+  - src/.gitkeep
 
 name:
   type: str
@@ -23,6 +25,25 @@ owner:
   type: str
   help: GitHub organization or account that owns the repository
   validator: "{% if not owner %}Required.{% endif %}"
+
+license:
+  type: str
+  help: License of the code
+  choices:
+    "None: all rights reserved": none
+    "MIT: anyone can use, change and share it": MIT
+  default: none
+
+copyright_holder:
+  type: str
+  help: Name shown in the license
+  default: "{{ owner }}"
+  when: "{{ license != 'none' }}"
+
+year:
+  type: int
+  default: "{{ '%Y' | strftime }}"
+  when: false
 
 builds_image:
   type: bool

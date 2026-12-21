@@ -3,12 +3,15 @@ name: checks
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
+  # Status of main, for the badge of the README, and build cache for the pull requests.
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: checks-{% raw %}${{ github.event.pull_request.number }}{% endraw %}
+  group: checks-{% raw %}${{ github.event.pull_request.number || github.sha }}{% endraw %}
   cancel-in-progress: true
 
 jobs:
