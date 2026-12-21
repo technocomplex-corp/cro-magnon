@@ -1,0 +1,14 @@
+# Defaults of the local-path-provisioner chart. Volumes live on the disk of one node: they are
+# not replicated, and the requested size is not enforced.
+#
+# The directory that holds the volumes depends on the node's operating system. The chart's
+# default is /opt/local-path-provisioner; an instance whose nodes do not allow it (Talos, for
+# example) sets `nodePathMap` in its own values.
+storageClass:
+  defaultClass: true
+
+# Image of the short-lived pods that create and delete the volume directories. The chart
+# defaults to `latest`.
+helperImage:
+  # renovate: datasource=docker depName=docker.io/library/busybox
+  tag: 1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5

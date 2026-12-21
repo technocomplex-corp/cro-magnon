@@ -46,3 +46,17 @@ applications:
       version: 10.20.12
     syncOptions:
       - ServerSideApply=true
+
+  # Default StorageClass, `local-path`: volumes are directories on the node's disk.
+  local-path-provisioner:
+    enabled: true
+    syncWave: -10
+    namespace: local-path-storage
+    # Its helper pods mount hostPath volumes, which the baseline level forbids.
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: privileged
+    chart:
+      # OCI registry: no scheme, as Argo CD expects.
+      repoURL: ghcr.io/rancher/local-path-provisioner/charts
+      name: local-path-provisioner
+      version: 0.0.39

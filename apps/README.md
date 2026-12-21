@@ -17,7 +17,7 @@ instance turns it on, its instance values from the infra repository (see
 | Wave | Contents |
 | --- | --- |
 | `-20` | Argo CD itself |
-| `-10` | CRDs and cluster foundations (for example cert-manager) |
+| `-10` | CRDs and cluster foundations (for example storage, cert-manager) |
 | `0` | The factory's tools (monitoring, wiki, ...) |
 | `10` | The agents (Ops, Dev) |
 
@@ -40,10 +40,14 @@ Argo CD waits for every Application of a wave to be Healthy before starting the 
          repoURL: https://charts.jetstack.io
          name: cert-manager
          version: 1.0.0               # pinned, never `latest`
+         # For a chart in an OCI registry, write repoURL without a scheme:
+         # repoURL: ghcr.io/example-org/charts
        # path: charts/ops             # ...or an in-house chart of this repository
        # releaseName: cert-manager    # defaults to the Application name
        # project: default             # defaults to `project`
        # prune: true                  # automated pruning (default true)
+       # namespaceLabels:             # labels Argo CD sets on the namespace
+       #   pod-security.kubernetes.io/enforce: privileged
        # syncOptions:                 # added to CreateNamespace=true
        #   - ServerSideApply=true
    ```
