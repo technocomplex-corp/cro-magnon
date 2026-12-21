@@ -83,6 +83,29 @@ jobs:
             --gitleaks-ignore-path "$RUNNER_TEMP/no-gitleaksignore" --ignore-gitleaks-allow \
             --log-opts=HEAD --redact --verbose --exit-code 1 project
 
+  template:
+    name: Template
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: factory
+          sparse-checkout: template
+          persist-credentials: false
+      - name: Check that the project follows the template
+        env:
+          FACTORY: ${{ github.server_url }}/${{ job.workflow_repository }}
+        run: |
+          latest=$(git ls-remote --tags --refs --sort=-v:refname "$FACTORY" 'v*' | sed -n '1s|.*refs/tags/||p')
+          factory/template/check.sh project "$latest"
+
   chart:
     name: Chart
     runs-on: ubuntu-24.04
