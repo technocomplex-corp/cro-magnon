@@ -43,7 +43,13 @@ for name in $(yq '.applications | to_entries | .[] | select(.value.enabled) | .k
     chart="$(yq '.chart.name' <<<"$app")"
     version="$(yq '.chart.version' <<<"$app")"
     echo "--> $name: $chart $version from $repo"
-    helm template "$release" "$chart" --repo "$repo" --version "$version" \
+    # A repoURL without a scheme is an OCI registry (Argo CD's convention).
+    if [[ "$repo" == *://* ]]; then
+      chart_ref=("$chart" --repo "$repo")
+    else
+      chart_ref=("oci://$repo/$chart")
+    fi
+    helm template "$release" "${chart_ref[@]}" --version "$version" \
       --namespace "$namespace" --include-crds ${values[@]+"${values[@]}"} > "$out/$name.yaml"
   else
     path="$(yq '.path' <<<"$app")"

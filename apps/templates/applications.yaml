@@ -66,6 +66,11 @@ spec:
     automated:
       prune: {{ ne $app.prune false }}
       selfHeal: true
+    {{- with $app.namespaceLabels }}
+    managedNamespaceMetadata:
+      labels:
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
     syncOptions:
       - CreateNamespace=true
       {{- range $app.syncOptions }}

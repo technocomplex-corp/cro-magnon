@@ -17,6 +17,18 @@
     },
     {
       "customType": "regex",
+      "description": "Same as above for charts in an OCI registry, whose repoURL has no scheme.",
+      "managerFilePatterns": [
+        "/^apps/values\\.yaml$/"
+      ],
+      "matchStrings": [
+        "chart:\\s*\\n(?:\\s*#[^\\n]*\\n)*\\s+repoURL:\\s*[\"']?(?<registry>[^\\s\"'#:]+)[\"']?\\s*\\n\\s+name:\\s*[\"']?(?<chart>[^\\s\"'#]+)[\"']?\\s*\\n(?:\\s*#[^\\n]*\\n)*\\s+version:\\s*[\"']?(?<currentValue>[^\\s\"'#]+)"
+      ],
+      "depNameTemplate": "{{{registry}}}/{{{chart}}}",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "description": "Chart version of the manual `helm install` in the bootstrap guide, kept equal to apps/values.yaml.",
       "managerFilePatterns": [
         "/^docs/bootstrap\\.md$/"
