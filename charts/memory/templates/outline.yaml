@@ -46,10 +46,11 @@ spec:
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: secretKey}}
             - name: UTILS_SECRET
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: utilsSecret}}
+            - {name: DATABASE_HOST, value: {{ $db }}}
+            - {name: DATABASE_NAME, value: outline}
+            - {name: DATABASE_USER, value: outline}
             - name: DATABASE_PASSWORD
               valueFrom: {secretKeyRef: {name: {{ .Values.existingSecret }}, key: databasePassword}}
-            - name: DATABASE_URL
-              value: postgres://outline:$(DATABASE_PASSWORD)@{{ $db }}:5432/outline
             # Inside the cluster only.
             - name: PGSSLMODE
               value: disable

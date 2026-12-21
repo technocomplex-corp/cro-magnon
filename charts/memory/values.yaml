@@ -2,7 +2,7 @@
 host: ""
 ingressClassName: traefik
 # Secret with the keys `secretKey` and `utilsSecret` (64 hexadecimal characters each) and
-# `databasePassword` (letters and digits only: it goes into a URL).
+# `databasePassword`.
 existingSecret: memory
 
 oidc:
