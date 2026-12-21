@@ -33,6 +33,16 @@ configs:
       end
       return hs
 
+    # An Ingress is Healthy as soon as it exists. By default, Argo CD waits for a load
+    # balancer address, which never comes on a cluster without one: the Application holding
+    # the Ingress would stay Progressing and block the next sync waves. For Argo CD's own
+    # Ingress, that would block the ingress controller itself.
+    resource.customizations.health.networking.k8s.io_Ingress: |
+      hs = {}
+      hs.status = "Healthy"
+      hs.message = "Ingress created (its address is not checked)"
+      return hs
+
 # SSO is an instance choice: Dex stays off until an instance enables it.
 dex:
   enabled: false

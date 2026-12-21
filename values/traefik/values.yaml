@@ -1,0 +1,18 @@
+# Defaults of the Traefik chart, the ingress controller. Its IngressClass, `traefik`, is the
+# default one: a component only needs a standard Ingress with its host name.
+#
+# How the port is reached from outside the cluster (`service.spec.type`, node port, load
+# balancer) is an instance choice, as are the host names and certificates.
+service:
+  spec:
+    type: ClusterIP
+
+# HTTPS only, on a single port. Without a certificate, Traefik presents a self-signed one.
+ports:
+  web:
+    expose:
+      default: false
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false

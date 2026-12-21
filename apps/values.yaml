@@ -60,3 +60,16 @@ applications:
       repoURL: ghcr.io/rancher/local-path-provisioner/charts
       name: local-path-provisioner
       version: 0.0.39
+
+  # Ingress controller: routes each host name to its service, behind a single port.
+  traefik:
+    enabled: true
+    syncWave: -10
+    namespace: traefik
+    chart:
+      repoURL: https://traefik.github.io/charts
+      name: traefik
+      version: 43.3.1
+    # Its CRDs are too large for the annotation of a client-side apply.
+    syncOptions:
+      - ServerSideApply=true
