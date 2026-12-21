@@ -26,9 +26,10 @@ spec:
           command: [valkey-server, --bind, 127.0.0.1, --save, "", --appendonly, "no"]
           securityContext: {{- include "memory.containerSecurity" . | nindent 12 }}
           resources: {{- toYaml .Values.valkey.resources | nindent 12 }}
+        # -U: this user has no name in the image, without which pg_isready makes no attempt.
         - name: wait-for-database
           image: {{ .Values.postgresql.image }}
-          command: [sh, -c, "until pg_isready -q -h {{ $db }}; do sleep 2; done"]
+          command: [sh, -c, "until pg_isready -q -h {{ $db }} -U outline; do sleep 2; done"]
           securityContext: {{- include "memory.containerSecurity" . | nindent 12 }}
           resources: {{- toYaml .Values.valkey.resources | nindent 12 }}
       containers:
