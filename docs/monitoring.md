@@ -12,7 +12,9 @@ People log in through the instance's SSO; there is no local administrator. Dashb
 sources come from ConfigMaps; the dashboards ai-factory adds are described in
 [dashboards.md](dashboards.md). Grafana keeps its database on a 1 GiB volume (**Decided**,
 owner, 2026-12-22, issue #49): it holds what files cannot provision, the service account of the
-MCP server and its token. Deleting the Application keeps the volume.
+MCP server and its token. Grafana runs as a StatefulSet of one replica, so two pods never share
+that database; its volume, `storage-monitoring-grafana-0`, outlives the StatefulSet and the
+Application.
 
 ## Default alerts of the projects
 
