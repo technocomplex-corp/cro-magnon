@@ -1,0 +1,7 @@
+apiVersion: v2
+name: factory-monitoring
+description: >-
+  The factory's own monitoring content on top of the monitoring stack: Grafana dashboards and
+  the scrape targets they need.
+type: application
+version: 0.1.0
