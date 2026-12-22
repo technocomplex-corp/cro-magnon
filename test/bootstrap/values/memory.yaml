@@ -1,7 +1,0 @@
-# Placeholders for what the instance provides.
-host: memory.example.com
-oidc:
-  clientId: example
-  authUrl: https://sso.example.com/authorization
-  tokenUrl: https://sso.example.com/token
-  userinfoUrl: https://sso.example.com/userinfo

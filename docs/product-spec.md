@@ -50,7 +50,7 @@ Working rules:
 - **Public versus private**: never write a secret, an internal address or a value specific to
   one installation in the public `ai-factory` repository.
 - **English in repositories**: everything written in a repository is in English (code, comments,
-  commit messages, pull request titles, docs, `AGENTS.md`, memory pages). Conversations with the
+  commit messages, pull request titles, docs, `AGENTS.md`, incident reports). Conversations with the
   agents may be in any language.
 - **Small steps**: one phase of the plan at a time, each deployable and testable on its own.
 - **Keep this brief up to date** when a decision changes, or propose to the owner to do so.
@@ -99,7 +99,6 @@ flowchart LR
         dev["Dev agent (Orca server)"]
         argocd["Argo CD (only deployer)"]
         monitoring["Monitoring (VictoriaMetrics, VictoriaLogs, Grafana)"]
-        memory["Shared memory (Outline)"]
         workloads["Workloads: dev and prod namespaces"]
     end
 
@@ -118,12 +117,9 @@ flowchart LR
     workloads -- "metrics and logs" --> monitoring
     monitoring -- "alerts" --> ops
     ops -- "notifications" --> owner
-    ops <-- "MCP" --> memory
-    dev <-- "MCP" --> memory
     repos --> scan
     scan -- "clean" --> public
     repos --> backup
-    memory --> backup
 ```
 
 ## Technical foundation
@@ -136,7 +132,7 @@ that cluster is specific to each instance and outside the product.
 | --- | --- | --- |
 | Cluster | Existing Kubernetes provided by the instance; Talos Linux recommended (immutable, driven by API) | **Decided** |
 | Deployment | Argo CD as "app of apps" | **Decided** |
-| Packaging | Official charts for third-party tools plus our own values; in-house Helm charts only for our own building blocks (Ops, Dev, and the shared memory: Outline has no official chart) | **Proposed** |
+| Packaging | Official charts for third-party tools plus our own values; in-house Helm charts only for our own building blocks (Ops and Dev) | **Proposed** |
 | Policies | Kyverno (or OPA Gatekeeper) to enforce the guardrails on the cluster side | **Proposed** |
 
 **No single umbrella Helm chart** (**Proposed**): the factory assembles tools that already have
@@ -157,8 +153,7 @@ can be rebuilt from scratch even if an internal forge is lost. In v1, the forge 
 factory. External repositories live in a dedicated GitHub organization (**Decided**).
 `ai-factory` is a monorepo (**Decided**): the factory code, shared presets (`presets/`) and the
 project template (`template/`, generated with Copier, which can also update existing projects).
-It carries a single version for the whole factory. The shared memory has no repository: it is
-Outline (see [Components](#components)). The factory therefore has 2 fixed repositories:
+It carries a single version for the whole factory. The factory has 2 fixed repositories:
 `ai-factory` and `infra`.
 
 - **`ai-factory`, external public repository** (GitHub): a monorepo with the root application
@@ -181,13 +176,13 @@ Outline (see [Components](#components)). The factory therefore has 2 fixed repos
 | Ops | Operator: watches, diagnoses, opens fix or tuning issues and pull requests, reviews the pull requests of Dev | [Hermes Agent](https://hermes-agent.nousresearch.com/docs) (Nous Research, MIT); LLM and notification channel chosen by the instance | **Decided** |
 | Dev | Builder: handles issues and needs, codes in isolated worktrees, opens pull requests, reviews the pull requests of Ops | [Orca server](https://github.com/stablyai/orca) headless (`orca serve`), compatible with self-hosted Git; Claude Code agents | **Decided** |
 | Git server | Sources, issues, pull requests, branch protections, CI, image registry | GitHub in v1: dedicated organization, Actions, GHCR; target: Forgejo (or Gitea) with Actions and built-in registry | **Decided** (v1) |
-| Shared memory | What the agents and the owner know about the running systems: facts, runbooks, decisions, post-mortems; written freely by the agents through MCP, read and edited by the owner in a browser, history kept ([rules](memory.md)) | [Outline](https://github.com/outline/outline) (BSL 1.1, free for internal use) with PostgreSQL and Valkey; one account and one restricted key per agent; no Git repository, nightly dump | **Decided** for the trial, replaceable since it is plugged in through MCP |
+| Incidents and lessons | What Git lacks about the running systems: what happened, what worked, how to recognize a recurrence; no separate memory, since the repositories and the cluster are the truth and a copy would drift ([rules](incidents.md)) | One issue per incident in the private infra repository, post-mortem included; durable lessons go into the project's `docs/runbook.md` through a pull request | **Decided** (owner, 2026-12-22) |
 | Monitoring | Metrics, logs, alerts, SLOs; alerts pushed to Ops | victoria-metrics-k8s-stack, VictoriaLogs, Grafana; Grafana MCP server for the agents | **Decided** |
 | GitOps | The only actor that deploys | Argo CD | **Decided** |
 | Renovate | Update pull requests: Renovate everywhere: hosted app on GitHub repositories (v1), self-hosted on an internal forge (target), same preset; Dependabot kept only for security alerts on GitHub; nothing on public mirrors | Hosted Renovate app (v1); self-hosted as a CronJob (target) | **Decided** |
 | Secrets | Agent tokens, publication keys | SOPS + age, decrypted in Argo CD by ksops (v1); Vault / OpenBao (target) | **Proposed** |
 | Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel | **Proposed** |
-| Storage | Volumes for monitoring and the shared memory | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
+| Storage | Volumes for monitoring | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
 | Backup | Repositories, volumes, cluster | restic to off-site object storage (v1); Velero (target); code is hosted by the forge | **Proposed** |
 
 Renovate (**Decided**): a shared preset in `presets/renovate/` of `ai-factory`, with no separate
@@ -205,8 +200,7 @@ validated by the owner. Ops notifies the owner by instant messaging, through the
 
 | Action | Ops | Dev | Renovate | Owner | Argo CD |
 | --- | --- | --- | --- | --- | --- |
-| Read code, issues, shared memory | Yes | Yes | Code and issues | Yes | Code only |
-| Write to the shared memory | Yes | Yes | No | Yes | No |
+| Read code and issues | Yes | Yes | Yes | Yes | Code only |
 | Read cluster state | Yes, the whole cluster | `dev` namespaces | No | Yes | Yes |
 | Write to the cluster | No, except emergency mode validated by the owner | `dev` namespaces (previews) | No | Yes | Yes (the only one in prod) |
 | Create an issue | Yes | Yes | Yes (dashboard) | Yes | No |
@@ -261,7 +255,7 @@ Argo CD.
 
 1. The owner submits a need: either a direct issue, or a refinement session with Dev through
    Orca, which splits the need into issues and plans the work.
-2. Dev reads the repository, its `AGENTS.md` and the shared memory, then works on a `feat/*` branch in an
+2. Dev reads the repository, its `AGENTS.md` and its runbook, then works on a `feat/*` branch in an
    isolated worktree.
 3. Dev opens the pull request; CI builds the image and Argo CD deploys a preview in the `dev`
    namespace.
@@ -271,11 +265,12 @@ Argo CD.
 **Incident → fix**
 
 1. Alertmanager pushes an alert to Ops, which notifies the owner by instant messaging.
-2. Ops correlates metrics, logs and recent deployments, and checks the runbook in the shared memory.
+2. Ops correlates metrics, logs and recent deployments, checks the runbook of the project and
+   searches the closed incident issues of the same service.
 3. Small and obvious fix: Ops opens a `fix/*` pull request; otherwise, a diagnosed issue that
    Dev takes over.
 4. Cross-review, validation, deployment; Ops checks the return to normal and writes a short
-   post-mortem in the shared memory, through MCP.
+   post-mortem in the incident issue before closing it (see [Incidents and lessons](incidents.md)).
 
 **Service down → emergency mode (Decided, details Proposed)**
 
@@ -296,7 +291,7 @@ hallucination.
    out.
 6. **Back to Git**: a fix is pushed through a pull request (Ops or Dev); once merged, Argo CD
    automatic sync is turned back on and Git becomes the only truth again. Post-mortem in the
-   shared memory.
+   incident issue.
 
 The Argo CD rollback suspends automatic sync of the affected application: this is intended,
 otherwise Argo CD would reapply the broken version. Turning it back on is part of closing the
@@ -339,7 +334,7 @@ my-project/
 ├── monitoring/
 │   ├── alerts.yaml
 │   └── dashboards/
-├── docs/runbook.md       # single source, referenced in the shared memory without copying
+├── docs/runbook.md       # single source: how to operate it, and the lessons of its incidents
 └── .github/              # .forgejo/ for a repository on Forgejo (target)
     ├── workflows/
     │   ├── pr.yaml       # light CI: lint, unit tests, commitlint, secret scan
@@ -469,7 +464,6 @@ Backup (**Proposed**): the public mirror covers only the published code.
 | What | How | Where |
 | --- | --- | --- |
 | All repositories, issues, pull requests | v1: hosted by GitHub, no dump; target: nightly `forgejo dump`, encrypted with restic | Off-site (S3, B2 or other remote storage) |
-| Shared memory (Outline) | Database and files dumped every night in the cluster, 7 kept (v1); copied off-site with restic (target) | Same off-site destination |
 | `infra` repository | Already hosted off-site | To rebuild the cluster if the forge is lost |
 
 A full restore must be tested at least once in v1.
@@ -509,7 +503,7 @@ for their phase.
 - [ ] **Secret scan from day one**: gitleaks as a pre-commit hook and in CI on `ai-factory`,
   public from its creation.
 - [ ] **`ai-factory` license** (MIT, **Decided**), with `README`, `CONTRIBUTING` and
-  `SECURITY.md`. Outline (BSL 1.1) is used as a service, without copying its code.
+  `SECURITY.md`.
 - [ ] **Location of the briefs for Claude Code**: this product specification goes into
   `ai-factory`, the instance specification into `infra`, both translated into English.
 
@@ -549,9 +543,8 @@ Order **Proposed**; each phase is deployable and testable on its own.
    notifications by instant messaging.
 7. **Active Ops and cross-review**: `fix/*` and `tune/*` pull requests, cross approvals,
    `agents-approved` step, Kyverno policies on the bounds.
-8. **Shared memory**: Outline in the cluster, connected through MCP to Ops and Dev; a trial of a
-   few days, replaceable if needed; first pages taken from the existing documentation as
-   services migrate.
+8. **Incidents and lessons**: incident issue template, its checks (post-mortem before closing,
+   dead links in runbooks), lessons merged into the runbooks.
 9. **Evaluation**: v1 review, choice of the validation mode, shortcuts to remove first.
 
 ## Open questions
@@ -560,9 +553,6 @@ Points still to decide.
 
 - [ ] Validation mode: exact list of the mode B categories, and testing the rollback before
   enabling it.
-- [ ] Shared memory tool: Outline chosen for the trial (owner, 2026-12-21), because the owner
-  wants to read and edit it in a browser; to check in use: the quality of the search and of the
-  pages the agents write.
 - [ ] How Dev receives its work: how Orca concretely implements the refinement session and the
   pickup of issues (bots, triggers, GitHub integration)?
 - [ ] Default allowlist of the tuning allowed in `factory.yaml`.

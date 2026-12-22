@@ -1,6 +1,6 @@
 # apps
 
-The Argo CD applications of the factory, one per component (monitoring, agents, memory, and so
+The Argo CD applications of the factory, one per component (monitoring, agents, and so
 on). The root application in [`bootstrap/`](../bootstrap/) deploys them, ordered by sync
 waves: CRDs and cert-manager first, then the factory's tools, then the agents. Each
 application points to an official chart or to a chart in [`charts/`](../charts/), with its
@@ -18,7 +18,7 @@ instance turns it on, its instance values from the infra repository (see
 | --- | --- |
 | `-20` | Argo CD itself |
 | `-10` | CRDs and cluster foundations (for example storage, ingress controller, cert-manager) |
-| `0` | The factory's tools (monitoring, memory, ...) |
+| `0` | The factory's tools (monitoring, ...) |
 | `10` | The agents (Ops, Dev) |
 
 Argo CD waits for every Application of a wave to be Healthy before starting the next one

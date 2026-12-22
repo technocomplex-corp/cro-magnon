@@ -29,7 +29,7 @@ infra:
 # Sync waves (lowest first), see apps/README.md:
 #   -20  Argo CD itself
 #   -10  CRDs and cluster foundations (for example cert-manager)
-#     0  factory tools (monitoring, memory, ...)
+#     0  factory tools (monitoring, ...)
 #    10  agents (Ops, Dev)
 applications:
   argocd:
@@ -90,14 +90,3 @@ applications:
     # Its CRDs are too large for the annotation of a client-side apply.
     syncOptions:
       - ServerSideApply=true
-
-  # The agents' shared memory: Outline, a wiki read and edited by the owner in a browser and by
-  # the agents through MCP (docs/memory.md). Off by default: it cannot start without a host
-  # name, an SSO client and a Secret, all provided by the instance.
-  memory:
-    enabled: false
-    syncWave: 0
-    namespace: memory
-    namespaceLabels:
-      pod-security.kubernetes.io/enforce: restricted
-    path: charts/memory
