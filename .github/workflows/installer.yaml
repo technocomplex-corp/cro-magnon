@@ -1,0 +1,52 @@
+name: installer
+
+# Checks the one-line installer of the factory command (install/factory.sh): shellcheck, then
+# the test against a local bare repository, on Ubuntu and on macOS (bash 3.2).
+
+on:
+  pull_request:
+    paths:
+      - install/**
+      - test/install/**
+      - .github/workflows/installer.yaml
+  push:
+    branches: [main]
+    paths:
+      - install/**
+      - test/install/**
+      - .github/workflows/installer.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  # Never cancel runs on main: every merged commit is validated.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # shellcheck is preinstalled on the Ubuntu runner image.
+      - run: shellcheck install/factory.sh test/install/factory.sh
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: /bin/bash --version
+      - run: /bin/bash test/install/factory.sh
