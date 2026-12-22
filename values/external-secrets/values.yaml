@@ -1,0 +1,17 @@
+# Defaults of the External Secrets Operator chart (see docs/secrets.md). The factory ships no
+# store: the instance provides its ClusterSecretStores through the `secret-stores` Application.
+
+# Requests sized for a single small node; limits leave room for a burst at start.
+resources:
+  requests: {cpu: 10m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+webhook:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
+certController:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}

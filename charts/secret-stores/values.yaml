@@ -1,0 +1,33 @@
+# ClusterSecretStores of the instance (see docs/secrets.md). The factory ships none: the
+# instance lists its stores in `<infra.valuesDir>/secret-stores/values.yaml`.
+
+# Defaults of every Infisical store.
+infisical:
+  # Infisical Cloud (US region). An instance on the EU region or self-hosted sets its own.
+  hostAPI: https://app.infisical.com
+  # The Secret holding the credentials of the instance's machine identity (universal auth).
+  # The instance creates it before turning the stores on, outside Git or SOPS-encrypted: it is
+  # a bootstrap secret, which cannot come from the store it unlocks.
+  credentials:
+    namespace: external-secrets
+    name: infisical-credentials
+    clientIdKey: clientId
+    clientSecretKey: clientSecret
+
+# One ClusterSecretStore per entry; the key is its name, which ExternalSecrets reference.
+# Each entry sets either `infisical` (merged over the defaults above) or `provider` (any
+# External Secrets provider block, used as is). `conditions` limits the namespaces allowed to
+# read the store (ClusterSecretStore `spec.conditions`); without it, every namespace can.
+stores: {}
+# stores:
+#   platform:
+#     infisical:
+#       projectSlug: platform-a1b2     # from the project settings in Infisical
+#       environmentSlug: prod
+#       secretsPath: /                 # optional, default /
+#     conditions:
+#       - namespaces: [monitoring, external-secrets]
+#   other:
+#     provider:
+#       fake:
+#         data: []

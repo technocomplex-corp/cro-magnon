@@ -19,6 +19,20 @@ healthPath: {{ health_path }}
 env: {}
 envFrom: []
 
+# Secrets from the factory's secret store, through External Secrets (see docs/secrets.md of
+# the factory). Each entry creates the Secret of that name, read here through `envFrom`. Values
+# never go in Git: create them in the store, list their names here.
+externalSecrets: {}
+# externalSecrets:
+#   {{ name }}-secrets:
+#     store: projects            # ClusterSecretStore of the instance
+#     refreshInterval: 1h        # optional
+#     data:                      # key in the Secret: name of the secret in the store
+#       DATABASE_URL: {{ name | upper | replace('-', '_') }}_DATABASE_URL
+# envFrom:
+#   - secretRef:
+#       name: {{ name }}-secrets
+
 ingress:
   # The Ingress is created when a host is set.
   host: ""

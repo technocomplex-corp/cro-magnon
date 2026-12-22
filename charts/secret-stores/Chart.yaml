@@ -1,0 +1,7 @@
+apiVersion: v2
+name: secret-stores
+description: >-
+  The ClusterSecretStores of an instance, through which External Secrets reads its external
+  secret store (Infisical by default, any External Secrets provider otherwise).
+type: application
+version: 0.1.0

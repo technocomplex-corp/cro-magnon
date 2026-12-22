@@ -8,6 +8,10 @@ Each Application has up to three sources:
   3. the infra repository, as the `$infra` ref, for the instance values (only when
      `infra.enabled`).
 Value files are applied in that order, so instance values override the defaults.
+
+With `externalSecrets.enabled`, an application marked `externalSecrets: true` gets one more
+source: charts/component-secrets, which renders the component's ExternalSecrets from
+`values/<name>/external-secrets.yaml`, then the same file in the infra repository.
 */ -}}
 {{- range $name, $app := .Values.applications }}
 {{- if $app.enabled }}
@@ -54,6 +58,19 @@ spec:
           {{- if $.Values.infra.enabled }}
           - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/values.yaml
           {{- end }}
+    {{- if and $.Values.externalSecrets.enabled $app.externalSecrets }}
+    - repoURL: {{ $.Values.factory.repoURL }}
+      path: charts/component-secrets
+      targetRevision: {{ $.Values.factory.targetRevision | quote }}
+      helm:
+        releaseName: {{ $app.releaseName | default $name }}-secrets
+        ignoreMissingValueFiles: true
+        valueFiles:
+          - $factory/values/{{ $name }}/external-secrets.yaml
+          {{- if $.Values.infra.enabled }}
+          - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/external-secrets.yaml
+          {{- end }}
+    {{- end }}
     - repoURL: {{ $.Values.factory.repoURL }}
       targetRevision: {{ $.Values.factory.targetRevision | quote }}
       ref: factory

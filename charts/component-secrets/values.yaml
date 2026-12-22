@@ -1,0 +1,20 @@
+# ExternalSecrets of one component (see docs/secrets.md). The component's defaults are in
+# `values/<name>/external-secrets.yaml`; the instance overrides them in
+# `<infra.valuesDir>/<name>/external-secrets.yaml`, for example to use another store or key.
+
+# Store read by every ExternalSecret below, unless one sets its own `store`.
+store: platform
+# How often External Secrets reads the store again. A changed value reaches the Secret within
+# this delay; the pods that read it at start must still be restarted.
+refreshInterval: 1h
+
+# One ExternalSecret per entry; the key is the name of the Secret it creates, in the
+# component's namespace. `data` maps each key of the Secret to the name of the secret in the
+# store (for Infisical, its key, or `/folder/KEY` for a secret in a folder).
+externalSecrets: {}
+# externalSecrets:
+#   my-component:
+#     store: platform          # optional, default `store`
+#     refreshInterval: 1h      # optional, default `refreshInterval`
+#     data:
+#       api-token: MY_COMPONENT_API_TOKEN

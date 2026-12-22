@@ -22,13 +22,23 @@ infra:
   # Application, for example `values/argocd/values.yaml`.
   valuesDir: values
 
+# External Secrets (see docs/secrets.md). Off by default: an instance that keeps an external
+# secret store turns on the `external-secrets` and `secret-stores` Applications, provides its
+# stores, then sets `externalSecrets.enabled=true`. Each component marked
+# `externalSecrets: true` below then gets a second Helm source, charts/component-secrets, that
+# renders its ExternalSecrets from `values/<name>/external-secrets.yaml` (and the same file in
+# the infra repository) instead of expecting a Secret from the instance.
+externalSecrets:
+  enabled: false
+
 # One entry per component. The key is the Application name; it is also the directory of
 # the component's default values in this repository (`values/<name>/values.yaml`) and in
 # the infra repository (`<infra.valuesDir>/<name>/values.yaml`).
 #
 # Sync waves (lowest first), see apps/README.md:
 #   -20  Argo CD itself
-#   -10  CRDs and cluster foundations (for example cert-manager)
+#   -10  CRDs and cluster foundations (for example cert-manager, External Secrets)
+#    -5  configuration of a foundation that needs its CRDs (secret stores)
 #     0  factory tools (monitoring, ...)
 #     5  tools and content that need one of wave 0 (Grafana MCP server, factory-monitoring)
 #    10  agents (Ops, Dev)
@@ -75,6 +85,30 @@ applications:
     syncOptions:
       - ServerSideApply=true
 
+  # External Secrets Operator: copies secrets from an external store (Infisical by default)
+  # into Kubernetes Secrets, from ExternalSecret manifests in Git (see docs/secrets.md). Off by
+  # default: it is useful only with a store, which the instance provides.
+  external-secrets:
+    enabled: false
+    syncWave: -10
+    namespace: external-secrets
+    chart:
+      repoURL: https://charts.external-secrets.io
+      name: external-secrets
+      version: 3.0.0
+    # Its CRDs are too large for the annotation of a client-side apply.
+    syncOptions:
+      - ServerSideApply=true
+
+  # The ClusterSecretStores of the instance, rendered from its values (see docs/secrets.md).
+  # After external-secrets, whose CRDs and webhook they need; before every component that
+  # reads a secret from them.
+  secret-stores:
+    enabled: false
+    syncWave: -5
+    namespace: external-secrets
+    path: charts/secret-stores
+
   # Metrics, logs, alert rules and dashboards: VictoriaMetrics, VictoriaLogs and Grafana.
   monitoring:
     enabled: true
@@ -94,9 +128,12 @@ applications:
 
   # Grafana's MCP server: lets the agents search dashboards and query metrics and logs, through
   # an internal Service only. Off by default: it needs a Grafana service account token, which
-  # the instance provides as a Secret before turning it on (see docs/monitoring.md).
+  # the instance provides before turning it on, as a Secret or in its secret store (see
+  # docs/monitoring.md).
   grafana-mcp:
     enabled: false
+    # With externalSecrets.enabled, its Secret comes from values/grafana-mcp/external-secrets.yaml.
+    externalSecrets: true
     # After monitoring: it runs in its namespace and talks to its Grafana.
     syncWave: 5
     namespace: monitoring
