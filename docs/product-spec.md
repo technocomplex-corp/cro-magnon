@@ -80,8 +80,8 @@ Principles (**Decided**):
 ## Overview
 
 Agents write only through pull requests on the forge (GitHub in v1); Argo CD is the only
-deployer. What leaves the cluster takes two paths: publication, after a secret scan, and the
-encrypted backup (after v1).
+deployer. What leaves the cluster takes one path in v1, publication after a secret scan; the
+encrypted backup adds a second one after v1.
 
 ```mermaid
 flowchart LR
@@ -117,7 +117,7 @@ flowchart LR
     ops -- "notifications" --> owner
     repos --> scan
     scan -- "clean" --> public
-    repos --> backup
+    repos -. "after v1" .-> backup
 ```
 
 ## Technical foundation
@@ -181,7 +181,7 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
 | Secrets | Agent tokens, publication keys | SOPS + age, decrypted in Argo CD by ksops (v1); Vault / OpenBao (target) | **Proposed** |
 | Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel | **Proposed** |
 | Storage | Volumes for monitoring | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
-| Backup | Repositories, volumes, cluster | None in v1: code, issues and pull requests are hosted by the forge (**Decided**, owner, 2026-12-22); restic to off-site object storage after v1; Velero (target) | **Proposed** (after v1) |
+| Backup | Repositories, volumes, cluster | None in v1: code, issues and pull requests are hosted by the forge (**Decided**, owner, 2026-12-22); restic to off-site object storage after v1; Velero (target) | **Decided** (v1: none); **Proposed** (after v1) |
 
 Renovate (**Decided**): a shared preset in `presets/renovate/` of `ai-factory`, with no separate
 repository; patch and minor
@@ -272,7 +272,9 @@ Argo CD.
 2. Ops correlates metrics, logs and recent deployments, checks the runbook of the project and
    searches the closed incident issues of the same service.
 3. Small and obvious fix: Ops opens a `fix/*` pull request; otherwise, a diagnosed issue that
-   Dev takes over.
+   Dev takes over. The incident itself stays in its issue in `infra` (see Ops findings in
+   [Ops and Dev agents](#ops-and-dev-agents)); a pull request in a project or in `ai-factory`
+   names no instance detail.
 4. Cross-review, validation, deployment; Ops checks the return to normal and writes a short
    post-mortem in the incident issue before closing it (see [Incidents and lessons](incidents.md)).
 
@@ -307,7 +309,7 @@ handled according to its urgency.
 1. After a deployment, the SLOs degrade.
 2. Ops opens a `tune/*` pull request that changes a parameter from the allowlist (replicas,
    resources, feature flag, timeout) or reverts the last deployment, with an issue that explains
-   why.
+   why: an `optimization` issue in `infra`, since it describes the instance.
 3. Dev reviews, the owner validates, Argo CD applies; Ops checks the SLOs.
 
 **Dependency updates**
@@ -465,14 +467,16 @@ content: its CI runs without secrets, and Ops and Dev review it without executin
 
 Backup in v1 (**Decided**, owner, 2026-12-22): not a priority. The code, issues and pull
 requests live on GitHub, which needs no backup from the factory, and an instance may accept losing
-what its volumes hold until backups exist. The off-site backup below comes after v1; the target
+what its volumes hold until backups exist. That includes the production data of projects on
+`local-path` volumes, such as their Postgres: an instance that keeps such data accepts its loss or
+covers it itself. The off-site backup below comes after v1; the target
 does not change.
 
 Backup after v1 (**Proposed**): the public mirror covers only the published code.
 
 | What | How | Where |
 | --- | --- | --- |
-| All repositories, issues, pull requests | v1: hosted by GitHub, no dump; target: nightly `forgejo dump`, encrypted with restic | Off-site (S3, B2 or other remote storage) |
+| All repositories, issues, pull requests | Hosted by GitHub, no dump; with an internal forge (target): nightly `forgejo dump`, encrypted with restic | Off-site (S3, B2 or other remote storage) |
 | `infra` repository | Already hosted off-site | To rebuild the cluster if the forge is lost |
 
 A full restore must be tested once the backup exists.
