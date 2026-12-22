@@ -6,8 +6,8 @@ published on a public Git host. Nothing is frozen: this brief will be reworked. 
 generic: anything specific to one installation (hypervisor, cluster creation, network, keys,
 accounts) belongs in the instance specification, which lives in the private infra repository.
 
-This document is the English translation of the owner's product specification. In this
-repository, `ai-factory` is the role of `cro-magnon`, and `infra` is the private infra
+This document is the product specification, and its only source (**Decided**, owner,
+2026-12-22): change it through a pull request. In this repository, `ai-factory` is the role of `cro-magnon`, and `infra` is the private infra
 repository (see the [README](../README.md#repositories)).
 
 ## Contents
@@ -37,9 +37,6 @@ This brief describes a direction, not a contract. Every choice carries a status:
 | **Decided** | Direction chosen by the owner, open to revision | Apply it; report it if it causes a problem instead of working around it |
 | **Proposed** | Suggestion not yet validated | Use it as the default, but say so and propose an alternative if a better one exists |
 | **Open** | Not decided yet | Ask the owner before building on it |
-
-The French source uses *Retenu* (**Decided**), *Proposé* (**Proposed**) and *Ouvert*
-(**Open**).
 
 Working rules:
 
@@ -504,8 +501,8 @@ for their phase.
   public from its creation.
 - [ ] **`ai-factory` license** (MIT, **Decided**), with `README`, `CONTRIBUTING` and
   `SECURITY.md`.
-- [ ] **Location of the briefs for Claude Code**: this product specification goes into
-  `ai-factory`, the instance specification into `infra`, both translated into English.
+- [ ] **Location of the briefs for Claude Code**: this product specification lives in
+  `ai-factory`, the instance specification in `infra`, both in English and nowhere else.
 
 **To look at early, for the next phases**
 
