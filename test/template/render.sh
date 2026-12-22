@@ -13,9 +13,9 @@ generate() { # name, then copier --data arguments
     --data name="$name" --data description="A \"quoted\" test: project" --data owner=Example-Org \
     "$@" "$root" "$work/$name"
   local out="$work/$name.yaml"
-  helm lint --strict --quiet "$work/$name/chart" --set image.repository=example/app
-  helm template "$name" "$work/$name/chart" --namespace "$name" --set ingress.host=app.example.com \
-    --set image.repository=example/app >"$out"
+  # The chart's own values, as project-checks renders them: a generated project passes as is.
+  helm lint --strict --quiet "$work/$name/chart"
+  helm template "$name" "$work/$name/chart" --namespace "$name" --set ingress.host=app.example.com >"$out"
   kubeconform -strict -summary "$out"
   # Placeholders the generator should have replaced.
   if grep -rnE '\[\[|\{%|_copier' "$work/$name" --include='*' --exclude='.copier-answers.yml'; then
@@ -34,10 +34,24 @@ generate stateless
 expect stateless PersistentVolumeClaim 0
 expect stateless Ingress 1
 [ ! -e "$work/stateless/LICENSE" ] || { echo "FAIL: a license nobody chose" >&2; exit 1; }
-generate stateful --data license=MIT --data persistence=true --data builds_image=false --data port=9000
+generate stateful --data license=MIT --data persistence=true --data builds_image=false --data port=9000 \
+  --data image=docker.io/library/nginx --data image_tag=1.29.0
 expect stateful PersistentVolumeClaim 1
 grep -qE '^Copyright \(c\) 20[0-9]{2} Example-Org$' "$work/stateful/LICENSE" || { echo "FAIL: wrong license" >&2; exit 1; }
 grep -q 'type: Recreate' "$work/stateful.yaml" || { echo "FAIL: stateful must not run two pods" >&2; exit 1; }
+grep -q 'image: "docker.io/library/nginx:1.29.0"' "$work/stateful.yaml" ||
+  { echo "FAIL: a third-party image does not run the tag given at creation" >&2; exit 1; }
+grep -q 'image: "ghcr.io/example-org/stateless:' "$work/stateless.yaml" ||
+  { echo "FAIL: a project that builds its image does not run it" >&2; exit 1; }
+for bad in "--data image_tag=1.0" "--data image=docker.io/library/nginx --data image_tag=latest" \
+  "--data image=nginx:1.0 --data image_tag=1.0"; do
+  # shellcheck disable=SC2086 # one string per case, split on purpose
+  if copier copy --quiet --defaults --vcs-ref HEAD --data name=x --data description=x --data owner=x \
+    --data builds_image=false $bad "$root" "$work/bad" 2>/dev/null; then
+    echo "FAIL: a third-party image accepted with: $bad" >&2; exit 1
+  fi
+  rm -rf "$work/bad"
+done
 if copier copy --quiet --defaults --vcs-ref HEAD --data name=Bad_Name --data description=x --data owner=x "$root" "$work/bad" 2>/dev/null; then
   echo "FAIL: an invalid name was accepted" >&2; exit 1
 fi

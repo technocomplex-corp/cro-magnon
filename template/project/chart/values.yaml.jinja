@@ -1,8 +1,15 @@
 # Defaults of {{ name }}. The instance overrides what is specific to it: ingress.host, secrets.
 image:
-  repository: {% if builds_image %}ghcr.io/{{ owner | lower }}/{{ name }}{% else %}""{% endif %}
+{%- if builds_image %}
+  repository: ghcr.io/{{ owner | lower }}/{{ name }}
   # Empty: the version of the chart.
   tag: ""
+{%- else %}
+  repository: {{ image }}
+  # The chart's own version is not a tag of this image, so the tag is always set.
+  # renovate: datasource=docker depName={{ image }}
+  tag: "{{ image_tag }}"
+{%- endif %}
 imagePullSecrets: []
 
 port: {{ port }}

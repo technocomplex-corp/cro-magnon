@@ -46,8 +46,10 @@ expected.
 The workflows are called at a fixed commit, so a change here reaches a project only through a
 pull request.
 
-A project made of third-party images (`builds_image: false`) keeps the same workflows and
-replaces the manifests of `chart/templates/` with its own.
+A project made of third-party images (`builds_image: false`) keeps the same workflows. Copier
+asks for the image and its tag, written into `chart/values.yaml` with a Renovate comment: the
+tag is always set, because the chart's own version is not a tag of that image. For several
+images, replace the manifests of `chart/templates/` with your own.
 
 Not generated yet, compared with the product specification: `CHANGELOG.md` (the notes are in
 the GitHub releases), `monitoring/`, `CODEOWNERS`, and the

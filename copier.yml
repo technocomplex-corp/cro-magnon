@@ -50,6 +50,20 @@ builds_image:
   help: Does the project build its own container image (a Dockerfile at its root)?
   default: true
 
+image:
+  type: str
+  help: Third-party image the chart runs, without its tag (for example ghcr.io/org/app)
+  when: "{{ not builds_image }}"
+  validator: >-
+    {% if not (image | regex_search('^[a-z0-9]([a-z0-9._/-]*[a-z0-9])?$')) %}Required: a lowercase image name, without tag or digest.{% endif %}
+
+image_tag:
+  type: str
+  help: Tag of that image to run, a released version (Renovate keeps it up to date)
+  when: "{{ not builds_image }}"
+  validator: >-
+    {% if not (image_tag | regex_search('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$')) or image_tag == 'latest' %}Required: a released version, not latest.{% endif %}
+
 port:
   type: int
   help: HTTP port the container listens on
