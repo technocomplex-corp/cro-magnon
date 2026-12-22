@@ -37,6 +37,19 @@ A new factory instance installs on an existing Kubernetes cluster in two steps:
 
 See [docs/bootstrap.md](docs/bootstrap.md) for the full procedure and the local test.
 
+## The factory command
+
+The owner operates an instance with the `factory` command of its infra repository. Install it
+on your machine (bash, git and Docker needed) with the one-line installer, giving your infra
+repository:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/main/install/factory.sh \
+  | bash -s -- git@github.com:<org>/<instance-repo>.git
+```
+
+Run it again to update. See [docs/factory-command.md](docs/factory-command.md).
+
 ## Layout
 
 | Directory | Contents |
@@ -48,6 +61,7 @@ See [docs/bootstrap.md](docs/bootstrap.md) for the full procedure and the local 
 | [`policies/`](policies/) | Cluster policies that enforce the factory's guardrails |
 | [`presets/`](presets/) | Shared presets (Renovate, semantic-release, commitlint) |
 | [`template/`](template/) | The Copier template every project is generated from |
+| [`install/`](install/) | The one-line installer of the owner's `factory` command |
 | [`docs/`](docs/) | Factory documentation, starting with the [product specification](docs/product-spec.md) |
 | [`test/`](test/) | Tests of the factory itself (for example the bootstrap) |
 
