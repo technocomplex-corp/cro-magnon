@@ -19,6 +19,7 @@ instance turns it on, its instance values from the infra repository (see
 | `-20` | Argo CD itself |
 | `-10` | CRDs and cluster foundations (for example storage, ingress controller, cert-manager) |
 | `0` | The factory's tools (monitoring, ...) |
+| `5` | Tools that need one of wave `0` (the Grafana MCP server needs Grafana) |
 | `10` | The agents (Ops, Dev) |
 
 Argo CD waits for every Application of a wave to be Healthy before starting the next one

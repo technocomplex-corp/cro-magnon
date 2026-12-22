@@ -28,6 +28,7 @@ and keeps the project's own changes. `README.md`, `LICENSE`, `docs/runbook.md`,
 | File | Role |
 | --- | --- |
 | `chart/` | Helm chart: Deployment, Service, optional Ingress and volume. Non-root, read-only filesystem, no ServiceAccount token |
+| `chart/templates/alerts.yaml` | Default alert rules (VMRule): a container in CrashLoopBackOff, no available replica, too many HTTP 5xx through the ingress (with an ingress host), a volume almost full (with persistence). Thresholds under `alerts` in `chart/values.yaml`; see [docs/monitoring.md](../docs/monitoring.md) |
 | `factory.yaml` | Contract of the project: identity, health, published artifacts |
 | `.github/workflows/checks.yaml` | Calls [`project-checks`](../.github/workflows/project-checks.yaml): title, secret scan, template, chart, image build |
 | `.github/workflows/release.yaml` | Calls [`project-release`](../.github/workflows/project-release.yaml): refuses a commit whose checks have not passed; SemVer version, image and chart on GHCR, GitHub release. The Dockerfile receives the version as the build argument `VERSION`, if it declares it |
@@ -52,8 +53,8 @@ tag is always set, because the chart's own version is not a tag of that image. F
 images, replace the manifests of `chart/templates/` with your own.
 
 Not generated yet, compared with the product specification: `CHANGELOG.md` (the notes are in
-the GitHub releases), `monitoring/`, `CODEOWNERS`, and the
-`dev` environment with its `sha-<short>` images.
+the GitHub releases), `monitoring/` (the default alerts are in the chart; no dashboards yet),
+`CODEOWNERS`, and the `dev` environment with its `sha-<short>` images.
 
 ## Test
 

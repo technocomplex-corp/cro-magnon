@@ -1,0 +1,83 @@
+{{- /*
+Default alert rules of the project, evaluated by the factory's VMAlert. Thresholds come from
+`alerts` in values.yaml; projects generated before these rules have no `alerts` values, so
+every value has a default here.
+*/ -}}
+{{- $alerts := .Values.alerts | default dict }}
+{{- if ternary $alerts.enabled true (hasKey $alerts "enabled") }}
+{{- $name := include "app.name" . }}
+{{- $ns := .Release.Namespace }}
+{{- $crash := $alerts.crashLooping | default dict }}
+{{- $down := $alerts.unavailable | default dict }}
+{{- $http := $alerts.httpErrors | default dict }}
+{{- $volume := $alerts.volumeFull | default dict }}
+{{- $runbook := $alerts.runbookURL | default "" }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: {{ $name }}
+  labels: {{- include "app.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: {{ $name }}
+      rules:
+        - alert: CrashLooping
+          expr: >-
+            max by (namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{namespace="{{ $ns }}", pod=~"{{ $name }}-.+", reason="CrashLoopBackOff"}[5m])) >= 1
+          for: {{ $crash.for | default "5m" }}
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ printf "%s restarts in a loop" $name | quote }}
+            description: {{ `Container {{ $labels.container }} of pod {{ $labels.pod }} is in CrashLoopBackOff.` | quote }}
+            {{- with $runbook }}
+            runbook_url: {{ printf "%s#crashlooping" . | quote }}
+            {{- end }}
+        - alert: Unavailable
+          expr: >-
+            kube_deployment_status_replicas_available{namespace="{{ $ns }}", deployment="{{ $name }}"} == 0
+            and kube_deployment_spec_replicas{namespace="{{ $ns }}", deployment="{{ $name }}"} > 0
+          for: {{ $down.for | default "5m" }}
+          labels:
+            severity: critical
+          annotations:
+            summary: {{ printf "%s has no available replica" $name | quote }}
+            description: {{ printf "Deployment %s/%s wants replicas but none is available." $ns $name | quote }}
+            {{- with $runbook }}
+            runbook_url: {{ printf "%s#unavailable" . | quote }}
+            {{- end }}
+        {{- if (.Values.ingress | default dict).host }}
+        - alert: HTTPErrors
+          # Traefik names the service of an Ingress backend `<namespace>-<service>-<port>`.
+          expr: >-
+            sum(rate(traefik_service_requests_total{service="{{ $ns }}-{{ $name }}-http@kubernetes", code=~"5.."}[5m]))
+            / sum(rate(traefik_service_requests_total{service="{{ $ns }}-{{ $name }}-http@kubernetes"}[5m]))
+            > {{ $http.ratio | default 0.05 }}
+          for: {{ $http.for | default "10m" }}
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ printf "%s answers too many HTTP 5xx" $name | quote }}
+            description: {{ `{{ $value | humanizePercentage }} of the requests through the ingress end in a 5xx.` | quote }}
+            {{- with $runbook }}
+            runbook_url: {{ printf "%s#httperrors" . | quote }}
+            {{- end }}
+        {{- end }}
+        {{- if (.Values.persistence | default dict).enabled }}
+        - alert: VolumeFull
+          # Needs a storage driver that reports kubelet volume statistics; local-path does not.
+          expr: >-
+            kubelet_volume_stats_available_bytes{namespace="{{ $ns }}", persistentvolumeclaim="{{ $name }}"}
+            / kubelet_volume_stats_capacity_bytes{namespace="{{ $ns }}", persistentvolumeclaim="{{ $name }}"}
+            < {{ $volume.availableRatio | default 0.1 }}
+          for: {{ $volume.for | default "15m" }}
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ printf "The volume of %s is almost full" $name | quote }}
+            description: {{ `Only {{ $value | humanizePercentage }} of the volume is free.` | quote }}
+            {{- with $runbook }}
+            runbook_url: {{ printf "%s#volumefull" . | quote }}
+            {{- end }}
+        {{- end }}
+{{- end }}
