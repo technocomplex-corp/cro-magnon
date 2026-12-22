@@ -7,12 +7,32 @@ never go into Git in plain text, and never into this repository at all.
 
 | Kind | Examples | Where it lives | How it reaches the cluster |
 | --- | --- | --- | --- |
-| **Bootstrap** | The age key, the repository credentials of Argo CD, the credentials of the secret store itself | SOPS-encrypted in the infra repository, or created by hand ([out-of-band secrets](values-contract.md#out-of-band-secrets)) | ksops in Argo CD, or `kubectl` at bootstrap |
+| **Bootstrap** | The age key, the repository credentials of Argo CD, the credentials of the secret store itself, the single sign-on of Argo CD | SOPS-encrypted in the infra repository, or created by hand ([out-of-band secrets](values-contract.md#out-of-band-secrets)) | ksops in Argo CD, or `kubectl` at bootstrap |
 | **Application** | Tokens of the agents and of the factory's tools, secrets of the projects | An external secret store (Infisical by default) | External Secrets Operator, from `ExternalSecret` manifests in Git |
 
 A bootstrap secret is one that must exist before the cluster, before Argo CD, or before
 External Secrets runs: it cannot come from the store it unlocks. Every other secret belongs in
-the store. An instance that does not use an external store keeps all its secrets in SOPS, as
+the store.
+
+### SOPS or the store
+
+The rule (Decided, owner, 2026-12-22, #63): a secret goes in SOPS only if it is needed to start
+the cluster, or to repair it when the store or External Secrets is down; everything else goes in
+the store. For each secret, ask:
+
+1. Is it needed before External Secrets has read the store?
+2. If the store is down, is it needed to diagnose or repair?
+
+Yes to either: SOPS. Otherwise: the store. The single sign-on of Argo CD, for example, stays in
+SOPS: it is the way into Argo CD to repair External Secrets. Agent tokens, the keys of the
+GitHub Apps, LLM and messaging tokens, image pull secrets and the projects' secrets go in the
+store.
+
+- A new secret goes to the store by default. A pull request that puts one in SOPS says why,
+  against these two questions.
+- The SOPS list of an instance stays short and changes only at installation or at a rotation.
+- Every backup copy of a secret, from SOPS or from the store, goes in the owner's password
+  manager, nowhere else. An instance that does not use an external store keeps all its secrets in SOPS, as
 before: everything below is off by default.
 
 ## How it works
