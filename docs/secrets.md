@@ -18,7 +18,7 @@ default.
 
 ### SOPS or the store
 
-The rule (Decided, owner, 2026-12-22, #63), for an instance that uses a store: a secret goes in
+The rule (**Decided**, owner, 2026-12-22, [#63](https://github.com/technocomplex-corp/cro-magnon/issues/63)), for an instance that uses a store: a secret goes in
 SOPS only if it is needed to start the cluster, or to repair it when the store or External
 Secrets is down; everything else goes in the store. For each secret, ask:
 
@@ -27,7 +27,7 @@ Secrets is down; everything else goes in the store. For each secret, ask:
 
 Yes to either: SOPS. Otherwise: the store. For example, the single sign-on of Argo CD goes in
 SOPS: it is the way into Argo CD to repair External Secrets. Agent tokens, the keys of the
-GitHub Apps, LLM and messaging tokens, the image pull secrets of the agents and the projects,
+agents' GitHub Apps, LLM and messaging tokens, the image pull secrets of the agents and the projects,
 and the projects' secrets go in the store. An image pull secret needed by a component that runs
 before External Secrets (for example a private mirror of its image) is a bootstrap secret.
 
@@ -37,9 +37,9 @@ before External Secrets (for example a private mirror of its image) is a bootstr
   pull request, and shrinks when secrets move to the store
   ([below](#move-a-secret-from-sops-to-the-store)).
 - Backup copies of secrets, from SOPS or from the store, go in the owner's password manager.
-  Each value that lives only in the store and cannot be recreated at its source must have one
-  there, since a store may keep no previous version; a SOPS file in Git needs no other copy, as
-  long as the age key has one. Working copies (the age key on the owner's machine, the Kubernetes
+  The age private key must have one, and so must each value that lives only in the store and
+  cannot be recreated at its source, since a store may keep no previous version; a SOPS file in
+  Git needs no other copy, as the age key decrypts it. Working copies (the age key on the owner's machine, the Kubernetes
   Secrets in the cluster, the credentials a consumer runs with) are not backups.
 
 ## How it works

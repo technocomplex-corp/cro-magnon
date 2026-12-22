@@ -186,30 +186,30 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
 
 ### Secrets
 
-**The rule** (**Decided**, owner, 2026-12-22, #63), for an instance that uses a store: a secret
-goes in SOPS only if it is needed to start the cluster, or to repair it when the store or External
-Secrets is down; everything else goes in the store. Test: (1) is it needed before External Secrets
-has read the store? (2) if the store or External Secrets is down, does the owner need it to
-diagnose or repair? Yes to either means SOPS, otherwise the store. So a new secret goes to the
-store by default, and a pull request that puts one in SOPS says why; the SOPS list stays short:
-it grows only at installation or through such a pull request; backup copies of secrets
-go in the owner's password manager, and each value that lives only in the store and cannot be
-recreated at its source must have one, as must the age key (working copies, such as the Kubernetes Secrets in the cluster, are not backups).
+**The rule** (**Decided**, owner, 2026-12-22, [#63](https://github.com/technocomplex-corp/cro-magnon/issues/63)), for an instance that uses a
+store: a secret goes in SOPS only if it is needed to start the cluster, or to repair it when the
+store or External Secrets is down; everything else goes in the store. Test: (1) is it needed
+before External Secrets has read the store? (2) if the store or External Secrets is down, does the
+owner need it to diagnose or repair? Yes to either means SOPS, otherwise the store. So a new
+secret goes to the store by default, and a pull request that puts one in SOPS says why; the SOPS
+list stays short: it grows only at installation or through such a pull request. Backup copies of
+secrets go in the owner's password manager: the age private key, and each value that lives only in
+the store and cannot be recreated at its source. A SOPS file in Git needs no other copy, since the
+age key decrypts it; working copies, such as the Kubernetes Secrets in the cluster, are not
+backups.
 
 Two kinds of secrets (**Decided**, owner, 2026-12-22):
 
 - **Bootstrap secrets**: what must exist before the cluster, Argo CD or External Secrets runs,
   or what the owner needs to repair the cluster while the store or External Secrets is down: the
-  cluster's own credentials (for example
-  the kubeconfig and the secrets of the node operating system), the Argo CD repository
-  credentials (Argo CD needs them to read Git, so before it can deploy External Secrets), the
-  credentials External Secrets uses to read the store, and what is needed to repair the cluster
-  while the store or External Secrets is down, such as the single sign-on of Argo CD. They are
-  committed in `infra` encrypted with SOPS and age. The repository credentials are decrypted and
-  applied by hand once, at bootstrap, like the age private key, which never enters Git; the
-  others are decrypted in Argo CD by ksops. Those that cannot be recreated at their source, the
-  age private key and the store credentials first, have a backup copy in the owner's password
-  manager, outside the cluster and outside Git, reachable even if the factory is down.
+  cluster's own credentials (for example the kubeconfig and the secrets of the node operating
+  system), the Argo CD repository credentials (Argo CD needs them to read Git, so before it can
+  deploy External Secrets; a GitHub App key used as such stays here), the credentials External
+  Secrets uses to read the store, and the single sign-on of Argo CD. They are committed in `infra`
+  encrypted with SOPS and age. The repository credentials are decrypted and applied by hand once,
+  at bootstrap, like the age private key, which never enters Git; the others are decrypted in
+  Argo CD by ksops. The age private key has a backup copy in the owner's password manager,
+  outside the cluster and outside Git, reachable even if the factory is down.
 - **Every other secret** lives in an external secret store and reaches the cluster through
   [External Secrets Operator](https://external-secrets.io/), an `ai-factory` component that is off
   until the instance configures a store. Git holds only the `ExternalSecret` manifests (which key
@@ -583,7 +583,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Forge | GitHub, dedicated organization | Forgejo in the cluster for projects |
 | Policies | A few Kyverno rules in `audit` | Full policies in `enforce` |
 | Images | Unsigned | cosign signature, SBOM |
-| Backup | None: code, issues and pull requests stay on GitHub (**Decided**, owner, 2026-12-22); nightly restic to off-site object storage comes after v1 | Scheduled Velero, PBS, regular restore tests |
+| Backup | None: code, issues and pull requests stay on GitHub (**Decided**, owner, 2026-12-22); copies of secrets in the owner's password manager ([Secrets](#secrets)); nightly restic to off-site object storage comes after v1 | Scheduled Velero, PBS, regular restore tests |
 
 Non-negotiable from v1: everything in Git and deployed by Argo CD; one account and minimal RBAC
 per agent; Helm values separated per environment; separation between public and private
@@ -596,8 +596,9 @@ for their phase.
 
 **Blocking before the first commit**
 
-- [ ] **SOPS age key** (**Decided**): stored outside the cluster and outside Git, reachable even
-  if the factory is down. Create `.sops.yaml` before the first bootstrap secret.
+- [ ] **SOPS age key** (**Decided**): stored outside the cluster and outside Git, with a backup
+  copy in the owner's password manager ([Secrets](#secrets)), reachable even if the factory is
+  down. Create `.sops.yaml` before the first bootstrap secret.
 - [ ] **Secret scan from day one**: gitleaks as a pre-commit hook and in CI on `ai-factory`,
   public from its creation.
 - [ ] **`ai-factory` license** (MIT, **Decided**), with `README`, `CONTRIBUTING` and
