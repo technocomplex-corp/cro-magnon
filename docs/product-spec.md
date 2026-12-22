@@ -71,16 +71,17 @@ Principles (**Decided**):
 3. **Separation of roles**: Ops observes and proposes, Dev builds, the owner validates.
 4. **Standardized repositories**: every repository follows a template and declares its contract
    in `factory.yaml`.
-5. **Publication and backup from the start**: they are a building block of phase 1, not an
-   option.
+5. **Publication from the start**: it is a building block of phase 1, not an option. Backup is
+   part of the target, but not a priority in v1 (**Decided**, owner, 2026-12-22): see
+   [Public publication and backup](#public-publication-and-backup).
 6. **Clean, with reversible shortcuts**: redundancy, advanced security and heavy tooling come
    after v1, without a rewrite.
 
 ## Overview
 
 Agents write only through pull requests on the forge (GitHub in v1); Argo CD is the only
-deployer. What leaves the cluster takes two paths: publication, after a secret scan, and the
-encrypted backup.
+deployer. What leaves the cluster takes one path in v1, publication after a secret scan; the
+encrypted backup adds a second one after v1.
 
 ```mermaid
 flowchart LR
@@ -102,11 +103,11 @@ flowchart LR
     subgraph outside["Outside the cluster"]
         scan{"Secret scan"}
         public["Public Git, images, sites"]
-        backup[("Encrypted off-site backup")]
+        backup[("Encrypted off-site backup (after v1)")]
     end
 
     owner -- "needs, reviews, merges" --> prs
-    ops -- "issues and pull requests only" --> prs
+    ops -- "issues only" --> prs
     dev -- "issues and pull requests only" --> prs
     prs -- "merge" --> repos
     repos -- "Argo CD reads Git" --> argocd
@@ -116,7 +117,7 @@ flowchart LR
     ops -- "notifications" --> owner
     repos --> scan
     scan -- "clean" --> public
-    repos --> backup
+    repos -. "after v1" .-> backup
 ```
 
 ## Technical foundation
@@ -163,15 +164,15 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
   addresses. It references `ai-factory` by version (tag) so that it does not follow `main`
   blindly.
 - **Agents do not merge on the factory** (**Decided**): `ai-factory` and `infra` define their
-  own guardrails, so only the owner merges there. Ops and Dev may open issues and pull requests
-  there (**Decided**), for example a factory fix after a production incident.
+  own guardrails, so only the owner merges there. Ops may open issues there, and Dev issues and
+  pull requests (**Decided**), for example a factory fix after a production incident.
 
 ## Components
 
 | Component | Role | Choice | Status |
 | --- | --- | --- | --- |
-| Ops | Operator: watches, diagnoses, opens fix or tuning issues and pull requests, reviews the pull requests of Dev | [Hermes Agent](https://hermes-agent.nousresearch.com/docs) (Nous Research, MIT); LLM and notification channel chosen by the instance | **Decided** |
-| Dev | Builder: handles issues and needs, codes in isolated worktrees, opens pull requests, reviews the pull requests of Ops | [Orca server](https://github.com/stablyai/orca) headless (`orca serve`), compatible with self-hosted Git; Claude Code agents | **Decided** |
+| Ops | Operator: watches, diagnoses, opens fix or tuning issues that Dev implements, reviews the pull requests of Dev from an operations angle; never writes code | [Hermes Agent](https://hermes-agent.nousresearch.com/docs) (Nous Research, MIT); LLM and notification channel chosen by the instance | **Decided** |
+| Dev | Builder: handles issues and needs, including the fix and tuning issues of Ops, codes in isolated worktrees, opens pull requests | [Orca server](https://github.com/stablyai/orca) headless (`orca serve`), compatible with self-hosted Git; Claude Code agents | **Decided** |
 | Git server | Sources, issues, pull requests, branch protections, CI, image registry | GitHub in v1: dedicated organization, Actions, GHCR; target: Forgejo (or Gitea) with Actions and built-in registry | **Decided** (v1) |
 | Incidents and lessons | What Git lacks about the running systems: what happened, what worked, how to recognize a recurrence; no separate memory, since the repositories and the cluster are the truth and a copy would drift ([rules](incidents.md)) | One issue per incident in the private infra repository, post-mortem included; durable lessons go into the project's `docs/runbook.md` through a pull request | **Decided** (owner, 2026-12-22) |
 | Monitoring | Metrics, logs, alerts, SLOs; alerts pushed to Ops | victoria-metrics-k8s-stack, VictoriaLogs, Grafana; Grafana MCP server for the agents, read-only (Viewer service account) and reachable inside the cluster only; Grafana keeps its database on a volume for that service account (**Decided**, owner, 2026-12-22); default alerts in the project template ([monitoring](monitoring.md)) | **Decided** |
@@ -180,7 +181,7 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
 | Secrets | Agent tokens, publication keys | SOPS + age, decrypted in Argo CD by ksops (v1); Vault / OpenBao (target) | **Proposed** |
 | Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel | **Proposed** |
 | Storage | Volumes for monitoring | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
-| Backup | Repositories, volumes, cluster | restic to off-site object storage (v1); Velero (target); code is hosted by the forge | **Proposed** |
+| Backup | Repositories, volumes, cluster | None in v1: code, issues and pull requests are hosted by the forge (**Decided**, owner, 2026-12-22); restic to off-site object storage after v1; Velero (target) | **Decided** (v1: none); **Proposed** (after v1) |
 
 Renovate (**Decided**): a shared preset in `presets/renovate/` of `ai-factory`, with no separate
 repository; patch and minor
@@ -195,48 +196,76 @@ is merged. The only exception is the Ops emergency mode when a service is down, 
 validated by the owner. Ops notifies the owner by instant messaging, through the Hermes gateway
 (**Decided**; channel chosen by the instance).
 
+**Ops never writes code** (**Decided**, owner, 2026-12-22): its forge identity only reads and
+opens or comments on issues; it has no branch, opens no pull request and approves none. Every fix,
+tuning or revert that Ops finds becomes an issue that Dev implements. This keeps the agent that
+reads untrusted logs and alerts away from the code, and splits the roles cleanly: Ops diagnoses
+and proposes, Dev writes, the owner validates.
+
+An Ops issue about an instance lives in the private `infra` repository, while the pull request
+that implements it is often in a project or in `ai-factory`, possibly public. The link goes one
+way (**Proposed**): Dev posts the link of its pull request in the `infra` issue; the pull request
+names no instance detail and does not refer to the private issue. Ops closes the `infra` issue
+once the change is deployed and checked.
+
+**Ops findings** (**Decided**, owner, 2026-12-22): everything Ops finds about an instance
+(incidents, optimizations, security anomalies) becomes an issue in the private `infra`
+repository, never in `ai-factory`, which is public. Labels: the generic `ops` label plus one type
+label, `incident`, `optimization` or `security`. A fix to the factory itself still goes to
+`ai-factory`, as an issue from Ops or a pull request from Dev, naming no instance detail.
+
 | Action | Ops | Dev | Renovate | Owner | Argo CD |
 | --- | --- | --- | --- | --- | --- |
 | Read code and issues | Yes | Yes | Yes | Yes | Code only |
 | Read cluster state | Yes, the whole cluster | `dev` namespaces | No | Yes | Yes |
 | Write to the cluster | No, except emergency mode validated by the owner | `dev` namespaces (previews) | No | Yes | Yes (the only one in prod) |
 | Create an issue | Yes | Yes | Yes (dashboard) | Yes | No |
-| Push a branch | `fix/*`, `tune/*` | `feat/*`, `fix/*` | `renovate/*` | Yes | No |
-| Open a pull request | Yes | Yes | Yes | Yes | No |
-| Approve a pull request | Those of Dev and Renovate | Those of Ops and Renovate | No | Yes | No |
+| Comment on an issue | Yes | Yes | No | Yes | No |
+| Push a branch | No | `feat/*`, `fix/*`, `tune/*` | `renovate/*` | Yes | No |
+| Open a pull request | No | Yes | Yes | Yes | No |
+| Approve a pull request | No | Those of Renovate | No | Yes | No |
 | Merge to `main` | No | Depending on the validation mode | No | Yes | No |
 | Change agents, protections, policies | No | No | No | Yes | No |
 
 **Validation flow (Decided: mode B from the start, with a rollback process).** Two modes: B for
 low-risk categories, A for everything else:
 
-- **Mode A, default (Decided)**: cross-review by the agents, then human validation. A Dev pull
-  request is reviewed by Ops (operability: alerts, SLOs, `factory.yaml` bounds); an Ops pull
-  request is reviewed by Dev (code: tests, consistency); a Renovate pull request is reviewed by
-  Ops alone, since CI and the preview already cover the essentials. A required CI step
-  `agents-approved` turns green when the required agent has approved. The pull request then
-  waits for the owner's approval, the only approver that counts for merging to `main`.
-- **Mode B, low-risk categories (Decided, list Proposed)**: Dev merges some categories alone
-  after Ops approval: Renovate patch and minor updates, Ops fixes and tuning within the
-  `factory.yaml` bounds, its own non-production pull requests and the docs. The scope is checked by CI (labels, changed paths,
-  bounds), not by the agent's instructions.
+- **Mode A, default (Decided)**: Ops reviews, then the owner validates. Dev writes every pull
+  request; Ops reads it from an operations angle (alerts, SLOs, `factory.yaml` bounds) and gives
+  its verdict as a comment on the issue the pull request implements (for an Ops issue, in
+  `infra`), since it cannot comment on or approve a pull request (**Decided**, owner,
+  2026-12-22). The owner merges a pull request that implements an issue only after that verdict;
+  no CI check enforces it in v1 (**Proposed**). A Renovate pull request needs no Ops
+  review: CI and the preview already cover the essentials, and Ops opens an issue if something
+  breaks after it. The pull request then waits for the owner's approval, the only approver that
+  counts for merging to `main`. The former `agents-approved` CI step, which turned green when
+  the required agent had approved, is dropped: no agent approves a pull request any more, and
+  the owner's approval is the only gate.
+- **Mode B, low-risk categories (Decided, list Proposed)**: Dev merges some categories alone,
+  without the owner: Renovate patch and minor updates, fixes and tuning that Ops proposed in an
+  issue, within the `factory.yaml` bounds, its own non-production pull requests and the docs.
+  The scope is checked by CI (labels, changed paths, bounds), not by the agent's instructions.
+  Mode B used to require an Ops approval; what replaces that second check (for example a CI
+  check that the linked Ops issue carries an approval label set by Ops) is **Open**, and mode B
+  stays disabled until it is decided.
 - **Mode B rollback (Decided, details Proposed)**: every pull request merged without the owner
   must be quick to revert. Squash merge gives a single commit to revert. After the deployment,
-  Ops watches the SLOs during `health.observe_after_deploy`; if they degrade, Ops opens a revert
-  pull request, which itself falls under mode B, and notifies the owner by instant messaging. If
-  the service is down, the emergency mode applies (Argo CD rollback). Mode B is enabled only
-  once this rollback has been tested end to end.
+  Ops watches the SLOs during `health.observe_after_deploy`; if they degrade, Ops opens an issue
+  asking for the revert and notifies the owner by instant messaging; Dev opens the revert pull
+  request, which itself falls under mode B. If the service is down, the emergency mode applies
+  (Argo CD rollback). Mode B is enabled only once this rollback has been tested end to end.
 
-Models (**Proposed**): Ops and Dev may run on different models, which limits shared errors in
-cross-review; the choice is specific to the instance.
+Models (**Proposed**): Ops and Dev may run on different models, which limits shared errors
+between the diagnosis and the fix; the choice is specific to the instance.
 
 Guardrails (**Proposed**):
 
 - **Untrusted content**: Ops reads logs and issues, which may contain planted instructions; it
-  acts only through pull requests, which bounds the impact.
+  acts only through issues, never through code, which bounds the impact. Dev treats an Ops issue
+  as a proposal to check, not as an instruction.
 - **Isolation**: Dev runs code in worktrees and pods without access to production secrets.
 - **Cluster policies**: Kyverno reports (`audit`, v1) then rejects (`enforce`, target) any
-  resource outside the `factory.yaml` bounds, even merged.
+  resource outside the `factory.yaml` bounds, even merged, whoever wrote the change.
 - **Traceability**: every agent action leaves a trace in Git.
 - **Circuit breaker**: a single switch (for example scaling both agent deployments to zero
   replicas) suspends Ops and Dev without touching the workloads.
@@ -256,7 +285,8 @@ Argo CD.
    isolated worktree.
 3. Dev opens the pull request; CI builds the image and Argo CD deploys a preview in the `dev`
    namespace.
-4. Ops reviews the pull request from an operations angle and approves it or comments on it.
+4. Ops reviews the pull request from an operations angle and gives its verdict as a comment on
+   the issue it closes.
 5. The owner validates; Argo CD deploys to production.
 
 **Incident → fix**
@@ -264,9 +294,11 @@ Argo CD.
 1. Alertmanager pushes an alert to Ops, which notifies the owner by instant messaging.
 2. Ops correlates metrics, logs and recent deployments, checks the runbook of the project and
    searches the closed incident issues of the same service.
-3. Small and obvious fix: Ops opens a `fix/*` pull request; otherwise, a diagnosed issue that
-   Dev takes over.
-4. Cross-review, validation, deployment; Ops checks the return to normal and writes a short
+3. Ops writes its diagnosis and the fix it proposes in the incident issue; Dev implements it in
+   a `fix/*` pull request. The incident itself stays in its issue in `infra` (see Ops findings in
+   [Ops and Dev agents](#ops-and-dev-agents)); a pull request in a project or in `ai-factory`
+   names no instance detail.
+4. Ops review, validation, deployment; Ops checks the return to normal and writes a short
    post-mortem in the incident issue before closing it (see [Incidents and lessons](incidents.md)).
 
 **Service down → emergency mode (Decided, details Proposed)**
@@ -286,7 +318,7 @@ hallucination.
    scale, restart, turning off a feature flag.
 5. **Trace**: Ops immediately opens an incident issue and comments on it as it finds things
    out.
-6. **Back to Git**: a fix is pushed through a pull request (Ops or Dev); once merged, Argo CD
+6. **Back to Git**: Dev pushes the fix through a pull request; once merged, Argo CD
    automatic sync is turned back on and Git becomes the only truth again. Post-mortem in the
    incident issue.
 
@@ -295,18 +327,21 @@ otherwise Argo CD would reapply the broken version. Turning it back on is part o
 incident. Ops detects an automatic sync left disabled and raises an alert; the incident is then
 handled according to its urgency.
 
-**Degraded deployment, service still available → tuning through a pull request**
+**Degraded deployment, service still available → tuning through an issue, then a pull request**
 
 1. After a deployment, the SLOs degrade.
-2. Ops opens a `tune/*` pull request that changes a parameter from the allowlist (replicas,
-   resources, feature flag, timeout) or reverts the last deployment, with an issue that explains
-   why.
-3. Dev reviews, the owner validates, Argo CD applies; Ops checks the SLOs.
+2. Ops opens an `optimization` issue in `infra`, since it describes the instance: the parameter
+   from the allowlist to change (replicas, resources, feature flag, timeout) and its new value,
+   or the revert of the last deployment, and why.
+3. Dev implements it in a `tune/*` pull request in the repository that holds the value: `infra`
+   for an instance value, which may name instance details since it is private; a project or
+   `ai-factory` for a default, which names none. Ops reviews, the owner validates, Argo CD
+   applies; Ops checks the SLOs.
 
 **Dependency updates**
 
 1. Renovate opens its pull requests according to the shared preset.
-2. CI and the preview validate; Ops reviews and comments if something breaks.
+2. CI and the preview validate; Ops opens an issue if something breaks.
 3. The owner validates (in mode B, Dev merges green patch and minor updates).
 
 ## Repository template and factory.yaml
@@ -353,7 +388,7 @@ health:
 slo:
   error_rate: 1%
   latency_p95: 300ms
-tunables:            # what Ops may change through a pull request, within bounds
+tunables:            # what Ops may propose in an issue, and Dev change, within bounds
   replicas: { min: 1, max: 4 }
   feature_flags: [new_ui]
 revert:
@@ -373,9 +408,9 @@ live in `ai-factory/presets` and are checked by CI, not only by the agents' inst
 **Branches (Decided)**
 
 - `main` is the only permanent branch: protected, green CI required.
-- Short-lived branches named `<type>/<issue number>-<topic>`: `feat/` (Dev), `fix/` (Ops or
-  Dev), `tune/` (Ops), `chore/`, `docs/`, `ci/`, `test/`, `perf/` when they describe the change
-  better, and `renovate/`. [CONTRIBUTING.md](../CONTRIBUTING.md) is the reference.
+- Short-lived branches named `<type>/<issue number>-<topic>`: `feat/` (Dev), `fix/` (Dev),
+  `tune/` (Dev, on an Ops issue), `chore/`, `docs/`, `ci/`, `test/`, `perf/` when they
+  describe the change better, and `renovate/`. [CONTRIBUTING.md](../CONTRIBUTING.md) is the reference.
 - No `develop` branch; a `release/X.Y` branch only to fix an older version still in production
   when `main` has moved too far ahead.
 - Squash merge: the pull request title becomes the commit message.
@@ -409,8 +444,8 @@ meantime.
 | Pre-release, on demand | semantic-release + heavy pipeline | Image and chart `X.Y.Z-rc.N` | `dev` (no staging in v1) |
 | Release, scheduled or on demand | semantic-release + heavy pipeline (multi-architecture, end-to-end tests; target: cosign and SBOM) | Image `X.Y.Z`, `X.Y`, `X`; chart `X.Y.Z` | `prod`, through a Renovate pull request in `infra` merged by the owner |
 
-Going to production remains a pull request: Renovate detects the new version in `infra`, Ops
-reviews, the owner merges, Argo CD deploys.
+Going to production remains a pull request: Renovate detects the new version in `infra`, the
+owner reviews and merges, Argo CD deploys.
 
 **Merging pull requests (Proposed)**
 
@@ -454,16 +489,24 @@ Publication chain on `main` (**Proposed**):
 The mirror is one-way: external contributions are accepted (**Decided**); in v1, directly on
 the public GitHub repositories; with an internal forge (target), bringing external pull
 requests back into mirrored projects will come later. An external pull request is untrusted
-content: its CI runs without secrets, and Ops and Dev review it without executing what it asks.
+content: its CI runs without secrets, and Dev reviews it without executing what it asks, before
+the owner validates; Ops does not review pull requests.
 
-Backup (**Proposed**): the public mirror covers only the published code.
+Backup in v1 (**Decided**, owner, 2026-12-22): not a priority. The code, issues and pull
+requests live on GitHub, which needs no backup from the factory, and an instance may accept losing
+what its volumes hold until backups exist. That includes the production data of projects on
+`local-path` volumes, such as their Postgres: an instance that keeps such data accepts its loss or
+covers it itself. The off-site backup below comes after v1; the target
+does not change.
+
+Backup after v1 (**Proposed**): the public mirror covers only the published code.
 
 | What | How | Where |
 | --- | --- | --- |
-| All repositories, issues, pull requests | v1: hosted by GitHub, no dump; target: nightly `forgejo dump`, encrypted with restic | Off-site (S3, B2 or other remote storage) |
+| All repositories, issues, pull requests | Hosted by GitHub, no dump; with an internal forge (target): nightly `forgejo dump`, encrypted with restic | Off-site (S3, B2 or other remote storage) |
 | `infra` repository | Already hosted off-site | To rebuild the cluster if the forge is lost |
 
-A full restore must be tested at least once in v1.
+A full restore must be tested once the backup exists.
 
 ## v1 and target
 
@@ -482,7 +525,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Forge | GitHub, dedicated organization | Forgejo in the cluster for projects |
 | Policies | A few Kyverno rules in `audit` | Full policies in `enforce` |
 | Images | Unsigned | cosign signature, SBOM |
-| Backup | Nightly restic to off-site object storage (code stays on GitHub) | Scheduled Velero, PBS, regular restore tests |
+| Backup | None: code, issues and pull requests stay on GitHub (**Decided**, owner, 2026-12-22); nightly restic to off-site object storage comes after v1 | Scheduled Velero, PBS, regular restore tests |
 
 Non-negotiable from v1: everything in Git and deployed by Argo CD; one account and minimal RBAC
 per agent; Helm values separated per environment; separation between public and private
@@ -508,13 +551,15 @@ for their phase.
 
 - [ ] **LLM spending cap**: a limit at the LLM provider and a cost alert from the Ops phase.
 
-**v1 success criteria (Proposed)**: v1 is validated when these three scenarios pass end to
-end.
+**v1 success criteria (Proposed)**: v1 is validated when these two scenarios pass end to end.
 
 1. Dev delivers a feature on a demo project, all the way to production through the Renovate
    pull request.
-2. Ops detects a deliberately caused failure and proposes the fix.
-3. A full restore succeeds from the backups.
+2. Ops detects a deliberately caused failure and proposes the fix in an issue; Dev implements
+   it.
+
+A full restore from the backups is no longer a v1 criterion (**Decided**, owner, 2026-12-22):
+it comes with the backup, after v1.
 
 ## Build plan
 
@@ -524,7 +569,8 @@ Order **Proposed**; each phase is deployable and testable on its own.
    one-node Kubernetes cluster provided by the instance, Argo CD connected to the external
    repositories, root application, SOPS.
 2. **Forge and publication**: GitHub organization, GitHub Apps for Ops and Dev, Actions CI,
-   GHCR, secret scan, publication by making the repository public, nightly off-site backup.
+   GHCR, secret scan, publication by making the repository public. The nightly off-site backup
+   comes after v1 (**Decided**, owner, 2026-12-22).
 3. **Maintenance**: hosted Renovate app on every repository (Argo CD manager configured on the
    Application files); Dependabot limited to security alerts; shared presets in `ai-factory`
    (Renovate, semantic-release, commitlint), Copier template and `factory.yaml`.
@@ -536,10 +582,12 @@ Order **Proposed**; each phase is deployable and testable on its own.
 
    In v1, reduced scope (**Decided**): Orca stays outside the cluster and drives it from the
    outside; the Helm chart, the console and the multi-environment sidecar come after v1.
-6. **Read-only Ops**: Hermes Agent, reading monitoring and the cluster, creating issues only,
-   notifications by instant messaging.
-7. **Active Ops and cross-review**: `fix/*` and `tune/*` pull requests, cross approvals,
-   `agents-approved` step, Kyverno policies on the bounds.
+6. **Read-only Ops**: Hermes Agent, reading monitoring and the cluster, creating issues only
+   (in `infra`, see [Ops findings](#ops-and-dev-agents)), notifications by instant messaging.
+7. **Active Ops** (**Decided**, owner, 2026-12-22: Ops proposes, Dev implements): fix, tuning
+   and revert issues from Ops, implemented by Dev in `fix/*` and `tune/*` pull requests; Ops
+   reviews as a comment on the issue; the check that replaces the Ops approval of mode B; Kyverno
+   policies on the `factory.yaml` bounds, for every merged change.
 8. **Incidents and lessons**: incident issue template, its checks (post-mortem before closing,
    dead links in runbooks), lessons merged into the runbooks.
 9. **Evaluation**: v1 review, choice of the validation mode, shortcuts to remove first.
@@ -548,8 +596,8 @@ Order **Proposed**; each phase is deployable and testable on its own.
 
 Points still to decide.
 
-- [ ] Validation mode: exact list of the mode B categories, and testing the rollback before
-  enabling it.
+- [ ] Validation mode: exact list of the mode B categories, what replaces the Ops approval now
+  that Ops cannot approve a pull request, and testing the rollback before enabling it.
 - [ ] How Dev receives its work: how Orca concretely implements the refinement session and the
   pickup of issues (bots, triggers, GitHub integration)?
 - [ ] Default allowlist of the tuning allowed in `factory.yaml`.

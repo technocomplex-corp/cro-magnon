@@ -6,9 +6,10 @@ factory where AI agents build, run and maintain projects on Kubernetes, under hu
 ## What the factory is
 
 - **Ops** is the operator agent. It watches the cluster and monitoring, diagnoses incidents,
-  opens issues and fix or tuning pull requests, and reviews the pull requests of Dev.
-- **Dev** is the builder agent. It works on issues in isolated worktrees, opens pull requests,
-  and reviews the pull requests of Ops.
+  opens issues, including the fixes and tuning it proposes, and reviews the pull requests of Dev.
+  It never writes code.
+- **Dev** is the builder agent. It works on issues, including those of Ops, in isolated
+  worktrees, and opens pull requests.
 - **The owner** is the human who states needs, reviews and merges.
 - **Argo CD is the only deployer.** No agent writes to the cluster outside its own work
   namespaces: every change goes through a pull request, and Argo CD applies what is merged.

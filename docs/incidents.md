@@ -6,8 +6,8 @@ the record of what happened while the systems ran, and it goes in two places:
 
 | What | Where | Changed by |
 | --- | --- | --- |
-| An incident, from its first signal to its post-mortem | One issue in the private infra repository, label `incident` | Ops |
-| A durable lesson: how to diagnose or repair, a known problem | `docs/runbook.md` of the project, through a pull request | Ops or Dev; the owner merges |
+| An incident, from its first signal to its post-mortem | One issue in the private infra repository, labels `ops` and `incident` | Ops |
+| A durable lesson: how to diagnose or repair, a known problem | `docs/runbook.md` of the project, through a pull request | Dev, on its own or on an Ops issue that states the lesson; the owner merges |
 
 An incident is a dated event: it never becomes false. The runbook, which must stay true, changes
 only through a reviewed pull request.
@@ -17,11 +17,14 @@ Incident issues stay in the private infra repository: they describe the installa
 
 ## Incident issue
 
-- Labels: `incident`, a severity, and `service:<name>` for each service affected.
+- Labels: `ops` and `incident` (see [Ops findings](product-spec.md#ops-and-dev-agents)), a
+  severity, and `service:<name>` for each service affected.
 - Body: symptoms, signals, start time, then the post-mortem when it is resolved: cause, impact,
   what repaired it, what did not, and how to recognize a recurrence.
-- Comments: Ops records what it checks and finds, as it goes. Dev takes part through its pull
-  request, which says `Closes #<n>`; the issue is not a conversation between agents.
+- Comments: Ops records what it checks and finds, as it goes, and the fix it proposes. Dev
+  implements it and posts the link of its pull request in the issue; the pull request names no
+  instance detail and does not refer to the private issue. The issue is not a conversation
+  between agents.
 - Ops closes the issue once the service is back and the post-mortem written.
 
 ## Rules for the agents
