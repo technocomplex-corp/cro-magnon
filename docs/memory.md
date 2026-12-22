@@ -2,7 +2,7 @@
 
 What the agents and the owner know about the running systems, kept in
 [Outline](https://github.com/outline/outline): the owner reads and edits it in a browser, the
-agents through MCP (`https://<host>/mcp/`). Its chart is [`charts/memory`](../charts/memory/).
+agents through MCP: `http://memory.memory.svc/mcp/` from inside the cluster, never leaving it. Its chart is [`charts/memory`](../charts/memory/).
 
 ## What it is for
 
@@ -53,8 +53,9 @@ to ask for a change.
 
 ## Accounts
 
-- People sign in with SSO only. The first person to sign in becomes the administrator: sign in as
-  soon as Outline is up, then turn on **Require invites** in the security settings.
+- People sign in with SSO only, and the SSO decides who may. The first person to sign in becomes
+  the administrator: sign in as soon as Outline is up. Then, in **Settings → Security**, set the
+  **Default role** to **Viewer**: anyone else let in by the SSO can only read.
 - Each agent has its own member account, so that the history shows who wrote what. The
   administrator invites it with an address that receives nothing, such as `ops@agents.invalid`.
 - Each agent has one API key, limited to these scopes: `documents:write`, `collections:read`,

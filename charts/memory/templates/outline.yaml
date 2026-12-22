@@ -56,6 +56,9 @@ spec:
               value: disable
             - name: REDIS_URL
               value: redis://127.0.0.1:6379
+            # TLS ends at Traefik; agents in the cluster call the Service in plain HTTP.
+            - name: FORCE_HTTPS
+              value: "false"
             - name: FILE_STORAGE
               value: local
             - name: WEB_CONCURRENCY
