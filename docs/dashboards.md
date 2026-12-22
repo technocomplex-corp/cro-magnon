@@ -6,37 +6,37 @@ components. On top of them, ai-factory ships its own dashboards to every instanc
 
 ## How they are shipped
 
-Grafana is stateless: dashboards come from ConfigMaps labelled `grafana_dashboard: "1"` in the
-`monitoring` namespace, which Grafana's dashboard sidecar writes to disk and Grafana re-reads
-by itself. Nothing is done by hand after Argo CD syncs.
+Dashboards come from ConfigMaps labelled `grafana_dashboard: "1"` in the `monitoring`
+namespace, which Grafana's dashboard sidecar writes to disk and Grafana re-reads by itself.
+Nothing is done by hand after Argo CD syncs.
 
 The factory's dashboards live in the in-house chart
 [`charts/factory-monitoring`](../charts/factory-monitoring/), deployed by the
-`factory-monitoring` Application (sync wave `1`, after the monitoring stack):
+`factory-monitoring` Application (sync wave `5`, after the monitoring stack):
 
 | File | Role |
 | --- | --- |
 | `dashboards/*.json` | One dashboard per file, rendered as one ConfigMap each |
-| `templates/scrapes.yaml` | The scrape targets the dashboards need and the stack has no default for (below) |
+| `templates/scrapes.yaml` | The scrape targets the dashboards need and nothing else provides (below) |
 | `values.yaml` | Which scrape targets are on, and the namespace, pod labels and port name they select |
 
-To change a dashboard, edit it in Grafana, export it as JSON (without the option that exports it for
-sharing externally) and replace its file through a pull request. A change saved
-only in Grafana is lost at the next restart. Keep the data source UIDs `VictoriaMetrics` and
-`VictoriaLogs`: they are the ones the monitoring stack provisions.
+To change a dashboard, edit it in Grafana, export it as JSON (without the option that exports
+it for sharing externally) and replace its file through a pull request. Grafana does not save
+a dashboard provisioned from a file; a copy saved under another name lives only in that
+instance's database. Keep the data source UIDs `VictoriaMetrics` and `VictoriaLogs`: they are
+the ones the monitoring stack provisions.
 
 ### Scrape targets
 
-The monitoring stack scrapes the nodes, the kubelet, kube-state-metrics and itself. The chart
-adds a `VMPodScrape` (selected by the VictoriaMetrics agent wherever it lives) for:
+| Target | Port | Used for | Provided by |
+| --- | --- | --- | --- |
+| node-exporter, kubelet, kube-state-metrics | | Node and Cluster rows | The monitoring stack's defaults |
+| Traefik (`traefik` namespace) | `metrics` (9100) | Projects row: requests, status codes and latency per service | The `traefik` VMPodScrape in [`values/monitoring/values.yaml`](../values/monitoring/values.yaml) |
+| Argo CD application controller (`argocd` namespace) | `metrics` (8082) | `argocd_app_info`: sync and health of every Application | This chart (`scrape.argocd`) |
 
-| Target | Port | Used for |
-| --- | --- | --- |
-| Traefik (`traefik` namespace) | `metrics` (9100) | Requests, status codes and latency per service |
-| Argo CD application controller (`argocd` namespace) | `metrics` (8082) | `argocd_app_info`: sync and health of every Application |
-
-An instance that moves Traefik or Argo CD to another namespace, or renames its metrics port,
-overrides `scrape.<name>` in `values/factory-monitoring/values.yaml` of its infra repository.
+The VictoriaMetrics agent selects every `VMPodScrape` of the cluster. An instance that moves
+Argo CD to another namespace, or renames its metrics port, overrides `scrape.argocd` in
+`values/factory-monitoring/values.yaml` of its infra repository.
 
 ## Factory overview
 

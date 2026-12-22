@@ -1,18 +1,11 @@
 # Defaults of the factory-monitoring chart. Deployed in the namespace of the monitoring stack,
 # whose Grafana sidecar loads every ConfigMap labelled `grafana_dashboard: "1"` there.
 
-# Scrape targets the monitoring stack has no default for. The VictoriaMetrics agent selects
-# every VMPodScrape of the cluster. The namespaces are those of the factory's Applications
-# (apps/values.yaml). `port` is the name of the pod's metrics port (default: metrics).
+# Scrape targets the dashboards need and nothing else provides (Traefik's is in
+# values/monitoring/values.yaml). The VictoriaMetrics agent selects every VMPodScrape of the
+# cluster. The namespaces are those of the factory's Applications (apps/values.yaml); `port` is
+# the name of the pod's metrics port (default: metrics).
 scrape:
-  # Traefik's Prometheus metrics (requests, status codes, latency per service), on the
-  # `metrics` port the Traefik chart opens by default.
-  traefik:
-    enabled: true
-    namespace: traefik
-    port: metrics
-    podLabels:
-      app.kubernetes.io/name: traefik
   # Argo CD's application controller: `argocd_app_info` (sync and health of every
   # Application), on the `metrics` port every Argo CD controller opens.
   argocd:
