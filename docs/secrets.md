@@ -37,8 +37,9 @@ before External Secrets (for example a private mirror of its image) is a bootstr
   pull request, and shrinks when secrets move to the store
   ([below](#move-a-secret-from-sops-to-the-store)).
 - Backup copies of secrets, from SOPS or from the store, go in the owner's password manager.
-  Each value that cannot be recreated at its source must have one there, since a store may keep
-  no previous version. Working copies (the age key on the owner's machine, the Kubernetes
+  Each value that lives only in the store and cannot be recreated at its source must have one
+  there, since a store may keep no previous version; a SOPS file in Git needs no other copy, as
+  long as the age key has one. Working copies (the age key on the owner's machine, the Kubernetes
   Secrets in the cluster, the credentials a consumer runs with) are not backups.
 
 ## How it works

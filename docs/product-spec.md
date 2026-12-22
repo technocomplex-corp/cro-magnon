@@ -193,8 +193,8 @@ has read the store? (2) if the store or External Secrets is down, does the owner
 diagnose or repair? Yes to either means SOPS, otherwise the store. So a new secret goes to the
 store by default, and a pull request that puts one in SOPS says why; the SOPS list stays short:
 it grows only at installation or through such a pull request; backup copies of secrets
-go in the owner's password manager, and each value that cannot be recreated at its source must
-have one (working copies, such as the Kubernetes Secrets in the cluster, are not backups).
+go in the owner's password manager, and each value that lives only in the store and cannot be
+recreated at its source must have one, as must the age key (working copies, such as the Kubernetes Secrets in the cluster, are not backups).
 
 Two kinds of secrets (**Decided**, owner, 2026-12-22):
 
