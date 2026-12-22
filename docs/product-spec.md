@@ -174,7 +174,7 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
 | Dev | Builder: handles issues and needs, codes in isolated worktrees, opens pull requests, reviews the pull requests of Ops | [Orca server](https://github.com/stablyai/orca) headless (`orca serve`), compatible with self-hosted Git; Claude Code agents | **Decided** |
 | Git server | Sources, issues, pull requests, branch protections, CI, image registry | GitHub in v1: dedicated organization, Actions, GHCR; target: Forgejo (or Gitea) with Actions and built-in registry | **Decided** (v1) |
 | Incidents and lessons | What Git lacks about the running systems: what happened, what worked, how to recognize a recurrence; no separate memory, since the repositories and the cluster are the truth and a copy would drift ([rules](incidents.md)) | One issue per incident in the private infra repository, post-mortem included; durable lessons go into the project's `docs/runbook.md` through a pull request | **Decided** (owner, 2026-12-22) |
-| Monitoring | Metrics, logs, alerts, SLOs; alerts pushed to Ops | victoria-metrics-k8s-stack, VictoriaLogs, Grafana; Grafana MCP server for the agents | **Decided** |
+| Monitoring | Metrics, logs, alerts, SLOs; alerts pushed to Ops | victoria-metrics-k8s-stack, VictoriaLogs, Grafana; Grafana MCP server for the agents, read-only (Viewer service account) and reachable inside the cluster only; Grafana keeps its database on a volume for that service account (**Decided**, owner, 2026-12-22); default alerts in the project template ([monitoring](monitoring.md)) | **Decided** |
 | GitOps | The only actor that deploys | Argo CD | **Decided** |
 | Renovate | Update pull requests: Renovate everywhere: hosted app on GitHub repositories (v1), self-hosted on an internal forge (target), same preset; Dependabot kept only for security alerts on GitHub; nothing on public mirrors | Hosted Renovate app (v1); self-hosted as a CronJob (target) | **Decided** |
 | Secrets | Agent tokens, publication keys | SOPS + age, decrypted in Argo CD by ksops (v1); Vault / OpenBao (target) | **Proposed** |
@@ -327,9 +327,9 @@ my-project/
 ├── src/
 ├── tests/
 ├── chart/                # the project's Helm chart (or values for a generic chart)
+│   ├── templates/alerts.yaml  # default alert rules (VMRule), thresholds in the values
 │   └── values-*.yaml     # one per environment
 ├── monitoring/
-│   ├── alerts.yaml
 │   └── dashboards/
 ├── docs/runbook.md       # single source: how to operate it, and the lessons of its incidents
 └── .github/              # .forgejo/ for a repository on Forgejo (target)

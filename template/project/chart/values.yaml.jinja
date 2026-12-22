@@ -31,6 +31,26 @@ persistence:
   size: 1Gi
   storageClass: ""
 
+# Default alert rules (chart/templates/alerts.yaml), shown in Grafana and VMAlert. The
+# thresholds are tuned here; factory.yaml does not list them as tunables yet.
+alerts:
+  enabled: true
+  runbookURL: https://github.com/{{ owner }}/{{ name }}/blob/main/docs/runbook.md
+  # A container in CrashLoopBackOff for this long.
+  crashLooping:
+    for: 5m
+  # The Deployment has no available replica for this long.
+  unavailable:
+    for: 5m
+  # Share of HTTP 5xx answers through the ingress, over 5 minutes. Only with ingress.host.
+  httpErrors:
+    ratio: 0.05
+    for: 10m
+  # Free share of the persistent volume. Only with persistence.enabled.
+  volumeFull:
+    availableRatio: 0.1
+    for: 15m
+
 resources:
   requests:
     cpu: 10m

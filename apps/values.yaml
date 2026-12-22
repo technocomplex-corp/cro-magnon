@@ -30,6 +30,7 @@ infra:
 #   -20  Argo CD itself
 #   -10  CRDs and cluster foundations (for example cert-manager)
 #     0  factory tools (monitoring, ...)
+#     5  tools that need one of wave 0 (Grafana MCP server)
 #    10  agents (Ops, Dev)
 applications:
   argocd:
@@ -90,3 +91,16 @@ applications:
     # Its CRDs are too large for the annotation of a client-side apply.
     syncOptions:
       - ServerSideApply=true
+
+  # Grafana's MCP server: lets the agents search dashboards and query metrics and logs, through
+  # an internal Service only. Off by default: it needs a Grafana service account token, which
+  # the instance provides as a Secret before turning it on (see docs/monitoring.md).
+  grafana-mcp:
+    enabled: false
+    # After monitoring: it runs in its namespace and talks to its Grafana.
+    syncWave: 5
+    namespace: monitoring
+    chart:
+      repoURL: https://grafana-community.github.io/helm-charts
+      name: grafana-mcp
+      version: 0.47.0

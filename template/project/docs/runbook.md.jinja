@@ -12,6 +12,36 @@ Kept in `{{ data_path }}`, on a persistent volume. The volume must be backed up 
 None: the application can be deleted and recreated at any time.
 {%- endif %}
 
+## Alerts
+
+The default alert rules are in `chart/templates/alerts.yaml`, their thresholds under `alerts` in
+`chart/values.yaml`. They show in Grafana and VMAlert; nothing is notified yet.
+
+### CrashLooping
+
+A container restarts in a loop. Read the logs of its previous run (VictoriaLogs in Grafana, or
+`kubectl logs --previous`) and the last deployment: a bad image, a missing setting or Secret, a
+failing dependency.
+
+### Unavailable
+
+The Deployment has no ready pod: the application is down. Check the pod events (image pull,
+scheduling, volume) and the readiness probe on `{{ health_path }}`. If the last deployment caused
+it, revert it.
+
+### HTTPErrors
+
+Too many HTTP 5xx answers through the ingress (only when the instance sets `ingress.host`). Compare with the last deployment and read the
+application logs around the first errors.
+{%- if persistence %}
+
+### VolumeFull
+
+The data volume is almost full. Find what grows in `{{ data_path }}`, then clean up or raise
+`persistence.size`. The alert needs a storage driver that reports volume usage: `local-path` does
+not.
+{%- endif %}
+
 ## Known problems
 
 None yet.

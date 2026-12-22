@@ -6,6 +6,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# Argo CD passes the cluster's API versions; the factory's cluster has the VictoriaMetrics operator.
+vmrule=operator.victoriametrics.com/v1beta1/VMRule
+
 generate() { # name, then copier --data arguments
   local name=$1; shift
   echo "==> $name"
@@ -15,8 +18,13 @@ generate() { # name, then copier --data arguments
   local out="$work/$name.yaml"
   # The chart's own values, as project-checks renders them: a generated project passes as is.
   helm lint --strict --quiet "$work/$name/chart"
-  helm template "$name" "$work/$name/chart" --namespace "$name" --set ingress.host=app.example.com >"$out"
-  kubeconform -strict -summary "$out"
+  helm template "$name" "$work/$name/chart" --namespace "$name" --set ingress.host=app.example.com \
+    --api-versions "$vmrule" >"$out"
+  # The alert rules are a VictoriaMetrics custom resource: its schema comes from the CRD catalog,
+  # pinned to the same commit as test/bootstrap/render.sh.
+  kubeconform -strict -summary -schema-location default \
+    -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/d2e317b7e8745be8edec578f8fab731be1a4a345/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+    "$out"
   # Placeholders the generator should have replaced.
   if grep -rnE '\[\[|\{%|_copier' "$work/$name" --include='*' --exclude='.copier-answers.yml'; then
     echo "FAIL: unrendered template in $name" >&2; exit 1
@@ -30,13 +38,33 @@ expect() { # project, kind, count
   [ "$n" = "$3" ] || { echo "FAIL: $1 renders $n $2, expected $3" >&2; exit 1; }
 }
 
+alerts() { # project, then the alerts it must have, in order
+  local got; got=$(grep -oE '^ +- alert: [A-Za-z]+' "$work/$1.yaml" | awk '{print $3}' | paste -sd' ')
+  [ "$got" = "${*:2}" ] || { echo "FAIL: $1 has the alerts '$got', expected '${*:2}'" >&2; exit 1; }
+}
+
 generate stateless
 expect stateless PersistentVolumeClaim 0
 expect stateless Ingress 1
+expect stateless VMRule 1
+alerts stateless CrashLooping Unavailable HTTPErrors
+grep -q 'runbook_url: "https://github.com/Example-Org/stateless/blob/main/docs/runbook.md#crashlooping"' "$work/stateless.yaml" ||
+  { echo "FAIL: the alerts do not link the runbook" >&2; exit 1; }
+# Projects generated before the alerts keep their own values.yaml: the rules must not need it.
+sed -i '/^alerts:/,/^$/d' "$work/stateless/chart/values.yaml"
+helm template stateless "$work/stateless/chart" --namespace stateless --api-versions "$vmrule" >"$work/old.yaml"
+grep -q 'for: 5m' "$work/old.yaml" && ! grep -q runbook_url "$work/old.yaml" ||
+  { echo "FAIL: the alerts need values an older project does not have" >&2; exit 1; }
+helm template stateless "$work/stateless/chart" --api-versions "$vmrule" --set alerts.enabled=false >"$work/off.yaml"
+helm template stateless "$work/stateless/chart" >"$work/no-operator.yaml"
+for off in off no-operator; do
+  ! grep -q '^kind: VMRule' "$work/$off.yaml" || { echo "FAIL: $off still renders the rules" >&2; exit 1; }
+done
 [ ! -e "$work/stateless/LICENSE" ] || { echo "FAIL: a license nobody chose" >&2; exit 1; }
 generate stateful --data license=MIT --data persistence=true --data builds_image=false --data port=9000 \
   --data image=docker.io/library/nginx --data image_tag=1.29.0
 expect stateful PersistentVolumeClaim 1
+alerts stateful CrashLooping Unavailable HTTPErrors VolumeFull
 grep -qE '^Copyright \(c\) 20[0-9]{2} Example-Org$' "$work/stateful/LICENSE" || { echo "FAIL: wrong license" >&2; exit 1; }
 grep -q 'type: Recreate' "$work/stateful.yaml" || { echo "FAIL: stateful must not run two pods" >&2; exit 1; }
 grep -q 'image: "docker.io/library/nginx:1.29.0"' "$work/stateful.yaml" ||

@@ -2,7 +2,7 @@
 # VLAgent), alert rules (VMAlert, Alertmanager) and Grafana, sized for a small single-node
 # cluster.
 #
-# Alerts are computed and visible in Grafana, but sent nowhere: Alertmanager keeps the chart's
+# Alerts are computed and visible in Grafana and VMAlert, but sent nowhere: Alertmanager keeps the chart's
 # empty receiver until the Ops agent exists.
 #
 # The instance provides Grafana's host name (ingress) and its login: there is no local account
@@ -71,9 +71,9 @@ grafana:
       reporting_enabled: false
   testFramework:
     enabled: false
-  # Stateless: dashboards and data sources come from ConfigMaps. The sidecars cannot call
-  # Grafana's reload API without an administrator: data sources are loaded at startup, and
-  # Grafana re-reads the dashboard files by itself.
+  # Dashboards and data sources come from ConfigMaps. The sidecars cannot call Grafana's reload
+  # API without an administrator: data sources are loaded at startup, and Grafana re-reads the
+  # dashboard files by itself.
   sidecar:
     datasources:
       # Loaded once by an init container. LIST, because it would never exit with WATCH.
@@ -82,6 +82,36 @@ grafana:
       skipReload: true
     dashboards:
       skipReload: true
+  # Grafana's database keeps what files cannot provision: the service account of the Grafana
+  # MCP server and its token (see docs/monitoring.md).
+  persistence:
+    enabled: true
+    size: 1Gi
+    annotations:
+      # Deleting the application never deletes the database.
+      argocd.argoproj.io/sync-options: Prune=false,Delete=false
+      helm.sh/resource-policy: keep
+  # Two pods must never write to the same SQLite database.
+  deploymentStrategy:
+    type: Recreate
   # VictoriaLogs has no built-in data source in Grafana. Version updated by hand.
   plugins:
     - victoriametrics-logs-datasource@0.36.1
+
+extraObjects:
+  # Traefik's request metrics, by Kubernetes service, for the HTTP error alerts of the projects
+  # (template/project/chart/templates/alerts.yaml). A pod scrape keeps Traefik's own `service`
+  # label, which a service scrape would rename to `exported_service`.
+  - apiVersion: operator.victoriametrics.com/v1beta1
+    kind: VMPodScrape
+    metadata:
+      name: traefik
+    spec:
+      namespaceSelector:
+        matchNames: [traefik]
+      selector:
+        matchLabels:
+          app.kubernetes.io/name: traefik
+      podMetricsEndpoints:
+        - port: metrics
+          path: /metrics
