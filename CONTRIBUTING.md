@@ -21,8 +21,8 @@ Branches are named `<type>/<issue>-<topic>`, for example `feat/12-preview-namesp
 | Type | Used for |
 | --- | --- |
 | `feat/` | New features (usually Dev) |
-| `fix/` | Bug fixes (Ops or Dev) |
-| `tune/` | Setting changes within the bounds of `factory.yaml` (Ops) |
+| `fix/` | Bug fixes (Dev, including those Ops proposes in an issue) |
+| `tune/` | Setting changes within the bounds of `factory.yaml` (Dev, on an Ops issue) |
 | `chore/` | Maintenance |
 | `renovate/` | Dependency updates (Renovate only) |
 
