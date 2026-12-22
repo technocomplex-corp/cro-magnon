@@ -160,8 +160,9 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
   (`presets/`), the Copier project template (`template/`) and the docs; CODEOWNERS requires the
   owner's approval on `policies/` and `bootstrap/`.
 - **`infra`, external private repository**: cluster creation and configuration, Helm values
-  specific to the installation (`values.yaml`), SOPS-encrypted secrets, domains and internal
-  addresses. It references `ai-factory` by version (tag) so that it does not follow `main`
+  specific to the installation (`values.yaml`), the SOPS-encrypted bootstrap secrets, the
+  `ExternalSecret` manifests and secret store settings of the instance (never the values), domains
+  and internal addresses. It references `ai-factory` by version (tag) so that it does not follow `main`
   blindly.
 - **Agents do not merge on the factory** (**Decided**): `ai-factory` and `infra` define their
   own guardrails, so only the owner merges there. Ops may open issues there, and Dev issues and
@@ -178,10 +179,43 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
 | Monitoring | Metrics, logs, alerts, SLOs; alerts pushed to Ops | victoria-metrics-k8s-stack, VictoriaLogs, Grafana; Grafana MCP server for the agents, read-only (Viewer service account) and reachable inside the cluster only; Grafana keeps its database on a volume for that service account (**Decided**, owner, 2026-12-22); default alerts in the project template ([monitoring](monitoring.md)) | **Decided** |
 | GitOps | The only actor that deploys | Argo CD | **Decided** |
 | Renovate | Update pull requests: Renovate everywhere: hosted app on GitHub repositories (v1), self-hosted on an internal forge (target), same preset; Dependabot kept only for security alerts on GitHub; nothing on public mirrors | Hosted Renovate app (v1); self-hosted as a CronJob (target) | **Decided** |
-| Secrets | Agent tokens, publication keys | SOPS + age, decrypted in Argo CD by ksops (v1); Vault / OpenBao (target) | **Proposed** |
+| Secrets | Agent tokens, publication keys, application credentials | An external secret store read by External Secrets Operator, Infisical (Cloud) as the default provider; SOPS + age, decrypted in Argo CD by ksops, for the bootstrap secrets only (v1); Vault / OpenBao (target) ([details](#secrets)) | **Decided** (owner, 2026-12-22) |
 | Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel | **Proposed** |
 | Storage | Volumes for monitoring | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
 | Backup | Repositories, volumes, cluster | None in v1: code, issues and pull requests are hosted by the forge (**Decided**, owner, 2026-12-22); restic to off-site object storage after v1; Velero (target) | **Decided** (v1: none); **Proposed** (after v1) |
+
+### Secrets
+
+Two kinds of secrets (**Decided**, owner, 2026-12-22):
+
+- **Bootstrap secrets**: what must exist before the cluster or before External Secrets runs: the
+  cluster's own credentials (for example the kubeconfig and the secrets of the node operating
+  system), the credentials External Secrets uses to read the store, and the Argo CD repository
+  credentials if they are needed before External Secrets runs. They are committed in `infra` encrypted with SOPS
+  + age and decrypted in Argo CD by ksops. The age private key and the store credentials are also
+  kept by the owner outside the cluster and outside Git, reachable even if the factory is down.
+- **Every other secret** lives in an external secret store and reaches the cluster through
+  [External Secrets Operator](https://external-secrets.io/), an `ai-factory` component that is off
+  until the instance configures a store. Git holds only the `ExternalSecret` manifests (which key
+  of the store becomes which Kubernetes Secret), never the values. Adding a secret: create it in
+  the store, declare it in an `ExternalSecret`, Argo CD syncs; no commit of its value. The
+  instance provides the `ClusterSecretStore` and its credentials; `ai-factory` ships nothing
+  specific to one installation.
+
+Default provider (**Decided**): [Infisical](https://infisical.com/), Cloud free tier, read with
+universal auth (a machine identity's client ID and client secret). Layout (**Proposed**): one
+Infisical project per scope (platform, agents, projects), the environments `dev` and `prod` where
+the difference matters, and one machine identity per consumer (the cluster, Ops, Dev) with read
+access limited to its scope. The free tier caps the number of identities, humans and machines
+counted together; the instance specification records the limits it checked, with their date.
+
+Failure mode: if the store is down, running pods keep their Secrets, since the Kubernetes Secrets
+already synced stay in the cluster; only new or changed secrets wait until it is back. Each
+`ExternalSecret` refreshes on its `refreshInterval` (one hour by default, **Proposed**).
+
+Target (Vault / OpenBao, after v1): only the store changes. The secrets are copied into the new
+store and the instance's `ClusterSecretStore` points to it; the `ExternalSecret` manifests and the
+applications stay as they are.
 
 Renovate (**Decided**): a shared preset in `presets/renovate/` of `ai-factory`, with no separate
 repository; patch and minor
@@ -519,7 +553,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Environments | `dev` / `prod` namespaces | Node pools or separate clusters |
 | Storage | `local-path` | Longhorn or Ceph |
 | Database | Postgres provided by the chart | CloudNativePG with replicas |
-| Secrets | SOPS + age | Vault / OpenBao |
+| Secrets | External store (Infisical by default) through External Secrets; SOPS + age for the bootstrap secrets only | Vault / OpenBao, same External Secrets manifests |
 | Exposure | Ingress + cert-manager, VPN access | Dedicated load balancer, WAF if exposed |
 | Monitoring | VictoriaMetrics and VictoriaLogs, short retention | Long retention, distributed storage |
 | Forge | GitHub, dedicated organization | Forgejo in the cluster for projects |
@@ -539,7 +573,7 @@ for their phase.
 **Blocking before the first commit**
 
 - [ ] **SOPS age key** (**Decided**): stored outside the cluster and outside Git, reachable even
-  if the factory is down. Create `.sops.yaml` before the first secret.
+  if the factory is down. Create `.sops.yaml` before the first bootstrap secret.
 - [ ] **Secret scan from day one**: gitleaks as a pre-commit hook and in CI on `ai-factory`,
   public from its creation.
 - [ ] **`ai-factory` license** (MIT, **Decided**), with `README`, `CONTRIBUTING` and
@@ -567,7 +601,8 @@ Order **Proposed**; each phase is deployable and testable on its own.
 
 1. **Foundation**: external repositories `ai-factory` (public) and `infra` (private), a
    one-node Kubernetes cluster provided by the instance, Argo CD connected to the external
-   repositories, root application, SOPS.
+   repositories, root application, SOPS for the bootstrap secrets, External Secrets with the
+  instance's secret store for the others.
 2. **Forge and publication**: GitHub organization, GitHub Apps for Ops and Dev, Actions CI,
    GHCR, secret scan, publication by making the repository public. The nightly off-site backup
    comes after v1 (**Decided**, owner, 2026-12-22).
@@ -606,8 +641,8 @@ Points still to decide.
   `main`, to validate with a test.
 - [ ] Orca in the cluster, after v1 (in v1, Orca stays outside the cluster): packaging the
   AppImage as a container (without a display), persistent volume for sessions and worktrees,
-  exposing the console behind the VPN or the tunnel, Claude Code authentication stored as a SOPS
-  secret.
+  exposing the console behind the VPN or the tunnel, Claude Code authentication stored in the secret
+  store.
 
 ## Sources
 
