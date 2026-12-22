@@ -1,10 +1,11 @@
 {{- /*
-One ConfigMap per file of dashboards/, loaded by Grafana's dashboard sidecar. Edit a dashboard
-in Grafana, export it as JSON and replace the file: Grafana is stateless, so a change made only
-in its interface is lost at the next restart.
+One ConfigMap per file of dashboards/, loaded by Grafana's dashboard sidecar. The ConfigMap and
+its key are named after the file, lowercased, with every character other than a-z, 0-9 and -
+replaced by -. To change a dashboard, export it from Grafana as JSON and replace its file:
+Grafana does not save a dashboard provisioned from a file (see docs/dashboards.md).
 */ -}}
 {{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
-{{- $name := base $path | trimSuffix ".json" }}
+{{- $name := regexReplaceAll "[^a-z0-9-]+" (base $path | trimSuffix ".json" | lower) "-" }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -16,6 +17,6 @@ metadata:
     app.kubernetes.io/name: {{ $.Chart.Name }}
     app.kubernetes.io/instance: {{ $.Release.Name }}
 data:
-  {{ base $path }}: |-
+  {{ $name }}.json: |-
 {{ $.Files.Get $path | indent 4 }}
 {{- end }}

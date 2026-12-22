@@ -113,3 +113,6 @@ applications:
     syncWave: 5
     namespace: monitoring
     path: charts/factory-monitoring
+    # Exported dashboards can exceed the annotation of a client-side apply.
+    syncOptions:
+      - ServerSideApply=true

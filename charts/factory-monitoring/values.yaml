@@ -4,7 +4,8 @@
 # Scrape targets the dashboards need and nothing else provides (Traefik's is in
 # values/monitoring/values.yaml). The VictoriaMetrics agent selects every VMPodScrape of the
 # cluster. The namespaces are those of the factory's Applications (apps/values.yaml); `port` is
-# the name of the pod's metrics port (default: metrics).
+# the name of the pod's metrics port (default: metrics). Helm merges `podLabels` with these
+# defaults: set a default key to null to drop it.
 scrape:
   # Argo CD's application controller: `argocd_app_info` (sync and health of every
   # Application), on the `metrics` port every Argo CD controller opens.

@@ -1024,7 +1024,7 @@
             "type": "victoriametrics-logs-datasource",
             "uid": "VictoriaLogs"
           },
-          "expr": "kubernetes.pod_namespace:~\"^$namespace$\" (level:i(error) or level:i(fatal) or level:i(panic) or _msg:i(error) or _msg:i(fatal) or _msg:i(panic))",
+          "expr": "kubernetes.pod_namespace:~\"^($namespace)$\" (level:i(error) or level:i(fatal) or level:i(panic) or _msg:i(error) or _msg:i(fatal) or _msg:i(panic))",
           "queryType": "instant",
           "maxLines": 100,
           "editorMode": "code"
