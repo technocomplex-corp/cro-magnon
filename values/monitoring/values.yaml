@@ -84,16 +84,18 @@ grafana:
       skipReload: true
   # Grafana's database keeps what files cannot provision: the service account of the Grafana
   # MCP server and its token (see docs/monitoring.md).
+  # A StatefulSet of one replica: two pods never write to the same SQLite database, and the
+  # volume (`storage-monitoring-grafana-0`) outlives the StatefulSet and the Application. It also
+  # replaces the former Deployment instead of changing its strategy, which server-side apply
+  # cannot do from RollingUpdate to Recreate on an existing instance.
+  # The claim template is immutable: to resize, see docs/monitoring.md.
   persistence:
     enabled: true
+    type: statefulset
     size: 1Gi
-    annotations:
-      # Deleting the application never deletes the database.
-      argocd.argoproj.io/sync-options: Prune=false,Delete=false
-      helm.sh/resource-policy: keep
-  # Two pods must never write to the same SQLite database.
-  deploymentStrategy:
-    type: Recreate
+    persistentVolumeClaimRetentionPolicy:
+      whenDeleted: Retain
+      whenScaled: Retain
   # VictoriaLogs has no built-in data source in Grafana. Version updated by hand.
   plugins:
     - victoriametrics-logs-datasource@0.36.1

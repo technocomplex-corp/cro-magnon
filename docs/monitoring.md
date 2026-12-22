@@ -12,7 +12,21 @@ People log in through the instance's SSO; there is no local administrator. Dashb
 sources come from ConfigMaps; the dashboards ai-factory adds are described in
 [dashboards.md](dashboards.md). Grafana keeps its database on a 1 GiB volume (**Decided**,
 owner, 2026-12-22, issue #49): it holds what files cannot provision, the service account of the
-MCP server and its token. Deleting the Application keeps the volume.
+MCP server and its token. Grafana runs as a StatefulSet of one replica, so two pods never share
+that database; its volume, `storage-monitoring-grafana-0`, outlives the StatefulSet and the
+Application.
+
+- **Resize**: the claim template of a StatefulSet cannot change, so `grafana.persistence.size`
+  only applies to a new volume. Expand the PVC `storage-monitoring-grafana-0` itself (if its
+  storage class allows it), or delete it to start from an empty database.
+- **Node failure**: a StatefulSet never starts a second copy of its pod while the first may still
+  run. If the node of `monitoring-grafana-0` is lost, Grafana stays down until the pod is
+  deleted. Accepted for v1, which runs on a single node.
+- **Upgrade from v0.10.0**: that release ran Grafana as a Deployment with the volume
+  `monitoring-grafana`. The StatefulSet starts on a new, empty volume: recreate the MCP server's
+  service account and token, update the `grafana-mcp` Secret (see
+  [Turn it on in an instance](#turn-it-on-in-an-instance)), then delete the old PVC
+  `monitoring-grafana`, which Argo CD does not prune.
 
 ## Default alerts of the projects
 
