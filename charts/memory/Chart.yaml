@@ -1,6 +1,0 @@
-apiVersion: v2
-name: memory
-description: "The agents' shared memory: Outline, its PostgreSQL database and a nightly dump"
-type: application
-# Deployed from this repository at the factory's tag: this version never changes.
-version: 0.0.0
