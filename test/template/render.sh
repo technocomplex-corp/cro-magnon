@@ -6,6 +6,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# Argo CD passes the cluster's API versions; the factory's cluster has the VictoriaMetrics operator.
+vmrule=operator.victoriametrics.com/v1beta1/VMRule
+
 generate() { # name, then copier --data arguments
   local name=$1; shift
   echo "==> $name"
@@ -15,7 +18,8 @@ generate() { # name, then copier --data arguments
   local out="$work/$name.yaml"
   # The chart's own values, as project-checks renders them: a generated project passes as is.
   helm lint --strict --quiet "$work/$name/chart"
-  helm template "$name" "$work/$name/chart" --namespace "$name" --set ingress.host=app.example.com >"$out"
+  helm template "$name" "$work/$name/chart" --namespace "$name" --set ingress.host=app.example.com \
+    --api-versions "$vmrule" >"$out"
   # The alert rules are a VictoriaMetrics custom resource: its schema comes from the CRD catalog,
   # pinned to the same commit as test/bootstrap/render.sh.
   kubeconform -strict -summary -schema-location default \
@@ -48,11 +52,14 @@ grep -q 'runbook_url: "https://github.com/Example-Org/stateless/blob/main/docs/r
   { echo "FAIL: the alerts do not link the runbook" >&2; exit 1; }
 # Projects generated before the alerts keep their own values.yaml: the rules must not need it.
 sed -i '/^alerts:/,/^$/d' "$work/stateless/chart/values.yaml"
-helm template stateless "$work/stateless/chart" --namespace stateless >"$work/old.yaml"
+helm template stateless "$work/stateless/chart" --namespace stateless --api-versions "$vmrule" >"$work/old.yaml"
 grep -q 'for: 5m' "$work/old.yaml" && ! grep -q runbook_url "$work/old.yaml" ||
   { echo "FAIL: the alerts need values an older project does not have" >&2; exit 1; }
-helm template stateless "$work/stateless/chart" --set alerts.enabled=false | grep -q '^kind: VMRule' &&
-  { echo "FAIL: alerts.enabled=false still renders the rules" >&2; exit 1; }
+helm template stateless "$work/stateless/chart" --api-versions "$vmrule" --set alerts.enabled=false >"$work/off.yaml"
+helm template stateless "$work/stateless/chart" >"$work/no-operator.yaml"
+for off in off no-operator; do
+  ! grep -q '^kind: VMRule' "$work/$off.yaml" || { echo "FAIL: $off still renders the rules" >&2; exit 1; }
+done
 [ ! -e "$work/stateless/LICENSE" ] || { echo "FAIL: a license nobody chose" >&2; exit 1; }
 generate stateful --data license=MIT --data persistence=true --data builds_image=false --data port=9000 \
   --data image=docker.io/library/nginx --data image_tag=1.29.0

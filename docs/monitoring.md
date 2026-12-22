@@ -20,7 +20,7 @@ Every project generated from the [template](../template/README.md) ships
 
 | Alert | Fires when | Severity | Values (`alerts.` in `chart/values.yaml`) |
 | --- | --- | --- | --- |
-| `CrashLooping` | A container of the project is in `CrashLoopBackOff` | warning | `crashLooping.for` (5m) |
+| `CrashLooping` | A container of the project's Deployment was in `CrashLoopBackOff` within the last 5 minutes | warning | `crashLooping.for` (5m) |
 | `Unavailable` | The Deployment wants replicas but none is available | critical | `unavailable.for` (5m) |
 | `HTTPErrors` | The share of HTTP 5xx answers through the ingress is above the ratio, over 5 minutes; only with `ingress.host` | warning | `httpErrors.ratio` (0.05), `httpErrors.for` (10m) |
 | `VolumeFull` | The free share of the project's volume is below the ratio; only with `persistence.enabled` | warning | `volumeFull.availableRatio` (0.1), `volumeFull.for` (15m) |
@@ -29,6 +29,11 @@ Every project generated from the [template](../template/README.md) ships
   tunables is still an [open question](product-spec.md#open-questions). `alerts.enabled: false`
   turns the rules off, `alerts.runbookURL` links each alert to its section of the project's
   `docs/runbook.md`.
+- `CrashLooping` looks back over 5 minutes, because the waiting reason clears at each restart:
+  it fires after up to `for` plus 5 minutes, and clears up to 5 minutes after the container
+  recovers.
+- The rules render only where the VictoriaMetrics operator is installed, so a project still
+  deploys on a cluster without it.
 - `HTTPErrors` reads Traefik's request metrics, scraped by the `traefik` VMPodScrape of the
   monitoring values. Traefik names the service of an Ingress backend
   `<namespace>-<service>-<port>@kubernetes`.

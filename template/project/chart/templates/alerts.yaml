@@ -1,10 +1,11 @@
 {{- /*
 Default alert rules of the project, evaluated by the factory's VMAlert. Thresholds come from
 `alerts` in values.yaml; projects generated before these rules have no `alerts` values, so
-every value has a default here.
+every value has a default here. Rendered only where the VictoriaMetrics operator is installed
+(Argo CD passes the cluster's API versions to Helm), so the project still deploys without it.
 */ -}}
 {{- $alerts := .Values.alerts | default dict }}
-{{- if ternary $alerts.enabled true (hasKey $alerts "enabled") }}
+{{- if and (ternary $alerts.enabled true (hasKey $alerts "enabled")) (.Capabilities.APIVersions.Has "operator.victoriametrics.com/v1beta1/VMRule") }}
 {{- $name := include "app.name" . }}
 {{- $ns := .Release.Namespace }}
 {{- $crash := $alerts.crashLooping | default dict }}
@@ -22,8 +23,10 @@ spec:
     - name: {{ $name }}
       rules:
         - alert: CrashLooping
+          # Over 5 minutes, because the waiting reason clears each time the container restarts.
+          # The pods of the Deployment only: <name>-<ReplicaSet hash>-<suffix>.
           expr: >-
-            max by (namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{namespace="{{ $ns }}", pod=~"{{ $name }}-.+", reason="CrashLoopBackOff"}[5m])) >= 1
+            max by (namespace, pod, container) (max_over_time(kube_pod_container_status_waiting_reason{namespace="{{ $ns }}", pod=~"{{ $name }}-[a-z0-9]{1,10}-[a-z0-9]{5}", reason="CrashLoopBackOff"}[5m])) >= 1
           for: {{ $crash.for | default "5m" }}
           labels:
             severity: warning
@@ -52,7 +55,7 @@ spec:
           expr: >-
             sum(rate(traefik_service_requests_total{service="{{ $ns }}-{{ $name }}-http@kubernetes", code=~"5.."}[5m]))
             / sum(rate(traefik_service_requests_total{service="{{ $ns }}-{{ $name }}-http@kubernetes"}[5m]))
-            > {{ $http.ratio | default 0.05 }}
+            > {{ ternary $http.ratio 0.05 (hasKey $http "ratio") }}
           for: {{ $http.for | default "10m" }}
           labels:
             severity: warning
@@ -69,7 +72,7 @@ spec:
           expr: >-
             kubelet_volume_stats_available_bytes{namespace="{{ $ns }}", persistentvolumeclaim="{{ $name }}"}
             / kubelet_volume_stats_capacity_bytes{namespace="{{ $ns }}", persistentvolumeclaim="{{ $name }}"}
-            < {{ $volume.availableRatio | default 0.1 }}
+            < {{ ternary $volume.availableRatio 0.1 (hasKey $volume "availableRatio") }}
           for: {{ $volume.for | default "15m" }}
           labels:
             severity: warning

@@ -31,7 +31,7 @@ it, revert it.
 
 ### HTTPErrors
 
-Too many HTTP 5xx answers through the ingress. Compare with the last deployment and read the
+Too many HTTP 5xx answers through the ingress (only when the instance sets `ingress.host`). Compare with the last deployment and read the
 application logs around the first errors.
 {%- if persistence %}
 
