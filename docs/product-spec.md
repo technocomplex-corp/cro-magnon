@@ -190,8 +190,9 @@ Two kinds of secrets (**Decided**, owner, 2026-12-22):
 
 - **Bootstrap secrets**: what must exist before the cluster or before External Secrets runs: the
   cluster's own credentials (for example the kubeconfig and the secrets of the node operating
-  system), the credentials External Secrets uses to read the store, and the Argo CD repository
-  credentials if they are needed before External Secrets runs. They are committed in `infra` encrypted with SOPS
+  system), the age key, the Argo CD repository credentials (Argo CD needs them to read Git, so
+  before it can deploy External Secrets) and the credentials External Secrets uses to read the
+  store. They are committed in `infra` encrypted with SOPS
   + age and decrypted in Argo CD by ksops. The age private key and the store credentials are also
   kept by the owner outside the cluster and outside Git, reachable even if the factory is down.
 - **Every other secret** lives in an external secret store and reaches the cluster through
@@ -211,7 +212,9 @@ counted together; the instance specification records the limits it checked, with
 
 Failure mode: if the store is down, running pods keep their Secrets, since the Kubernetes Secrets
 already synced stay in the cluster; only new or changed secrets wait until it is back. Each
-`ExternalSecret` refreshes on its `refreshInterval` (one hour by default, **Proposed**).
+`ExternalSecret` refreshes on its `refreshInterval` (one hour by default, **Proposed**). Rebuilding
+the cluster or deploying a new application needs the store reachable, since the values have no
+copy in Git.
 
 Target (Vault / OpenBao, after v1): only the store changes. The secrets are copied into the new
 store and the instance's `ClusterSecretStore` points to it; the `ExternalSecret` manifests and the
