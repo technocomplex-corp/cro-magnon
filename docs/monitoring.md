@@ -9,9 +9,10 @@ in Grafana and VMAlert but notified to nobody until the Ops agent exists (phase 
 ## Grafana
 
 People log in through the instance's SSO; there is no local administrator. Dashboards and data
-sources come from ConfigMaps. Grafana keeps its database on a 1 GiB volume (**Decided**, owner,
-2026-12-22, issue #49): it holds what files cannot provision, the service account of the MCP
-server and its token. Deleting the Application keeps the volume.
+sources come from ConfigMaps; the dashboards ai-factory adds are described in
+[dashboards.md](dashboards.md). Grafana keeps its database on a 1 GiB volume (**Decided**,
+owner, 2026-12-22, issue #49): it holds what files cannot provision, the service account of the
+MCP server and its token. Deleting the Application keeps the volume.
 
 ## Default alerts of the projects
 

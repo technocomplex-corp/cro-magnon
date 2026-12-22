@@ -1,0 +1,22 @@
+{{- range $name, $scrape := .Values.scrape }}
+{{- if $scrape.enabled }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: {{ printf "%s-%s" $.Release.Name $name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $.Chart.Name }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ required (printf "scrape.%s.namespace is required" $name) $scrape.namespace }}
+  selector:
+    matchLabels:
+      {{- required (printf "scrape.%s.podLabels is required" $name) $scrape.podLabels | toYaml | nindent 6 }}
+  podMetricsEndpoints:
+    - port: {{ $scrape.port | default "metrics" | quote }}
+{{- end }}
+{{- end }}

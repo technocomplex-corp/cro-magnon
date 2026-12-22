@@ -30,7 +30,7 @@ infra:
 #   -20  Argo CD itself
 #   -10  CRDs and cluster foundations (for example cert-manager)
 #     0  factory tools (monitoring, ...)
-#     5  tools that need one of wave 0 (Grafana MCP server)
+#     5  tools and content that need one of wave 0 (Grafana MCP server, factory-monitoring)
 #    10  agents (Ops, Dev)
 applications:
   argocd:
@@ -104,3 +104,15 @@ applications:
       repoURL: https://grafana-community.github.io/helm-charts
       name: grafana-mcp
       version: 0.47.0
+
+  # The factory's own dashboards, and the scrape targets they need, on top of the monitoring
+  # stack (see docs/dashboards.md). After it: its VMPodScrape is a custom resource of the
+  # stack's operator.
+  factory-monitoring:
+    enabled: true
+    syncWave: 5
+    namespace: monitoring
+    path: charts/factory-monitoring
+    # Exported dashboards can exceed the annotation of a client-side apply.
+    syncOptions:
+      - ServerSideApply=true

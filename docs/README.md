@@ -14,5 +14,7 @@ content: documentation specific to one installation lives in the private infra r
   repository, where, and how the factory reads it.
 - [Monitoring](monitoring.md): metrics, logs, the default alerts of the projects, and the
   Grafana MCP server the agents query.
+- [Grafana dashboards](dashboards.md): the dashboards ai-factory ships to every instance,
+  starting with the Factory overview, and how to change them.
 - [Incidents and lessons](incidents.md): where the agents record incidents and what they
   learn, and the rules they follow.
