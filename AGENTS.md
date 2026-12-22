@@ -1,6 +1,7 @@
 # Instructions for coding agents
 
-These rules apply to every coding agent working in this repository (Ops, Dev or any other).
+These rules apply to every coding agent working in this repository (Dev or any other). Ops does
+not write code: it only reads and opens issues (see the product specification).
 Human contributors follow the same rules, described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Read first

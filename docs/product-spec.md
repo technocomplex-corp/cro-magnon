@@ -193,14 +193,20 @@ Dashboard readable by the agents.
 Each agent has its own identity on the forge (a GitHub App in v1) and its own Kubernetes
 ServiceAccount, with minimal permissions (**Decided**). No agent deploys: Argo CD applies what
 is merged. The only exception is the Ops emergency mode when a service is down, always
-validated by the owner.
+validated by the owner. Ops notifies the owner by instant messaging, through the Hermes gateway
+(**Decided**; channel chosen by the instance).
 
 **Ops never writes code** (**Decided**, owner, 2026-12-22): its forge identity only reads and
 opens or comments on issues; it has no branch, opens no pull request and approves none. Every fix,
 tuning or revert that Ops finds becomes an issue that Dev implements. This keeps the agent that
 reads untrusted logs and alerts away from the code, and splits the roles cleanly: Ops diagnoses
-and proposes, Dev writes, the owner validates. Ops notifies the owner by instant messaging, through the Hermes gateway
-(**Decided**; channel chosen by the instance).
+and proposes, Dev writes, the owner validates.
+
+An Ops issue about an instance lives in the private `infra` repository, while the pull request
+that implements it is often in a project or in `ai-factory`, possibly public. The link goes one
+way (**Proposed**): Dev posts the link of its pull request in the `infra` issue; the pull request
+names no instance detail and does not refer to the private issue. Ops closes the `infra` issue
+once the change is deployed and checked.
 
 **Ops findings** (**Decided**, owner, 2026-12-22): everything Ops finds about an instance
 (incidents, optimizations, security anomalies) becomes an issue in the private `infra`
@@ -226,8 +232,10 @@ low-risk categories, A for everything else:
 
 - **Mode A, default (Decided)**: Ops reviews, then the owner validates. Dev writes every pull
   request; Ops reads it from an operations angle (alerts, SLOs, `factory.yaml` bounds) and gives
-  its verdict as a comment on the issue the pull request closes, since it cannot comment on or
-  approve a pull request (**Decided**, owner, 2026-12-22). A Renovate pull request needs no Ops
+  its verdict as a comment on the issue the pull request implements (for an Ops issue, in
+  `infra`), since it cannot comment on or approve a pull request (**Decided**, owner,
+  2026-12-22). The owner merges a pull request that implements an issue only after that verdict;
+  no CI check enforces it in v1 (**Proposed**). A Renovate pull request needs no Ops
   review: CI and the preview already cover the essentials, and Ops opens an issue if something
   breaks after it. The pull request then waits for the owner's approval, the only approver that
   counts for merging to `main`. The former `agents-approved` CI step, which turned green when
@@ -238,7 +246,8 @@ low-risk categories, A for everything else:
   issue, within the `factory.yaml` bounds, its own non-production pull requests and the docs.
   The scope is checked by CI (labels, changed paths, bounds), not by the agent's instructions.
   Mode B used to require an Ops approval; what replaces that second check (for example a CI
-  check that the linked Ops issue carries an approval label set by Ops) is **Open**.
+  check that the linked Ops issue carries an approval label set by Ops) is **Open**, and mode B
+  stays disabled until it is decided.
 - **Mode B rollback (Decided, details Proposed)**: every pull request merged without the owner
   must be quick to revert. Squash merge gives a single commit to revert. After the deployment,
   Ops watches the SLOs during `health.observe_after_deploy`; if they degrade, Ops opens an issue
@@ -324,8 +333,10 @@ handled according to its urgency.
 2. Ops opens an `optimization` issue in `infra`, since it describes the instance: the parameter
    from the allowlist to change (replicas, resources, feature flag, timeout) and its new value,
    or the revert of the last deployment, and why.
-3. Dev implements it in a `tune/*` pull request that names no instance detail; Ops reviews, the
-   owner validates, Argo CD applies; Ops checks the SLOs.
+3. Dev implements it in a `tune/*` pull request in the repository that holds the value: `infra`
+   for an instance value, which may name instance details since it is private; a project or
+   `ai-factory` for a default, which names none. Ops reviews, the owner validates, Argo CD
+   applies; Ops checks the SLOs.
 
 **Dependency updates**
 
@@ -398,8 +409,8 @@ live in `ai-factory/presets` and are checked by CI, not only by the agents' inst
 
 - `main` is the only permanent branch: protected, green CI required.
 - Short-lived branches named `<type>/<issue number>-<topic>`: `feat/` (Dev), `fix/` (Dev),
-  `tune/` (Dev, on an Ops issue), `chore/`, `docs/`, `ci/`, `test/`, `perf/` when they describe the change
-  better, and `renovate/`. [CONTRIBUTING.md](../CONTRIBUTING.md) is the reference.
+  `tune/` (Dev, on an Ops issue), `chore/`, `docs/`, `ci/`, `test/`, `perf/` when they
+  describe the change better, and `renovate/`. [CONTRIBUTING.md](../CONTRIBUTING.md) is the reference.
 - No `develop` branch; a `release/X.Y` branch only to fix an older version still in production
   when `main` has moved too far ahead.
 - Squash merge: the pull request title becomes the commit message.
@@ -478,7 +489,8 @@ Publication chain on `main` (**Proposed**):
 The mirror is one-way: external contributions are accepted (**Decided**); in v1, directly on
 the public GitHub repositories; with an internal forge (target), bringing external pull
 requests back into mirrored projects will come later. An external pull request is untrusted
-content: its CI runs without secrets, and Ops and Dev review it without executing what it asks.
+content: its CI runs without secrets, and Dev reviews it without executing what it asks, before
+the owner validates; Ops does not review pull requests.
 
 Backup in v1 (**Decided**, owner, 2026-12-22): not a priority. The code, issues and pull
 requests live on GitHub, which needs no backup from the factory, and an instance may accept losing

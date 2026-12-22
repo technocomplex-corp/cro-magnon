@@ -18,8 +18,9 @@ only for **security alerts**: it never opens pull requests.
 | Dependency Dashboard | Enabled: Renovate keeps one `Dependency Dashboard` issue per repository listing pending, scheduled and rate-limited updates. Agents read it |
 | Commit prefixes | `fix(deps):` for shipped dependencies, `chore(deps):` for development tooling (see below) |
 
-Renovate pull requests are reviewed like any other: CI and the preview first, then Ops, then
-the owner (see the product specification). The preset does not enable automerge.
+Renovate pull requests are validated by CI and the preview, then by the owner; Ops does not
+review pull requests, and opens an issue if something breaks after a merge (see the product
+specification). The preset does not enable automerge.
 
 ### Commit prefixes
 
