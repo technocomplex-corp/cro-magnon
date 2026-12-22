@@ -192,9 +192,10 @@ Two kinds of secrets (**Decided**, owner, 2026-12-22):
   cluster's own credentials (for example the kubeconfig and the secrets of the node operating
   system), the age key, the Argo CD repository credentials (Argo CD needs them to read Git, so
   before it can deploy External Secrets) and the credentials External Secrets uses to read the
-  store. They are committed in `infra` encrypted with SOPS
-  + age and decrypted in Argo CD by ksops. The age private key and the store credentials are also
-  kept by the owner outside the cluster and outside Git, reachable even if the factory is down.
+  store. They are committed in `infra` encrypted with SOPS and age (those the cluster needs are
+  decrypted in Argo CD by ksops), except the age private key, which never enters Git and is given
+  to the cluster once, at bootstrap. The age private key and the store credentials are also kept
+  by the owner outside the cluster and outside Git, reachable even if the factory is down.
 - **Every other secret** lives in an external secret store and reaches the cluster through
   [External Secrets Operator](https://external-secrets.io/), an `ai-factory` component that is off
   until the instance configures a store. Git holds only the `ExternalSecret` manifests (which key
