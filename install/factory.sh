@@ -44,6 +44,10 @@ die() {
   exit 1
 }
 
+# Set when GitHub refused the SSH key without a passphrase prompt (BatchMode): the key may
+# only need its passphrase, which git asks for, so the repository access check decides.
+ssh_hint=''
+
 # Collected by the checks, so that every missing prerequisite is reported at once.
 problems=''
 problem() { problems="${problems}
@@ -109,7 +113,8 @@ check_github_ssh() {
       problem "github.com is not in your known SSH hosts. Run: ssh -T git@github.com, check the fingerprint against https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints, accept it, then run the installer again."
       ;;
     *"Permission denied"*)
-      problem "GitHub refused your SSH key. Create a key if needed (ssh-keygen -t ed25519), add the public key to your GitHub account (https://github.com/settings/keys), check with: ssh -T git@github.com, then run the installer again."
+      ssh_hint=" GitHub refused your SSH key without asking for its passphrase: if your key has one, load it with ssh-add; otherwise create a key if needed (ssh-keygen -t ed25519), add the public key to your GitHub account (https://github.com/settings/keys), and check with: ssh -T git@github.com."
+      return 0
       ;;
     *)
       problem "SSH access to GitHub failed (ssh -T git@github.com said: ${out:-nothing}). Check your network and SSH setup, then run the installer again."
@@ -120,7 +125,7 @@ check_github_ssh() {
 
 check_repo_access() {
   if ! git ls-remote --exit-code "$1" HEAD >/dev/null 2>&1 </dev/null; then
-    problem "Cannot read the repository $1. Check its URL and that your GitHub account has access to it, then run the installer again."
+    problem "Cannot read the repository $1. Check its URL and that your GitHub account has access to it.${ssh_hint} Then run the installer again."
   fi
 }
 
@@ -140,20 +145,51 @@ check_prerequisites() {
   fi
 }
 
+# A repository URL in one form, to compare two spellings of the same repository: Git's
+# url.<base>.insteadOf rewrites applied, ssh:// turned into the scp-like form, without a
+# trailing slash or `.git`.
+normalize_url() {
+  local url
+  url=$(git ls-remote --get-url "$1" 2>/dev/null </dev/null) || url=$1
+  case $url in
+    ssh://*@*/*)
+      url=${url#ssh://}
+      url="${url%%/*}:${url#*/}"
+      ;;
+    *) ;;
+  esac
+  url=${url%/}
+  url=${url%.git}
+  printf '%s' "$url"
+}
+
 # Clones the repository, or updates an existing clone without ever discarding local work.
 sync_clone() {
-  local repo=$1 clone=$2 origin upstream ahead behind
+  local repo=$1 clone=$2 origin upstream ahead behind tmp
   if [ ! -e "$clone" ]; then
+    # Cloned aside and moved into place only once it is known to be an instance repository,
+    # so that a wrong repository leaves nothing behind.
     info "Cloning $repo into $clone"
     mkdir -p "$(dirname "$clone")"
-    git clone --quiet "$repo" "$clone" </dev/null
+    tmp=$(mktemp -d "$(dirname "$clone")/.clone.XXXXXX")
+    if ! git clone --quiet "$repo" "$tmp/repo" </dev/null; then
+      rm -rf "$tmp"
+      die "cloning $repo failed. Nothing was installed."
+    fi
+    if [ ! -x "$tmp/repo/factory" ]; then
+      rm -rf "$tmp"
+      die "$repo has no executable factory command at its root: is it a factory instance repository? Nothing was installed."
+    fi
+    mv "$tmp/repo" "$clone"
+    rmdir "$tmp"
     return 0
   fi
 
   [ -d "$clone/.git" ] || die "$clone exists but is not a Git clone. Move it away, then run the installer again."
   origin=$(git -C "$clone" remote get-url origin 2>/dev/null) || origin=''
-  [ "$origin" = "$repo" ] ||
+  if [ -z "$origin" ] || [ "$(normalize_url "$origin")" != "$(normalize_url "$repo")" ]; then
     die "$clone is a clone of '${origin:-no origin}', not of $repo. Move it away, or run the installer with that repository, then run it again."
+  fi
   if [ -n "$(git -C "$clone" status --porcelain --untracked-files=no)" ]; then
     die "$clone has uncommitted changes. Commit or stash them (git -C '$clone' status), then run the installer again. Nothing was changed."
   fi
@@ -161,7 +197,8 @@ sync_clone() {
     die "$clone is not on a branch that tracks a remote branch. Check out the default branch (git -C '$clone' checkout main), then run the installer again."
 
   info "Updating $clone ($upstream)"
-  git -C "$clone" fetch --quiet origin </dev/null
+  # Fetches the remote of the branch's upstream.
+  git -C "$clone" fetch --quiet </dev/null
   behind=$(git -C "$clone" rev-list --count 'HEAD..@{upstream}')
   ahead=$(git -C "$clone" rev-list --count '@{upstream}..HEAD')
   if [ "$ahead" != 0 ] && [ "$behind" != 0 ]; then
@@ -174,9 +211,13 @@ sync_clone() {
 }
 
 write_launcher() {
-  local clone=$1 bin_dir=$2 launcher="$2/factory" tmp
-  if [ -e "$launcher" ] && ! sed -n 2p "$launcher" 2>/dev/null | grep -qxF "$LAUNCHER_MARKER"; then
-    die "$launcher exists and was not written by this installer. Move it away, then run the installer again."
+  local clone=$1 bin_dir=$2 launcher="$2/factory" exec_line tmp
+  exec_line=$(printf 'exec %q "$@"' "$clone/factory")
+  if [ -e "$launcher" ]; then
+    sed -n 2p "$launcher" 2>/dev/null | grep -qxF "$LAUNCHER_MARKER" ||
+      die "$launcher exists and was not written by this installer. Move it away, then run the installer again."
+    grep -qxF "$exec_line" "$launcher" ||
+      warn "$launcher ran another instance's clone; it now runs $clone/factory."
   fi
   mkdir -p "$bin_dir"
   tmp=$(mktemp "$bin_dir/.factory.XXXXXX")
@@ -184,7 +225,7 @@ write_launcher() {
     printf '#!/usr/bin/env bash\n'
     printf '%s\n' "$LAUNCHER_MARKER"
     printf '# Run the installer again to update it. It runs the instance clone'"'"'s factory command.\n'
-    printf 'exec %q "$@"\n' "$clone/factory"
+    printf '%s\n' "$exec_line"
   } >"$tmp"
   chmod 755 "$tmp"
   mv -f "$tmp" "$launcher"
@@ -194,7 +235,7 @@ write_launcher() {
 check_path() {
   local bin_dir=$1 rc
   case ":$PATH:" in
-    *":$bin_dir:"*) return 0 ;;
+    *":$bin_dir:"* | *":$bin_dir/:"*) return 0 ;;
     *) ;;
   esac
   # The file names are shown to the user, not expanded.
@@ -238,7 +279,7 @@ main() {
 
   check_prerequisites "$repo"
   sync_clone "$repo" "$clone"
-  [ -x "$clone/factory" ] || die "$clone has no executable factory command at its root: is $repo a factory instance repository?"
+  [ -x "$clone/factory" ] || die "$clone has no executable factory command at its root after the update."
   write_launcher "$clone" "$bin_dir"
   check_path "$bin_dir"
   info "Done. Run: factory --help"

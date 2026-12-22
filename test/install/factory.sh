@@ -20,7 +20,7 @@ fail() {
 # Tools the installer may use, without docker: each test picks its docker stub.
 tools="$work/tools"
 mkdir -p "$tools"
-for cmd in bash git ssh mkdir dirname sed grep mktemp chmod mv cat env rm uname; do
+for cmd in bash git ssh mkdir dirname sed grep mktemp chmod mv cat env rm rmdir uname; do
   path=$(command -v "$cmd") || continue
   ln -s "$path" "$tools/$cmd"
 done
@@ -99,6 +99,16 @@ expect_failure "The Docker daemon is not reachable" docker-down "$upstream"
 expect_failure "Cannot read the repository" docker-ok "$work/remote/missing.git"
 [ ! -e "$home" ] || fail "something was installed"
 
+echo "==> not an instance repository"
+git init --quiet -b main "$work/app"
+echo app >"$work/app/README"
+git -C "$work/app" add README
+git -C "$work/app" commit --quiet -m app
+git clone --quiet --bare "$work/app" "$work/remote/app.git"
+expect_failure "has no executable factory command" docker-ok "$work/remote/app.git"
+[ ! -e "$home/.local/share/factory/app" ] || fail "the clone of a wrong repository was left behind"
+[ -z "$(ls -A "$home/.local/share/factory")" ] || fail "a temporary clone was left behind"
+
 echo "==> first install"
 install docker-ok "$upstream" || {
   cat "$out" >&2
@@ -144,9 +154,22 @@ install docker-ok "$upstream" || {
 grep -qF "not pushed" "$out" || fail "no warning about the local commit"
 git -C "$clone" reset --quiet --hard origin/main
 
+echo "==> same repository, another spelling"
+install docker-ok "$upstream/" || {
+  cat "$out" >&2
+  fail "the update with a trailing slash failed"
+}
+
 echo "==> clone of another repository"
 git clone --quiet --bare "$upstream" "$work/remote/other/instance.git"
 expect_failure "is a clone of" docker-ok "$work/remote/other/instance.git"
+
+echo "==> second instance"
+git clone --quiet --bare "$upstream" "$work/remote/second.git"
+install docker-ok "$work/remote/second.git" || fail "the second instance failed"
+grep -qF "ran another instance's clone" "$out" || fail "no warning when the launcher changes instance"
+grep -qF "/second/factory" "$launcher" || fail "launcher not pointed at the second instance"
+install docker-ok "$upstream" >/dev/null || fail "switching back failed"
 
 echo "==> launcher not written by the installer"
 printf '#!/bin/sh\necho mine\n' >"$launcher"

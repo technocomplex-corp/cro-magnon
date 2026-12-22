@@ -35,16 +35,20 @@ factory --help
    every missing one with what to do, then stops before changing anything:
    - git;
    - Docker, with its daemon reachable by your user (on Linux, your user in the `docker` group);
-   - for a GitHub SSH URL, SSH access to GitHub (`ssh -T git@github.com`);
+   - for a GitHub SSH URL, SSH access to GitHub (`ssh -T git@github.com`); git asks for the
+     passphrase of a key that has one, or load the key first with `ssh-add`;
    - read access to the instance repository (`git ls-remote`).
-2. **Clones** the instance repository into `~/.local/share/factory/<repo name>`, or, when the
+2. **Clones** the instance repository into `~/.local/share/factory/<repo name>`. A repository
+   without a `factory` command at its root is refused and leaves nothing behind. When the
    clone already exists, **updates** it with `git pull --ff-only`. It never discards local
    work: it stops and explains when the clone has uncommitted changes to tracked files, is not
    on a branch tracking a remote branch, has diverged from it, or is a clone of another
-   repository. Untracked files are left alone. Commits not pushed yet are kept, with a warning.
+   repository (the same repository spelled differently, for example with or without `.git`, is
+   accepted). Untracked files are left alone. Commits not pushed yet are kept, with a warning.
 3. **Writes the launcher** `~/.local/bin/factory`, a small script that runs
    `<clone>/factory` with the same arguments. It never overwrites a `~/.local/bin/factory` it
-   did not write.
+   did not write. There is one launcher: installing another instance points it at that
+   instance, with a warning, and running the one-liner of the first instance points it back.
 4. **Warns** when `~/.local/bin` is not in your `PATH`, with the line to add to your shell
    startup file.
 
