@@ -14,6 +14,8 @@ content: documentation specific to one installation lives in the private infra r
   command, what it checks and how it updates.
 - [Values contract](values-contract.md): what the private infra repository provides to this
   repository, where, and how the factory reads it.
+- [Secrets](secrets.md): bootstrap secrets in SOPS, the others in an external secret store
+  (Infisical by default) through External Secrets; how to add one.
 - [Monitoring](monitoring.md): metrics, logs, the default alerts of the projects, and the
   Grafana MCP server the agents query.
 - [Grafana dashboards](dashboards.md): the dashboards ai-factory ships to every instance,

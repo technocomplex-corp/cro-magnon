@@ -11,9 +11,15 @@ repository provides, where, and how the factory reads it.
 - **Instance values live in infra** and are layered on top of the defaults, per Application.
 - **Infra pins the factory by release tag**: the root application and every child
   Application read this repository at that tag.
-- **Secrets are encrypted with SOPS** in infra and decrypted by ksops in Argo CD. Helm value
-  files are plain text, so they hold no secret: a component that needs one takes it from a
-  Kubernetes Secret, deployed by a ksops-enabled kustomization.
+- **Secrets never go into Helm values**, which are plain text: a component that needs one
+  takes it from a Kubernetes Secret. The instance provides that Secret in one of two ways
+  (see [secrets.md](secrets.md)):
+  - from its **external secret store** (Infisical by default), through External Secrets: the
+    `ExternalSecret` manifests are in Git, the values only in the store;
+  - **encrypted with SOPS** in infra and decrypted by ksops in Argo CD. This is the way for
+    bootstrap secrets, including the credentials of the store, and for every secret of an
+    instance without a store.
+
   The exceptions are the [out-of-band secrets](#out-of-band-secrets) Argo CD needs to read
   and decrypt Git: they are created by hand at bootstrap.
 
@@ -24,6 +30,7 @@ Every Application rendered by [`apps/`](../apps/) is a multi-source Application:
 | Source | Role |
 | --- | --- |
 | The component's chart | Official chart (`chart`) or in-house chart of this repository (`path`) |
+| [`charts/component-secrets`](../charts/component-secrets/) | The component's ExternalSecrets, from `values/<name>/external-secrets.yaml` then `<infra.valuesDir>/<name>/external-secrets.yaml` (only when `externalSecrets.enabled` and the component is marked `externalSecrets: true`, see [secrets.md](secrets.md#for-a-factory-component)) |
 | This repository, ref `$factory` | Default values: `values/<name>/values.yaml` |
 | The infra repository, ref `$infra` | Instance values: `<infra.valuesDir>/<name>/values.yaml` (only when `infra.enabled`) |
 
@@ -41,7 +48,10 @@ plugin, no ApplicationSet generator) and keeps each instance value next to its c
 │   └── kustomization.yaml          patches the root application (below)
 └── values/                         infra.valuesDir (default: values)
     ├── argocd/values.yaml          instance values of the `argocd` Application
-    └── <application>/values.yaml   one directory per Application to override
+    ├── secret-stores/values.yaml   the ClusterSecretStores, with External Secrets (secrets.md)
+    └── <application>/
+        ├── values.yaml             one directory per Application to override
+        └── external-secrets.yaml   its ExternalSecrets, with External Secrets (secrets.md)
 ```
 
 ### Root application patch
@@ -94,7 +104,8 @@ Set as Helm parameters on the root application, as above. See
 | `infra.repoURL` | Placeholder | Yes |
 | `infra.targetRevision` | `main` | Optional |
 | `infra.valuesDir` | `values` | Optional |
-| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)) | Optional, to turn a component on or off |
+| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), and for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)) | Optional, to turn a component on or off |
+| `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
 | `project` | `default` | Optional |
 
 ### Argo CD values

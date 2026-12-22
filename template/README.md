@@ -29,6 +29,7 @@ and keeps the project's own changes. `README.md`, `LICENSE`, `docs/runbook.md`,
 | --- | --- |
 | `chart/` | Helm chart: Deployment, Service, optional Ingress and volume. Non-root, read-only filesystem, no ServiceAccount token |
 | `chart/templates/alerts.yaml` | Default alert rules (VMRule): a container in CrashLoopBackOff, no available replica, too many HTTP 5xx through the ingress (with an ingress host), a volume almost full (with persistence). Thresholds under `alerts` in `chart/values.yaml`; see [docs/monitoring.md](../docs/monitoring.md) |
+| `chart/templates/externalsecrets.yaml` | Secrets from the factory's secret store: one ExternalSecret per entry of `externalSecrets` in `chart/values.yaml`, none by default; see [docs/secrets.md](../docs/secrets.md#for-a-project) |
 | `factory.yaml` | Contract of the project: identity, health, published artifacts |
 | `.github/workflows/checks.yaml` | Calls [`project-checks`](../.github/workflows/project-checks.yaml): title, secret scan, template, chart, image build |
 | `.github/workflows/release.yaml` | Calls [`project-release`](../.github/workflows/project-release.yaml): refuses a commit whose checks have not passed; SemVer version, image and chart on GHCR, GitHub release. The Dockerfile receives the version as the build argument `VERSION`, if it declares it |

@@ -81,7 +81,8 @@ name in immutable Deployment selectors, and the `argocd` Application uses that n
 
 ## Secrets: SOPS, age and ksops
 
-Secrets are encrypted with SOPS and age and decrypted by Argo CD through
+Bootstrap secrets, and every secret of an instance without an external secret store (see
+[secrets.md](secrets.md)), are encrypted with SOPS and age and decrypted by Argo CD through
 [ksops](https://github.com/viaduct-ai/kustomize-sops), enabled in the repo-server by
 [`values/argocd/values.yaml`](../values/argocd/values.yaml):
 
