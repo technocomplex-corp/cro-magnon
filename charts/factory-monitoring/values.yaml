@@ -3,13 +3,14 @@
 
 # Scrape targets the monitoring stack has no default for. The VictoriaMetrics agent selects
 # every VMPodScrape of the cluster. The namespaces are those of the factory's Applications
-# (apps/values.yaml).
+# (apps/values.yaml). `port` is the name of the pod's metrics port (default: metrics).
 scrape:
   # Traefik's Prometheus metrics (requests, status codes, latency per service), on the
   # `metrics` port the Traefik chart opens by default.
   traefik:
     enabled: true
     namespace: traefik
+    port: metrics
     podLabels:
       app.kubernetes.io/name: traefik
   # Argo CD's application controller: `argocd_app_info` (sync and health of every
@@ -17,5 +18,6 @@ scrape:
   argocd:
     enabled: true
     namespace: argocd
+    port: metrics
     podLabels:
       app.kubernetes.io/name: argocd-application-controller

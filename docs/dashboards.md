@@ -18,7 +18,7 @@ The factory's dashboards live in the in-house chart
 | --- | --- |
 | `dashboards/*.json` | One dashboard per file, rendered as one ConfigMap each |
 | `templates/scrapes.yaml` | The scrape targets the dashboards need and the stack has no default for (below) |
-| `values.yaml` | Which scrape targets are on, and the namespaces and pod labels they select |
+| `values.yaml` | Which scrape targets are on, and the namespace, pod labels and port name they select |
 
 To change a dashboard, edit it in Grafana, export it as JSON (without the option that exports it for
 sharing externally) and replace its file through a pull request. A change saved
@@ -35,8 +35,8 @@ adds a `VMPodScrape` (selected by the VictoriaMetrics agent wherever it lives) f
 | Traefik (`traefik` namespace) | `metrics` (9100) | Requests, status codes and latency per service |
 | Argo CD application controller (`argocd` namespace) | `metrics` (8082) | `argocd_app_info`: sync and health of every Application |
 
-An instance that moves Traefik or Argo CD to another namespace overrides `scrape.<name>` in
-`values/factory-monitoring/values.yaml` of its infra repository.
+An instance that moves Traefik or Argo CD to another namespace, or renames its metrics port,
+overrides `scrape.<name>` in `values/factory-monitoring/values.yaml` of its infra repository.
 
 ## Factory overview
 
@@ -47,8 +47,8 @@ The factory at a glance (UID `factory-overview`, tag `factory`). The **Namespace
 | --- | --- | --- |
 | Node | CPU used, memory used (gauges per node) | node-exporter: `node_cpu_seconds_total`, `node_memory_MemAvailable_bytes` / `node_memory_MemTotal_bytes` |
 | Node | Disk used (per node and mount point) | node-exporter: `node_filesystem_avail_bytes` / `node_filesystem_size_bytes`, virtual file systems excluded |
-| Cluster | Pods not Ready (count and list) | kube-state-metrics: `kube_pod_status_ready`, finished pods (`Succeeded`) excluded |
-| Cluster | Container restarts over 24 h, per pod | kube-state-metrics: `kube_pod_container_status_restarts_total` |
+| Cluster | Pods not Ready (count and list): Pending or Unknown pods, and Running pods not Ready | kube-state-metrics: `kube_pod_status_phase`, `kube_pod_status_ready`; finished pods (`Succeeded`, `Failed`) are not counted |
+| Cluster | Container restarts over the last 24 h, per pod, whatever the time range | kube-state-metrics: `kube_pod_container_status_restarts_total` |
 | Cluster | Persistent volumes (space used per claim) | kubelet: `kubelet_volume_stats_used_bytes` / `kubelet_volume_stats_capacity_bytes` |
 | Projects | HTTP requests, 5xx responses (per second) and p95 latency, per namespace | Traefik: `traefik_service_requests_total`, `traefik_service_request_duration_seconds_bucket` |
 | Argo CD and logs | Applications with their sync and health status | Argo CD: `argocd_app_info`, filtered on the destination namespace |

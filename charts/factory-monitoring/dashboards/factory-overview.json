@@ -320,7 +320,7 @@
       "type": "stat",
       "id": 6,
       "title": "Pods not Ready",
-      "description": "Pods whose Ready condition is false or unknown, finished pods (Succeeded) excluded.",
+      "description": "Pods Pending or Unknown, and Running pods whose Ready condition is false or unknown. Finished pods (Succeeded, Failed) are not counted.",
       "datasource": {
         "type": "prometheus",
         "uid": "VictoriaMetrics"
@@ -338,7 +338,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "count((sum by (namespace, pod) (kube_pod_status_ready{condition=~\"false|unknown\", namespace=~\"$namespace\"}) > 0) unless on (namespace, pod) (kube_pod_status_phase{phase=\"Succeeded\"} == 1)) or vector(0)",
+          "expr": "count((sum by (namespace, pod) (kube_pod_status_phase{phase=~\"Pending|Unknown\", namespace=~\"$namespace\"}) > 0) or ((sum by (namespace, pod) (kube_pod_status_ready{condition=~\"false|unknown\", namespace=~\"$namespace\"}) > 0) and on (namespace, pod) (kube_pod_status_phase{phase=\"Running\"} == 1))) or vector(0)",
           "legendFormat": "",
           "range": false,
           "instant": true,
@@ -403,7 +403,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "(sum by (namespace, pod) (kube_pod_status_ready{condition=~\"false|unknown\", namespace=~\"$namespace\"}) > 0) unless on (namespace, pod) (kube_pod_status_phase{phase=\"Succeeded\"} == 1)",
+          "expr": "(sum by (namespace, pod) (kube_pod_status_phase{phase=~\"Pending|Unknown\", namespace=~\"$namespace\"}) > 0) or ((sum by (namespace, pod) (kube_pod_status_ready{condition=~\"false|unknown\", namespace=~\"$namespace\"}) > 0) and on (namespace, pod) (kube_pod_status_phase{phase=\"Running\"} == 1))",
           "legendFormat": "",
           "range": false,
           "instant": true,
@@ -470,7 +470,7 @@
             "type": "prometheus",
             "uid": "VictoriaMetrics"
           },
-          "expr": "sort_desc(round(sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"$namespace\"}[24h]))) > 0)",
+          "expr": "sort_desc(round(sum by (namespace, pod) (increase(kube_pod_container_status_restarts_total{namespace=~\"$namespace\"}[$__range]))) > 0)",
           "legendFormat": "",
           "range": false,
           "instant": true,
@@ -558,7 +558,8 @@
             }
           }
         }
-      ]
+      ],
+      "timeFrom": "24h"
     },
     {
       "type": "bargauge",

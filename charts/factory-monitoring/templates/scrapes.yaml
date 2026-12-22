@@ -17,6 +17,6 @@ spec:
     matchLabels:
       {{- required (printf "scrape.%s.podLabels is required" $name) $scrape.podLabels | toYaml | nindent 6 }}
   podMetricsEndpoints:
-    - port: metrics
+    - port: {{ $scrape.port | default "metrics" }}
 {{- end }}
 {{- end }}
