@@ -10,30 +10,33 @@ never go into Git in plain text, and never into this repository at all.
 | **Bootstrap** | The age key, the repository credentials of Argo CD, the credentials of the secret store itself, the single sign-on of Argo CD | SOPS-encrypted in the infra repository, or created by hand ([out-of-band secrets](values-contract.md#out-of-band-secrets)) | ksops in Argo CD, or `kubectl` at bootstrap |
 | **Application** | Tokens of the agents and of the factory's tools, secrets of the projects | An external secret store (Infisical by default) | External Secrets Operator, from `ExternalSecret` manifests in Git |
 
-A bootstrap secret is one that must exist before the cluster, before Argo CD, or before
-External Secrets runs: it cannot come from the store it unlocks. Every other secret belongs in
-the store.
+A bootstrap secret is one the store cannot provide: it must exist before the cluster, before
+Argo CD, or before External Secrets runs, or it is needed to repair the cluster while the store
+or External Secrets is down. Every other secret belongs in the store. An instance that does not
+use an external store keeps all its secrets in SOPS, as before: everything below is off by
+default.
 
 ### SOPS or the store
 
-The rule (Decided, owner, 2026-12-22, #63): a secret goes in SOPS only if it is needed to start
-the cluster, or to repair it when the store or External Secrets is down; everything else goes in
-the store. For each secret, ask:
+The rule (Decided, owner, 2026-12-22, #63), for an instance that uses a store: a secret goes in
+SOPS only if it is needed to start the cluster, or to repair it when the store or External
+Secrets is down; everything else goes in the store. For each secret, ask:
 
 1. Is it needed before External Secrets has read the store?
-2. If the store is down, is it needed to diagnose or repair?
+2. If the store or External Secrets is down, is it needed to diagnose or repair?
 
-Yes to either: SOPS. Otherwise: the store. The single sign-on of Argo CD, for example, stays in
+Yes to either: SOPS. Otherwise: the store. For example, the single sign-on of Argo CD goes in
 SOPS: it is the way into Argo CD to repair External Secrets. Agent tokens, the keys of the
-GitHub Apps, LLM and messaging tokens, image pull secrets and the projects' secrets go in the
-store.
+GitHub Apps, LLM and messaging tokens, the image pull secrets of the agents and the projects,
+and the projects' secrets go in the store. An image pull secret needed by a component that runs
+before External Secrets (for example a private mirror of its image) is a bootstrap secret.
 
 - A new secret goes to the store by default. A pull request that puts one in SOPS says why,
   against these two questions.
-- The SOPS list of an instance stays short and changes only at installation or at a rotation.
+- The SOPS list of an instance stays short and changes only at installation, at a rotation, or
+  when secrets move from SOPS to the store ([below](#move-a-secret-from-sops-to-the-store)).
 - Every backup copy of a secret, from SOPS or from the store, goes in the owner's password
-  manager, nowhere else. An instance that does not use an external store keeps all its secrets in SOPS, as
-before: everything below is off by default.
+  manager. The only other copies are the ones a consumer runs with.
 
 ## How it works
 

@@ -186,26 +186,27 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
 
 ### Secrets
 
-Two kinds of secrets (**Decided**, owner, 2026-12-22):
+**The rule** (**Decided**, owner, 2026-12-22, #63), for an instance that uses a store: a secret
+goes in SOPS only if it is needed to start the cluster, or to repair it when the store or External
+Secrets is down; everything else goes in the store. Test: (1) is it needed before External Secrets
+has read the store? (2) if the store or External Secrets is down, is it needed to diagnose or
+repair? Yes to either means SOPS, otherwise the store. So a new secret goes to the store by
+default, and a pull request that puts one in SOPS says why; the SOPS list stays short and changes
+only at installation, at a rotation, or when secrets move to the store; every backup copy of a
+secret, from SOPS or from the store, goes in the owner's password manager.
 
-**The rule** (**Decided**, owner, 2026-12-22, #63): a secret goes in SOPS only if it is needed to
-start the cluster, or to repair it when the store or External Secrets is down; everything else
-goes in the store. Test: (1) is it needed before External Secrets has read the store? (2) if the
-store is down, is it needed to diagnose or repair? Yes to either means SOPS, otherwise the store.
-So a new secret goes to the store by default, and a pull request that puts one in SOPS says why;
-the SOPS list stays short and changes only at installation or at a rotation; every backup copy of
-a secret, from SOPS or from the store, goes in the owner's password manager.
+Two kinds of secrets (**Decided**, owner, 2026-12-22):
 
 - **Bootstrap secrets**: what the rule keeps in SOPS: the cluster's own credentials (for example
   the kubeconfig and the secrets of the node operating system), the Argo CD repository
   credentials (Argo CD needs them to read Git, so before it can deploy External Secrets), the
   credentials External Secrets uses to read the store, and what is needed to repair the cluster
-  while the store is down, such as the single sign-on of Argo CD. They are
+  while the store or External Secrets is down, such as the single sign-on of Argo CD. They are
   committed in `infra` encrypted with SOPS and age. The repository credentials are decrypted and
   applied by hand once, at bootstrap, like the age private key, which never enters Git; the
-  others are decrypted in Argo CD by ksops. The age private key and the store credentials are
-  also kept by the owner outside the cluster and outside Git, reachable even if the factory is
-  down.
+  others are decrypted in Argo CD by ksops. Their backup copies, the age private key and the
+  store credentials first, are kept in the owner's password manager, outside the cluster and
+  outside Git, reachable even if the factory is down.
 - **Every other secret** lives in an external secret store and reaches the cluster through
   [External Secrets Operator](https://external-secrets.io/), an `ai-factory` component that is off
   until the instance configures a store. Git holds only the `ExternalSecret` manifests (which key
