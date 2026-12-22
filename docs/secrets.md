@@ -61,11 +61,13 @@ Applications of the later sync waves wait when the root application syncs.
 1. In the store, create the projects and the machine identity of the cluster. For Infisical:
    an identity with **universal auth** and read access to the projects the cluster needs; note
    its client ID and client secret.
-2. In the infra repository, add the store credentials as a bootstrap secret, SOPS-encrypted,
-   deployed by the instance's own manifests: the Secret `infisical-credentials` in the
-   namespace `external-secrets`, with the keys `clientId` and `clientSecret`. Its namespace is
-   created by the `external-secrets` Application, so the instance's manifests must tolerate
-   its late creation (for example with a sync retry), or create the namespace themselves.
+2. In the infra repository, add the store credentials as a bootstrap secret, SOPS-encrypted:
+   the Secret `infisical-credentials` in the namespace `external-secrets`, with the keys
+   `clientId` and `clientSecret`. Deploy it with something that does not wait for the root
+   application's sync waves, for example an Application of the instance outside the root
+   application, with a sync retry (the `external-secrets` Application creates the namespace)
+   or creating the namespace itself. Never from an Application of wave `-5` or later: the
+   stores need it to become Healthy, and every later wave waits for them.
 3. List the stores in `<infra.valuesDir>/secret-stores/values.yaml`
    (see [`charts/secret-stores/values.yaml`](../charts/secret-stores/values.yaml)):
 
@@ -127,7 +129,8 @@ externalSecrets:
 
 The instance overrides the store or the names in its own file. Without
 `externalSecrets.enabled`, nothing changes: the component expects the Secret from the
-instance, as before.
+instance, as before. To keep one component on its SOPS Secret while the others use the store,
+set the Helm parameter `applications.<name>.externalSecrets=false` on the root application.
 
 Components that can take their Secret from the store:
 
@@ -164,3 +167,7 @@ project generated before this file can copy it into `chart/templates/`, or get i
    `externalSecrets.enabled=true`; for a project, its `externalSecrets` values).
 3. After the sync, check that the `ExternalSecret` is `Ready` and the Secret has the expected
    keys: `kubectl -n <namespace> get externalsecret <name>`.
+
+External Secrets takes over the existing Secret of the same name. If the Application that
+deployed the SOPS Secret prunes it afterwards, External Secrets recreates it at once: running
+pods are not affected, and a pod that starts in that short window retries until it is back.

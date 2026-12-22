@@ -32,15 +32,17 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   all_on+=(--set "applications.$name.enabled=true")
 done
 helm template root "$root/apps" --namespace argocd --set infra.enabled=true \
+  "${all_on[@]}" > "$out/apps-all.yaml"
+helm template root "$root/apps" --namespace argocd --set infra.enabled=true \
   --set externalSecrets.enabled=true "${all_on[@]}" > "$out/apps-external-secrets.yaml"
 kubeconform "${kubeconform_args[@]}" "$out/apps.yaml" "$out/apps-infra.yaml" \
-  "$out/apps-external-secrets.yaml"
+  "$out/apps-all.yaml" "$out/apps-external-secrets.yaml"
 for name in $(yq '.applications | to_entries | .[] | select(.value.externalSecrets) | .key' "$root/apps/values.yaml"); do
   yq -e "select(.metadata.name == \"$name\") | .spec.sources[] | select(.path == \"charts/component-secrets\")" \
     "$out/apps-external-secrets.yaml" > /dev/null \
     || { echo "FAIL: $name has no component-secrets source with External Secrets on" >&2; exit 1; }
 done
-if yq -e '.spec.sources[] | select(.path == "charts/component-secrets")' "$out/apps-infra.yaml" > /dev/null 2>&1; then
+if yq -e '.spec.sources[] | select(.path == "charts/component-secrets")' "$out/apps-all.yaml" > /dev/null 2>&1; then
   echo "FAIL: a component-secrets source is rendered with External Secrets off" >&2
   exit 1
 fi

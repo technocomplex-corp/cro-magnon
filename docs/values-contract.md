@@ -106,6 +106,7 @@ Set as Helm parameters on the root application, as above. See
 | `infra.valuesDir` | `values` | Optional |
 | `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), and for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)) | Optional, to turn a component on or off |
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
+| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`) | Optional, `false` to keep one component on its SOPS Secret |
 | `project` | `default` | Optional |
 
 ### Argo CD values
