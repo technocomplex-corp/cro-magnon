@@ -26,7 +26,26 @@ echo "==> App-of-apps chart"
 helm lint --strict "$root/apps"
 helm template root "$root/apps" --namespace argocd > "$out/apps.yaml"
 helm template root "$root/apps" --namespace argocd --set infra.enabled=true > "$out/apps-infra.yaml"
-kubeconform "${kubeconform_args[@]}" "$out/apps.yaml" "$out/apps-infra.yaml"
+# Every application turned on, with External Secrets.
+all_on=()
+for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
+  all_on+=(--set "applications.$name.enabled=true")
+done
+helm template root "$root/apps" --namespace argocd --set infra.enabled=true \
+  "${all_on[@]}" > "$out/apps-all.yaml"
+helm template root "$root/apps" --namespace argocd --set infra.enabled=true \
+  --set externalSecrets.enabled=true "${all_on[@]}" > "$out/apps-external-secrets.yaml"
+kubeconform "${kubeconform_args[@]}" "$out/apps.yaml" "$out/apps-infra.yaml" \
+  "$out/apps-all.yaml" "$out/apps-external-secrets.yaml"
+for name in $(yq '.applications | to_entries | .[] | select(.value.externalSecrets) | .key' "$root/apps/values.yaml"); do
+  yq -e "select(.metadata.name == \"$name\") | .spec.sources[] | select(.path == \"charts/component-secrets\")" \
+    "$out/apps-external-secrets.yaml" > /dev/null \
+    || { echo "FAIL: $name has no component-secrets source with External Secrets on" >&2; exit 1; }
+done
+if yq -e '.spec.sources[] | select(.path == "charts/component-secrets")' "$out/apps-all.yaml" > /dev/null 2>&1; then
+  echo "FAIL: a component-secrets source is rendered with External Secrets off" >&2
+  exit 1
+fi
 
 echo "==> Applications"
 # Every application, even those off by default. Values an instance must provide come from
@@ -63,6 +82,18 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
       ${values[@]+"${values[@]}"} > "$out/$name.yaml"
   fi
   kubeconform "${kubeconform_args[@]}" "$out/$name.yaml"
+
+  # Its ExternalSecrets, for a component that can take its Secrets from a secret store.
+  if [[ "$(yq '.externalSecrets == true' <<<"$app")" == "true" ]]; then
+    echo "--> $name: charts/component-secrets"
+    helm lint --strict "$root/charts/component-secrets" \
+      --values "$root/values/$name/external-secrets.yaml" > /dev/null
+    helm template "$release-secrets" "$root/charts/component-secrets" --namespace "$namespace" \
+      --values "$root/values/$name/external-secrets.yaml" > "$out/$name-secrets.yaml"
+    [[ "$(yq -N 'select(.kind == "ExternalSecret") | .kind' "$out/$name-secrets.yaml" | wc -l)" -gt 0 ]] \
+      || { echo "FAIL: values/$name/external-secrets.yaml renders no ExternalSecret" >&2; exit 1; }
+    kubeconform "${kubeconform_args[@]}" "$out/$name-secrets.yaml"
+  fi
 done
 
 echo "==> Image versions"

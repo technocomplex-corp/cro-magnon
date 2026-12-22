@@ -57,6 +57,20 @@ grep -q 'for: 5m' "$work/old.yaml" && ! grep -q runbook_url "$work/old.yaml" ||
   { echo "FAIL: the alerts need values an older project does not have" >&2; exit 1; }
 helm template stateless "$work/stateless/chart" --api-versions "$vmrule" --set alerts.enabled=false >"$work/off.yaml"
 helm template stateless "$work/stateless/chart" >"$work/no-operator.yaml"
+expect stateless ExternalSecret 0
+# A project that declares a secret from the factory's secret store.
+helm template stateless "$work/stateless/chart" --namespace stateless \
+  --set externalSecrets.stateless-secrets.store=projects \
+  --set externalSecrets.stateless-secrets.data.DATABASE_URL=STATELESS_DATABASE_URL >"$work/es.yaml"
+kubeconform -strict -summary -schema-location default \
+  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/d2e317b7e8745be8edec578f8fab731be1a4a345/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+  "$work/es.yaml"
+grep -q 'key: "STATELESS_DATABASE_URL"' "$work/es.yaml" ||
+  { echo "FAIL: the ExternalSecret does not read the declared key" >&2; exit 1; }
+if helm template stateless "$work/stateless/chart" \
+  --set externalSecrets.x.data.A=B >/dev/null 2>&1; then
+  echo "FAIL: an ExternalSecret without a store was accepted" >&2; exit 1
+fi
 for off in off no-operator; do
   ! grep -q '^kind: VMRule' "$work/$off.yaml" || { echo "FAIL: $off still renders the rules" >&2; exit 1; }
 done

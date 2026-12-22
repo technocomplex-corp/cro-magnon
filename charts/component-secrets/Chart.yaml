@@ -1,0 +1,7 @@
+apiVersion: v2
+name: component-secrets
+description: >-
+  The ExternalSecrets of one factory component, added to its Application when the instance
+  uses External Secrets.
+type: application
+version: 0.1.0

@@ -70,22 +70,30 @@ dashboards, query metrics and logs, and read alert rules.
 - **Read-only**: Grafana sees it as a service account with the Viewer role, and the write tools
   are turned off (`--disable-write`).
 - **Off by default**: it cannot start without its token, so the instance turns it on once the
-  Secret exists.
+  Secret exists, or once its values are in the secret store.
 
 ### Turn it on in an instance
 
 1. In Grafana, as an administrator: *Administration > Users and access > Service accounts > Add
    service account*, named `grafana-mcp`, role **Viewer**. Then *Add service account token*, with
    no expiry or with one the instance tracks, and copy the token.
-2. In the infra repository, add the Secret `grafana-mcp` in the namespace `monitoring`,
-   SOPS-encrypted, with two keys:
+2. Provide the Secret `grafana-mcp` in the namespace `monitoring`, with two keys:
    - `grafana-token`: the token of step 1;
    - `server-token`: a random bearer token for the agents, for example `openssl rand -hex 32`.
+
+   With [External Secrets](secrets.md) on (`externalSecrets.enabled=true`), create the two
+   values in the store `platform`, as `GRAFANA_MCP_GRAFANA_TOKEN` and `GRAFANA_MCP_SERVER_TOKEN`:
+   the `grafana-mcp` Application then creates the Secret from
+   [`values/grafana-mcp/external-secrets.yaml`](../values/grafana-mcp/external-secrets.yaml)
+   (the instance can change the store or the names in its own `grafana-mcp/external-secrets.yaml`).
+   Otherwise, add the Secret to the infra repository, SOPS-encrypted.
 3. In the same pull request, add the Helm parameter `applications.grafana-mcp.enabled=true` to
    the root application patch (see [values-contract.md](values-contract.md#root-application-patch)).
 
-To rotate a token, replace the value in the Secret; the Deployment does not restart by itself, so
-restart it (or delete its pod) after Argo CD has applied the new Secret.
+To rotate a token, replace the value in the store (or in the SOPS Secret); the Deployment does not
+restart by itself, so restart it (or delete its pod) once the Secret has the new value. From the
+store, that is after the next refresh (one hour at most), or at once after
+`kubectl -n monitoring annotate externalsecret grafana-mcp force-sync=$(date +%s) --overwrite`.
 
 ### Check it
 

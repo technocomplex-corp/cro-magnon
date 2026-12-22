@@ -1,8 +1,8 @@
 # Defaults of the grafana-mcp chart: Grafana's MCP server for the agents, read-only, reachable
 # only inside the cluster through its Service (no Ingress, no route).
 #
-# The instance provides the Secret `grafana-mcp` in the `monitoring` namespace, with two keys
-# (see docs/monitoring.md):
+# The instance provides the Secret `grafana-mcp` in the `monitoring` namespace, or its values in
+# the secret store (external-secrets.yaml, docs/secrets.md), with two keys (see docs/monitoring.md):
 #   grafana-token  token of a Grafana service account with the Viewer role
 #   server-token   bearer token the agents send to the MCP server
 fullnameOverride: grafana-mcp

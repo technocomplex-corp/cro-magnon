@@ -17,7 +17,8 @@ instance turns it on, its instance values from the infra repository (see
 | Wave | Contents |
 | --- | --- |
 | `-20` | Argo CD itself |
-| `-10` | CRDs and cluster foundations (for example storage, ingress controller, cert-manager) |
+| `-10` | CRDs and cluster foundations (for example storage, ingress controller, External Secrets) |
+| `-5` | Configuration of a foundation that needs its CRDs (the secret stores of External Secrets) |
 | `0` | The factory's tools (monitoring, ...) |
 | `5` | Tools and content that need one of wave `0` (the Grafana MCP server needs Grafana; the factory's dashboards and scrape targets need the monitoring stack) |
 | `10` | The agents (Ops, Dev) |
@@ -51,10 +52,15 @@ Argo CD waits for every Application of a wave to be Healthy before starting the 
        #   pod-security.kubernetes.io/enforce: privileged
        # syncOptions:                 # added to CreateNamespace=true
        #   - ServerSideApply=true
+       # externalSecrets: true        # its Secrets can come from the secret store
    ```
 
 2. Put its generic defaults in `values/<name>/values.yaml` (optional). Instance values go in
-   the infra repository, in `<infra.valuesDir>/<name>/values.yaml`.
+   the infra repository, in `<infra.valuesDir>/<name>/values.yaml`. A component that needs a
+   Secret and sets `externalSecrets: true` also gets `values/<name>/external-secrets.yaml`, its
+   ExternalSecrets when the instance uses a secret store (see
+   [docs/secrets.md](../docs/secrets.md#for-a-factory-component)); its chart still reads a plain
+   Secret, so that instances without a store keep providing it themselves.
 3. Run `test/bootstrap/render.sh` to render and validate the result.
 
 Applications have no resources finalizer: deleting an Application never deletes what it
