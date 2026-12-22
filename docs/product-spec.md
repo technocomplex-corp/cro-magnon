@@ -190,26 +190,33 @@ Two kinds of secrets (**Decided**, owner, 2026-12-22):
 
 - **Bootstrap secrets**: what must exist before the cluster or before External Secrets runs: the
   cluster's own credentials (for example the kubeconfig and the secrets of the node operating
-  system), the age key, the Argo CD repository credentials (Argo CD needs them to read Git, so
-  before it can deploy External Secrets) and the credentials External Secrets uses to read the
-  store. They are committed in `infra` encrypted with SOPS and age (those the cluster needs are
-  decrypted in Argo CD by ksops), except the age private key, which never enters Git and is given
-  to the cluster once, at bootstrap. The age private key and the store credentials are also kept
-  by the owner outside the cluster and outside Git, reachable even if the factory is down.
+  system), the Argo CD repository credentials (Argo CD needs them to read Git, so before it can
+  deploy External Secrets) and the credentials External Secrets uses to read the store. They are
+  committed in `infra` encrypted with SOPS and age. The repository credentials are decrypted and
+  applied by hand once, at bootstrap, like the age private key, which never enters Git; the
+  others are decrypted in Argo CD by ksops. The age private key and the store credentials are
+  also kept by the owner outside the cluster and outside Git, reachable even if the factory is
+  down.
 - **Every other secret** lives in an external secret store and reaches the cluster through
   [External Secrets Operator](https://external-secrets.io/), an `ai-factory` component that is off
   until the instance configures a store. Git holds only the `ExternalSecret` manifests (which key
   of the store becomes which Kubernetes Secret), never the values. Adding a secret: create it in
   the store, declare it in an `ExternalSecret`, Argo CD syncs; no commit of its value. The
-  instance provides the `ClusterSecretStore` and its credentials; `ai-factory` ships nothing
-  specific to one installation.
+  instance provides the store definitions (`ClusterSecretStore`) and their credentials;
+  `ai-factory` ships nothing specific to one installation. Secret values are the one exception to
+  **Everything in Git**: they change in the store, whose audit log, when the provider's plan has
+  one, is their trace.
 
 Default provider (**Decided**): [Infisical](https://infisical.com/), Cloud free tier, read with
 universal auth (a machine identity's client ID and client secret). Layout (**Proposed**): one
 Infisical project per scope (platform, agents, projects), the environments `dev` and `prod` where
 the difference matters, and one machine identity per consumer (the cluster, Ops, Dev) with read
-access limited to its scope. The free tier caps the number of identities, humans and machines
-counted together; the instance specification records the limits it checked, with their date.
+access limited to its scope. Dev reads only `dev` environments, never `prod` (see
+**Isolation**); Ops reads only what it needs to run. Inside the cluster, one store per scope,
+each limited to the namespaces of that scope (`conditions` of the `ClusterSecretStore`), so that
+a project's `ExternalSecret` cannot read a platform or agent secret. The free tier caps the
+number of identities, humans and machines counted together; the instance specification records
+the limits it checked, with their date.
 
 Failure mode: if the store is down, running pods keep their Secrets, since the Kubernetes Secrets
 already synced stay in the cluster; only new or changed secrets wait until it is back. Each
@@ -218,7 +225,7 @@ the cluster or deploying a new application needs the store reachable, since the 
 copy in Git.
 
 Target (Vault / OpenBao, after v1): only the store changes. The secrets are copied into the new
-store and the instance's `ClusterSecretStore` points to it; the `ExternalSecret` manifests and the
+store and the instance's `ClusterSecretStore` definitions point to it; the `ExternalSecret` manifests and the
 applications stay as they are.
 
 Renovate (**Decided**): a shared preset in `presets/renovate/` of `ai-factory`, with no separate
@@ -606,7 +613,7 @@ Order **Proposed**; each phase is deployable and testable on its own.
 1. **Foundation**: external repositories `ai-factory` (public) and `infra` (private), a
    one-node Kubernetes cluster provided by the instance, Argo CD connected to the external
    repositories, root application, SOPS for the bootstrap secrets, External Secrets with the
-  instance's secret store for the others.
+   instance's secret store for the others.
 2. **Forge and publication**: GitHub organization, GitHub Apps for Ops and Dev, Actions CI,
    GHCR, secret scan, publication by making the repository public. The nightly off-site backup
    comes after v1 (**Decided**, owner, 2026-12-22).
