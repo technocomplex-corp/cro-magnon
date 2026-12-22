@@ -71,8 +71,9 @@ Principles (**Decided**):
 3. **Separation of roles**: Ops observes and proposes, Dev builds, the owner validates.
 4. **Standardized repositories**: every repository follows a template and declares its contract
    in `factory.yaml`.
-5. **Publication and backup from the start**: they are a building block of phase 1, not an
-   option.
+5. **Publication from the start**: it is a building block of phase 1, not an option. Backup is
+   part of the target, but not a priority in v1 (**Decided**, owner, 2026-12-22): see
+   [Public publication and backup](#public-publication-and-backup).
 6. **Clean, with reversible shortcuts**: redundancy, advanced security and heavy tooling come
    after v1, without a rewrite.
 
@@ -80,7 +81,7 @@ Principles (**Decided**):
 
 Agents write only through pull requests on the forge (GitHub in v1); Argo CD is the only
 deployer. What leaves the cluster takes two paths: publication, after a secret scan, and the
-encrypted backup.
+encrypted backup (after v1).
 
 ```mermaid
 flowchart LR
@@ -102,7 +103,7 @@ flowchart LR
     subgraph outside["Outside the cluster"]
         scan{"Secret scan"}
         public["Public Git, images, sites"]
-        backup[("Encrypted off-site backup")]
+        backup[("Encrypted off-site backup (after v1)")]
     end
 
     owner -- "needs, reviews, merges" --> prs
@@ -180,7 +181,7 @@ It carries a single version for the whole factory. The factory has 2 fixed repos
 | Secrets | Agent tokens, publication keys | SOPS + age, decrypted in Argo CD by ksops (v1); Vault / OpenBao (target) | **Proposed** |
 | Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel | **Proposed** |
 | Storage | Volumes for monitoring | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
-| Backup | Repositories, volumes, cluster | restic to off-site object storage (v1); Velero (target); code is hosted by the forge | **Proposed** |
+| Backup | Repositories, volumes, cluster | None in v1: code, issues and pull requests are hosted by the forge (**Decided**, owner, 2026-12-22); restic to off-site object storage after v1; Velero (target) | **Proposed** (after v1) |
 
 Renovate (**Decided**): a shared preset in `presets/renovate/` of `ai-factory`, with no separate
 repository; patch and minor
@@ -194,6 +195,12 @@ ServiceAccount, with minimal permissions (**Decided**). No agent deploys: Argo C
 is merged. The only exception is the Ops emergency mode when a service is down, always
 validated by the owner. Ops notifies the owner by instant messaging, through the Hermes gateway
 (**Decided**; channel chosen by the instance).
+
+**Ops findings** (**Decided**, owner, 2026-12-22): everything Ops finds about an instance
+(incidents, optimizations, security anomalies) becomes an issue in the private `infra`
+repository, never in `ai-factory`, which is public. Labels: the generic `ops` label plus one type
+label, `incident`, `optimization` or `security`. A fix to the factory itself still goes to
+`ai-factory`, as an issue or a pull request that names no instance detail.
 
 | Action | Ops | Dev | Renovate | Owner | Argo CD |
 | --- | --- | --- | --- | --- | --- |
@@ -456,14 +463,19 @@ the public GitHub repositories; with an internal forge (target), bringing extern
 requests back into mirrored projects will come later. An external pull request is untrusted
 content: its CI runs without secrets, and Ops and Dev review it without executing what it asks.
 
-Backup (**Proposed**): the public mirror covers only the published code.
+Backup in v1 (**Decided**, owner, 2026-12-22): not a priority. The code, issues and pull
+requests live on GitHub, which needs no backup from the factory, and an instance may accept losing
+what its volumes hold until backups exist. The off-site backup below comes after v1; the target
+does not change.
+
+Backup after v1 (**Proposed**): the public mirror covers only the published code.
 
 | What | How | Where |
 | --- | --- | --- |
 | All repositories, issues, pull requests | v1: hosted by GitHub, no dump; target: nightly `forgejo dump`, encrypted with restic | Off-site (S3, B2 or other remote storage) |
 | `infra` repository | Already hosted off-site | To rebuild the cluster if the forge is lost |
 
-A full restore must be tested at least once in v1.
+A full restore must be tested once the backup exists.
 
 ## v1 and target
 
@@ -482,7 +494,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Forge | GitHub, dedicated organization | Forgejo in the cluster for projects |
 | Policies | A few Kyverno rules in `audit` | Full policies in `enforce` |
 | Images | Unsigned | cosign signature, SBOM |
-| Backup | Nightly restic to off-site object storage (code stays on GitHub) | Scheduled Velero, PBS, regular restore tests |
+| Backup | None: code, issues and pull requests stay on GitHub (**Decided**, owner, 2026-12-22); nightly restic to off-site object storage comes after v1 | Scheduled Velero, PBS, regular restore tests |
 
 Non-negotiable from v1: everything in Git and deployed by Argo CD; one account and minimal RBAC
 per agent; Helm values separated per environment; separation between public and private
@@ -508,13 +520,14 @@ for their phase.
 
 - [ ] **LLM spending cap**: a limit at the LLM provider and a cost alert from the Ops phase.
 
-**v1 success criteria (Proposed)**: v1 is validated when these three scenarios pass end to
-end.
+**v1 success criteria (Proposed)**: v1 is validated when these two scenarios pass end to end.
 
 1. Dev delivers a feature on a demo project, all the way to production through the Renovate
    pull request.
 2. Ops detects a deliberately caused failure and proposes the fix.
-3. A full restore succeeds from the backups.
+
+A full restore from the backups is no longer a v1 criterion (**Decided**, owner, 2026-12-22):
+it comes with the backup, after v1.
 
 ## Build plan
 
@@ -524,7 +537,8 @@ Order **Proposed**; each phase is deployable and testable on its own.
    one-node Kubernetes cluster provided by the instance, Argo CD connected to the external
    repositories, root application, SOPS.
 2. **Forge and publication**: GitHub organization, GitHub Apps for Ops and Dev, Actions CI,
-   GHCR, secret scan, publication by making the repository public, nightly off-site backup.
+   GHCR, secret scan, publication by making the repository public. The nightly off-site backup
+   comes after v1 (**Decided**, owner, 2026-12-22).
 3. **Maintenance**: hosted Renovate app on every repository (Argo CD manager configured on the
    Application files); Dependabot limited to security alerts; shared presets in `ai-factory`
    (Renovate, semantic-release, commitlint), Copier template and `factory.yaml`.
@@ -536,8 +550,8 @@ Order **Proposed**; each phase is deployable and testable on its own.
 
    In v1, reduced scope (**Decided**): Orca stays outside the cluster and drives it from the
    outside; the Helm chart, the console and the multi-environment sidecar come after v1.
-6. **Read-only Ops**: Hermes Agent, reading monitoring and the cluster, creating issues only,
-   notifications by instant messaging.
+6. **Read-only Ops**: Hermes Agent, reading monitoring and the cluster, creating issues only
+   (in `infra`, see [Ops findings](#ops-and-dev-agents)), notifications by instant messaging.
 7. **Active Ops and cross-review**: `fix/*` and `tune/*` pull requests, cross approvals,
    `agents-approved` step, Kyverno policies on the bounds.
 8. **Incidents and lessons**: incident issue template, its checks (post-mortem before closing,
