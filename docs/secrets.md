@@ -23,7 +23,7 @@ SOPS only if it is needed to start the cluster, or to repair it when the store o
 Secrets is down; everything else goes in the store. For each secret, ask:
 
 1. Is it needed before External Secrets has read the store?
-2. If the store or External Secrets is down, is it needed to diagnose or repair?
+2. If the store or External Secrets is down, does the owner need it to diagnose or repair?
 
 Yes to either: SOPS. Otherwise: the store. For example, the single sign-on of Argo CD goes in
 SOPS: it is the way into Argo CD to repair External Secrets. Agent tokens, the keys of the
@@ -33,8 +33,9 @@ before External Secrets (for example a private mirror of its image) is a bootstr
 
 - A new secret goes to the store by default. A pull request that puts one in SOPS says why,
   against these two questions.
-- The SOPS list of an instance stays short and changes only at installation, at a rotation, or
-  when secrets move from SOPS to the store ([below](#move-a-secret-from-sops-to-the-store)).
+- The SOPS list of an instance stays short: it grows only at installation or through such a
+  pull request, and shrinks when secrets move to the store
+  ([below](#move-a-secret-from-sops-to-the-store)).
 - Backup copies of secrets, from SOPS or from the store, go in the owner's password manager.
   Each value that cannot be recreated at its source must have one there, since a store may keep
   no previous version. Working copies (the age key on the owner's machine, the Kubernetes
