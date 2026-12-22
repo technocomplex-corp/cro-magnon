@@ -35,8 +35,10 @@ before External Secrets (for example a private mirror of its image) is a bootstr
   against these two questions.
 - The SOPS list of an instance stays short and changes only at installation, at a rotation, or
   when secrets move from SOPS to the store ([below](#move-a-secret-from-sops-to-the-store)).
-- Every backup copy of a secret, from SOPS or from the store, goes in the owner's password
-  manager. The only other copies are the ones a consumer runs with.
+- Backup copies of secrets, from SOPS or from the store, go in the owner's password manager.
+  Each value that cannot be recreated at its source must have one there, since a store may keep
+  no previous version. Working copies (the age key on the owner's machine, the Kubernetes
+  Secrets in the cluster, the credentials a consumer runs with) are not backups.
 
 ## How it works
 

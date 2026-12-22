@@ -192,8 +192,9 @@ Secrets is down; everything else goes in the store. Test: (1) is it needed befor
 has read the store? (2) if the store or External Secrets is down, is it needed to diagnose or
 repair? Yes to either means SOPS, otherwise the store. So a new secret goes to the store by
 default, and a pull request that puts one in SOPS says why; the SOPS list stays short and changes
-only at installation, at a rotation, or when secrets move to the store; every backup copy of a
-secret, from SOPS or from the store, goes in the owner's password manager.
+only at installation, at a rotation, or when secrets move to the store; backup copies of secrets
+go in the owner's password manager, and each value that cannot be recreated at its source must
+have one (working copies, such as the Kubernetes Secrets in the cluster, are not backups).
 
 Two kinds of secrets (**Decided**, owner, 2026-12-22):
 
