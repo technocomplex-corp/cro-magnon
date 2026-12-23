@@ -211,7 +211,7 @@ in the instance repository. The instance does not list the projects: they declar
 ### Instance configuration: factory.yaml
 
 What the file holds (**Decided**, owner, 2026-12-23): the domain, the `ai-factory` version, the
-enabled packages, the sizes, the Infisical project, the mirror target and the off-site backup
+enabled packages, the sizes, the Infisical project of each scope, the mirror target and the off-site backup
 bucket. The exact field names and the schema are **Proposed**. It is not the project contract of
 the same name ([factory.yaml of a project](#repository-template-and-factoryyaml)): `kind` tells
 them apart.
@@ -233,8 +233,9 @@ packages:                    # enabled packages, on the factory's defaults; abse
 secrets:
   infisical:
     host: https://eu.infisical.com
-    projects:                # Infisical project slug per scope; a scope without one has no store
+    projects:                # Infisical project slug per scope the cluster reads; no slug, no store
       platform: platform-abc123
+      projects: projects-abc123
 mirror:
   github: example-org        # GitHub organization that receives the mirrors
 backup:
@@ -279,11 +280,15 @@ the template; removing it is archiving or deleting the repository.
 
 Details (**Proposed**):
 
-- **Filter**: a repository is a project when it has both `factory.yaml` (the project contract)
-  and `chart/Chart.yaml`. The SCM provider generator of Argo CD for Gitea also serves Forgejo,
-  whose API is compatible: to check at implementation.
+- **Filter**: a repository is a project when it has `chart/Chart.yaml` and a `factory.yaml` of
+  `kind: Project` at its root: the SCM provider generator keeps the repositories with both files,
+  and a Git files generator combined with it reads `factory.yaml` and keeps only
+  `kind: Project`, so the instance and cluster repositories are never deployed. The SCM provider
+  generator of Argo CD for Gitea also serves Forgejo, whose API is compatible: to check at
+  implementation.
 - **Applications**: one per environment listed in the project's `factory.yaml`, in the
-  namespace `<project>-<environment>`, with the chart of the repository and its
+  namespace `<project>-<environment>` unless the project's `factory.yaml` names its namespace
+  (so that a project that already runs keeps its namespace and its data), with the chart of the repository and its
   `chart/values-<environment>.yaml`. The ApplicationSet passes `global.domain` and
   `global.environment` from the instance, so a project names no instance detail and may be
   public.
@@ -425,15 +430,16 @@ When the cluster or the forge is lost (**Decided**, owner, 2026-12-23):
    the older refs of the dump over the newer ones on GitHub. Since the dump brings its push
    mirrors back already configured, `restore-forge` starts the restored forge with mirroring
    and Actions turned off (so that no publication job runs either) through a Helm override of
-   its own, while Argo CD does not manage the forge yet (the root application is applied only
-   at step 6 of the install). After the reconcile, `install` upgrades the forge to exactly the
+   its own, while Argo CD does not manage the forge yet (the root ApplicationSet is applied only
+   at step 2.6 of the install). After the reconcile, `install` upgrades the forge to exactly the
    values of its Argo CD Application, which keep both on, and only then applies the root
-   application: Argo CD adopts a forge that already matches Git, and self-heal has nothing to
-   undo.
-4. **Argo CD** is pointed at the forge and syncs the rest.
+   ApplicationSet, pointed at the forge: Argo CD adopts a forge that already matches Git,
+   self-heal has nothing to undo, and Argo CD syncs the rest.
 
 **Fallback when the dump is unusable** (**Decided**, owner, 2026-12-23):
-`factory restore-forge --from-mirror` recreates every repository from its GitHub mirror. The code
+`factory restore-forge --from-mirror` recreates every repository from its GitHub mirror (the
+reconcile and this fallback read the private mirrors with the read-only GitHub token of the
+secret store, like `forge-rescue`). The code
 and its full history are kept; the issues, pull requests, comments, wikis and forge settings
 held only by the forge are lost. Accounts, teams, branch protections and mirrors are
 recreated by the Job of the forge package, from its defaults and `factory.yaml`
@@ -549,7 +555,14 @@ is enabled, the protection of the projects gains its path (for example a merge b
 when the mode B check is green), the factory's repositories keep the owner's approval. Limiting Dev to its
 own branch prefixes depends on how Forgejo matches overlapping protection patterns: to check at
 implementation, with the instructions of Dev as the fallback. The Dev and Ops tokens live in
-Infisical, with a copy in the owner's password manager, like the GitHub App keys before them.
+Infisical; they need no copy in the owner's password manager, since the forge's admin can issue
+them again ([Secrets](#secrets)).
+
+On a public repository, Forgejo lets any signed-in account see and comment on pull requests,
+whatever its team units say, so the pull request unit alone does not keep Ops off the public
+repositories' pull requests (**Proposed**): a webhook check reports any comment or review by the
+Ops account on a pull request to the owner as an incident, and Ops's instructions forbid it. To
+check at implementation, with the forge's moderation settings.
 
 ### Actions runner
 
@@ -709,7 +722,8 @@ and proposes, Dev writes, the owner validates.
 
 An Ops issue about an instance lives in the private `infra` repository, while the pull request
 that implements it is often in a project or in `ai-factory`, possibly public. The link goes one
-way (**Proposed**): Dev posts the link of its pull request in the `infra` issue; the pull request
+way (**Proposed**): Dev posts the link of its pull request, its branch and a compare link in the
+`infra` issue (Ops reads the branch, since its account has no pull request unit); the pull request
 names no instance detail and does not refer to the private issue. Ops closes the `infra` issue
 once the change is deployed and checked.
 
@@ -748,7 +762,9 @@ low-risk categories, A for everything else:
   the owner's approval is the only gate.
 - **Mode B, low-risk categories (Decided, list Proposed)**: Dev merges some categories alone,
   without the owner: Renovate patch and minor updates, fixes and tuning that Ops proposed in an
-  issue, within the `factory.yaml` bounds, its own non-production pull requests and the docs.
+  issue, within the `factory.yaml` bounds, its own non-production pull requests and the docs, in
+  the projects only: a change to the factory's repositories, the instance's `factory.yaml`
+  included, always needs the owner.
   The scope is checked by CI (labels, changed paths, bounds), not by the agent's instructions.
   Mode B used to require an Ops approval; what replaces that second check (for example a CI
   check that the linked Ops issue carries an approval label set by Ops) is **Open**, and mode B
@@ -1121,6 +1137,12 @@ creation, the `factory` command and the instance configuration) to the
 step is a pull request or an owner action, and leaves a working factory. The running cluster is
 kept: nothing here rebuilds it.
 
+**Hand-over rule** (**Proposed**): nothing a step removes from Git is pruned while it is live.
+Before a resource leaves the instance repository, it gets the sync option `Prune=false` (through
+a kustomize patch, never by editing a SOPS file, whose MAC covers its metadata), the Application
+that held it is deleted without cascade, and its new owner (a package, the projects
+ApplicationSet, `factory install`) adopts it.
+
 1. **Cluster repository**: the owner creates it (private, on GitHub for now). The hypervisor and
    node OS code of the instance repository moves there as is: the Ansible playbooks, their
    toolbox, the node OS configuration and the cluster runbooks. Its credentials (node OS secrets,
@@ -1135,7 +1157,10 @@ kept: nothing here rebuilds it.
    ApplicationSet that reads `factory.yaml`; the instance's values files shrink to the fields of
    `factory.yaml`, and what is generic in them (ingress, storage, Grafana and Argo CD settings)
    becomes a default of `ai-factory`. The root ApplicationSet replaces the instance's root
-   application overlay and reads `factory.yaml` from GitHub until Argo CD switches to the forge.
+   application overlay (the old root Applications are deleted without cascade) and reads
+   `factory.yaml` from GitHub until Argo CD switches to the forge. The Application of the
+   instance's remaining manifests (its SOPS Secrets and project Applications) stays, applied by
+   `factory install`, until steps 5 and 12 empty it.
 4. **Single sign-on**: the Dex package, its upstream application at the provider, and each tool
    switched to Dex, with its local admin account kept off for break-glass.
 5. **Secrets out of SOPS**: every SOPS-encrypted secret of the instance repository is created
@@ -1170,9 +1195,9 @@ kept: nothing here rebuilds it.
     `factory forge-rescue`.
 12. **Projects declare themselves**: `ai-factory` ships the projects ApplicationSet; each project
     repository gets its `chart/values-<environment>.yaml`, its production pin and its own
-    `ExternalSecret` manifests; once the ApplicationSet deploys it from the forge, its
-    Application, namespace and values are removed from the instance repository, which then
-    holds only `factory.yaml`.
+    `ExternalSecret` manifests; its old Application and namespace are handed over to the
+    ApplicationSet ([hand-over rule](#migration-to-the-three-layers)), then removed from the
+    instance repository with its values, which then holds only `factory.yaml`.
 13. **Recovery drill**: the full [recovery](#recovery) on a throwaway cluster, from the dump and
     then from the mirror, with only the store credentials pasted from the password manager.
 14. **Clean-up**: the GitHub Apps and machine account of the agents, the GitHub rulesets applied
