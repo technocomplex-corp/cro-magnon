@@ -380,8 +380,8 @@ A first install, on a new cluster with no forge yet (**Proposed**, order **Decid
 1. **Cluster layer**: the cluster repository creates the cluster and hands over its kubeconfig.
 2. **`factory install`** reads and validates `factory.yaml` from a local clone (or the GitHub
    mirror), asks for the cluster's Infisical machine identity credentials, and:
-   1. creates the one out-of-band Secret, the Infisical credentials, in the External Secrets
-      namespace;
+   1. creates the Infisical credentials Secret, in the External Secrets namespace: the only
+      secret the owner provides;
    2. installs External Secrets and the platform `ClusterSecretStore` with `helm install`, from
       the same charts, versions and values as their Argo CD Applications, so that Argo CD adopts
       them later; from then on every other secret, the forge's and Argo CD's included, comes
@@ -399,7 +399,8 @@ A first install, on a new cluster with no forge yet (**Proposed**, order **Decid
       stored nowhere else, that every run of `install` can replace; then applies the
       ApplicationSet that renders the root application from `factory.yaml` on the forge,
       through its in-cluster address ([factory.yaml](#instance-configuration-factoryyaml));
-   7. waits until every Application is Synced and Healthy, then turns mirroring on.
+   7. waits until every Application is Synced and Healthy. On a first install, the Job of the
+      forge package creates the mirrors once External Secrets has synced the mirror token.
 3. **Argo CD** syncs everything else from the instance repository on the forge: from then on, a
    merged pull request is the deployment.
 
@@ -412,8 +413,8 @@ When the cluster or the forge is lost (**Decided**, owner, 2026-12-23):
 
 1. **Cluster layer**: the cluster repository recreates the cluster (from a local clone, or from
    its GitHub mirror).
-2. **`factory install`** reads the instance configuration from a local clone or the GitHub
-   mirror, installs Argo CD and the forge, and **restores the forge from its latest dump**
+2. **`factory install`** runs the [install](#install) sequence: the store credentials, External
+   Secrets, Argo CD, then the forge, and **restores the forge from its latest dump**
    (`factory restore-forge`, called by `install` when a dump exists).
 3. **Reconcile with the mirror** (**Proposed**): the dump is up to a day old, while the GitHub
    mirror may hold newer commits pushed before the loss. Before mirroring is turned back
@@ -422,8 +423,12 @@ When the cluster or the forge is lost (**Decided**, owner, 2026-12-23):
    nothing on it. Mirroring stays off until this step is done: turned on earlier, it would push
    the older refs of the dump over the newer ones on GitHub. Since the dump brings its push
    mirrors back already configured, `restore-forge` starts the restored forge with mirroring
-   turned off in its configuration and Actions turned off (so that no publication job runs
-   either), and `install` turns both on only after the reconcile.
+   and Actions turned off (so that no publication job runs either) through a Helm override of
+   its own, while Argo CD does not manage the forge yet (the root application is applied only
+   at step 6 of the install). After the reconcile, `install` upgrades the forge to exactly the
+   values of its Argo CD Application, which keep both on, and only then applies the root
+   application: Argo CD adopts a forge that already matches Git, and self-heal has nothing to
+   undo.
 4. **Argo CD** is pointed at the forge and syncs the rest.
 
 **Fallback when the dump is unusable** (**Decided**, owner, 2026-12-23):
@@ -437,7 +442,9 @@ recreated by the Job of the forge package, from its defaults and `factory.yaml`
 chart upgrade that crashes it, for example), Argo CD can no longer read Git and no pull request
 can be opened to revert it. `factory forge-rescue` then follows the pattern of the Ops emergency
 mode: it turns off the automatic sync of the forge Application, points its sources at the GitHub
-mirrors and syncs it at the last revision under which the forge was healthy. Once the forge
+mirrors, read with a read-only GitHub token kept in the secret store for this purpose
+(**Proposed**; the private mirrors need one, and the mirror's push token is not used for reading),
+and syncs it at the last revision under which the forge was healthy. Once the forge
 answers, the revert goes through a pull request as usual, and the Application returns to the
 forge and to automatic sync.
 
@@ -525,17 +532,20 @@ enforced by the forge on every repository, private included.
 | --- | --- | --- | --- |
 | Owner | Admin | Personal | The only one allowed to merge to `main` of the factory's repositories; with the release identity, the only one allowed to push tags |
 | Dev | Write on every repository: `ai-factory`, the instance and cluster repositories, the projects | Repository and issue read and write; no admin, no organization, no package write | Cannot push to `main` or create a tag (branch and tag protection), cannot merge on the factory's repositories; works on its branches `feat/*`, `fix/*`, `tune/*` |
-| Ops | Read on every repository, which on Forgejo still lets it open and comment on issues | Repository read, issue read and write | Cannot push any branch or approve a pull request: it has no write permission; its account may create no repository (limit of 0), so it cannot open a pull request from a fork either |
+| Ops | Through a team with per-unit access on every repository: code read, issues write, pull requests none (**Proposed**: Forgejo lets any reader comment on pull requests, so the pull request unit is turned off for Ops; to check at implementation) | Repository read, issue read and write | Cannot push any branch, see, comment on or approve a pull request: it has no write permission and no pull request unit; its account may create no repository (limit of 0), so it cannot open a pull request from a fork either |
 | Renovate | Write on every repository | Repository and issue read and write | Its branches `renovate/*` only |
 | Mirror | None on the forge; push on the GitHub mirrors only | GitHub token, contents write on the mirrors | Only identity allowed to push to GitHub |
-| Argo CD | Read on the repositories it deploys (`ai-factory`, the instance repository, the projects' charts) | Repository read | Reads only; created by `factory install`, which also generates its token ([install](#install)) |
+| Argo CD | Read on every repository of the organization, through a team with access to all repositories, which new repositories join on creation, so that the projects ApplicationSet finds them | Repository read | Reads only; created by `factory install`, which also generates its token ([install](#install)) |
 | Release | Write on the repositories that release | Repository write, package write | With the owner, the only identity allowed to push tags `v*` and the release commit on `main`; used only by the release job of the forge's CI |
 
 Accounts, teams, branch and tag protections and push mirrors are described as code in the forge
 package, the same for every instance, and applied through the Forgejo API by a Job of the
 package; the instance gives only what is its own in `factory.yaml` (the owner's account, the
 mirror target), so that a merged pull request changes them (**Proposed**), never by hand: `main` protected with required checks and
-the owner's approval, tags `v*` protected for the owner and the release job. Limiting Dev to its
+the owner's approval, tags `v*` protected for the owner and the release job. While mode B stays
+disabled ([Workflows](#workflows)), the owner's approval is required on every repository; when it
+is enabled, the protection of the projects gains its path (for example a merge by Dev allowed
+when the mode B check is green), the factory's repositories keep the owner's approval. Limiting Dev to its
 own branch prefixes depends on how Forgejo matches overlapping protection patterns: to check at
 implementation, with the instructions of Dev as the fallback. The Dev and Ops tokens live in
 Infisical, with a copy in the owner's password manager, like the GitHub App keys before them.
@@ -623,8 +633,8 @@ encrypted: no SOPS, no age key, no ksops.
 
 - **One bootstrap secret**: the credentials of the cluster's machine identity for the store,
   which External Secrets uses to read it. `factory install` asks the owner for them (pasted from
-  the password manager) and creates them as the only out-of-band Secret; they are never written
-  to disk or to Git.
+  the password manager) and creates their Secret, the only secret the owner provides; they are
+  never written to disk or to Git.
 - **Everything else**, the secrets that used to be bootstrap secrets included, is in the store:
   the forge's own secrets (secret key, admin credentials, off-site bucket credentials, restic
   password), the client secrets of single sign-on ([Dex](#single-sign-on)) and the local admin
@@ -779,8 +789,9 @@ Argo CD.
    isolated worktree.
 3. Dev opens the pull request; CI builds the image and Argo CD deploys a preview in the `dev`
    namespace.
-4. Ops reviews the pull request from an operations angle and gives its verdict as a comment on
-   the issue it closes.
+4. Ops reviews the pull request from an operations angle, reading its branch and its compare
+   view with its code access (its forge account has no pull request unit, see [Forge](#forge)),
+   and gives its verdict as a comment on the issue it closes.
 5. The owner validates; Argo CD deploys to production.
 
 **Incident → fix**
@@ -827,9 +838,12 @@ handled according to its urgency.
 2. Ops opens an `optimization` issue in `infra`, since it describes the instance: the parameter
    from the allowlist to change (replicas, resources, feature flag, timeout) and its new value,
    or the revert of the last deployment, and why.
-3. Dev implements it in a `tune/*` pull request in the repository that holds the value: `infra`
-   for an instance value, which may name instance details since it is private; a project or
-   `ai-factory` for a default, which names none. Ops reviews, the owner validates, Argo CD
+3. Dev implements it in a `tune/*` pull request in the repository that holds the value: the
+   project repository for a project's value (`chart/values-<environment>.yaml`; replicas,
+   resources, a flag or a timeout name no instance detail, so this holds for a public project
+   too); `factory.yaml` in the instance repository for a factory package's size, or its
+   escape hatch; `ai-factory` for a default. A value that would name an instance detail goes
+   in the secret store, never in a project repository. Ops reviews, the owner validates, Argo CD
    applies; Ops checks the SLOs.
 
 **Dependency updates**
@@ -1152,7 +1166,8 @@ kept: nothing here rebuilds it.
     and Ops at the forge's API; the wake of Dev moves to a forge webhook or a schedule
     ([Forge](#forge)).
 12. **Argo CD switches**: `factory install`, run again, points the root ApplicationSet and the
-    repository credentials at the forge; the GitHub repository credentials are deleted.
+    repository credentials at the forge; the GitHub deploy key is deleted, and a read-only GitHub
+    token stays in the secret store for `factory forge-rescue`.
 13. **Recovery drill**: the full [recovery](#recovery) on a throwaway cluster, from the dump and
     then from the mirror, with only the store credentials pasted from the password manager.
 14. **Clean-up**: the GitHub Apps and machine account of the agents, the GitHub rulesets applied
