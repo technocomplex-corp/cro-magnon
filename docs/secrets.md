@@ -7,13 +7,44 @@ never go into Git in plain text, and never into this repository at all.
 
 | Kind | Examples | Where it lives | How it reaches the cluster |
 | --- | --- | --- | --- |
-| **Bootstrap** | The age key, the repository credentials of Argo CD, the credentials of the secret store itself | SOPS-encrypted in the infra repository, or created by hand ([out-of-band secrets](values-contract.md#out-of-band-secrets)) | ksops in Argo CD, or `kubectl` at bootstrap |
+| **Bootstrap** | The age key, the repository credentials of Argo CD, the credentials of the secret store itself, the single sign-on of Argo CD | SOPS-encrypted in the infra repository, or created by hand ([out-of-band secrets](values-contract.md#out-of-band-secrets)) | ksops in Argo CD, or `kubectl` at bootstrap |
 | **Application** | Tokens of the agents and of the factory's tools, secrets of the projects | An external secret store (Infisical by default) | External Secrets Operator, from `ExternalSecret` manifests in Git |
 
-A bootstrap secret is one that must exist before the cluster, before Argo CD, or before
-External Secrets runs: it cannot come from the store it unlocks. Every other secret belongs in
-the store. An instance that does not use an external store keeps all its secrets in SOPS, as
-before: everything below is off by default.
+A bootstrap secret is one the store cannot provide: it must exist before the cluster, before
+Argo CD, or before External Secrets runs, or the owner needs it to diagnose or repair the
+cluster while the store or External Secrets is down. Every other secret belongs in the store. An instance that does not
+use an external store keeps all its secrets in SOPS, as before: everything below is off by
+default.
+
+### SOPS or the store
+
+The rule (**Decided**, owner, 2026-12-22, [#63](https://github.com/technocomplex-corp/cro-magnon/issues/63)), for an instance that uses a store: a secret goes in
+SOPS only if it is needed to start the cluster, or to repair it when the store or External
+Secrets is down; everything else goes in the store. For each secret, ask:
+
+1. Is it needed before External Secrets has read the store?
+2. If the store or External Secrets is down, does the owner need it to diagnose or repair?
+
+Yes to either: SOPS. Otherwise: the store. For example, the single sign-on of Argo CD goes in
+SOPS: it is the way into Argo CD to repair External Secrets. Agent tokens, the keys of the
+agents' GitHub Apps, LLM and messaging tokens, the image pull secrets of the agents and the
+projects, and the projects' secrets go in the store. Two exceptions follow from question 1: a
+GitHub App key that Argo CD uses as its repository credentials, and an image pull secret needed
+by a component that runs before External Secrets (for example a private mirror of its image),
+are bootstrap secrets.
+
+- A new secret goes to the store by default. A pull request that puts one in SOPS says why,
+  against these two questions.
+- The SOPS list of an instance stays short: it grows only at installation or through such a
+  pull request, and shrinks when secrets move to the store
+  ([below](#move-a-secret-from-sops-to-the-store)). A secret that moves the other way, from
+  the store to SOPS, follows the same steps in reverse, in one pull request.
+- Backup copies go in the owner's password manager, outside the cluster and outside Git: the
+  age private key and the store credentials, which unlock everything else, and each value that
+  lives only in the store and cannot be recreated at its source, since a store may keep no
+  previous version. The other SOPS files need no copy: the age key decrypts them. Working
+  copies (the age key on the owner's machine, the Kubernetes Secrets in the cluster, the
+  credentials a consumer runs with) are not backups.
 
 ## How it works
 
