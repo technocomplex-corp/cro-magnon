@@ -413,7 +413,7 @@ enforced by the forge on every repository, private included.
 
 | Account | Repository permissions | Token scopes | Limits enforced by the forge |
 | --- | --- | --- | --- |
-| Owner | Admin | Personal | The only one allowed to merge to `main` of the factory's repositories and to push tags |
+| Owner | Admin | Personal | The only one allowed to merge to `main` of the factory's repositories; with the release identity, the only one allowed to push tags |
 | Dev | Write on every repository: `ai-factory`, the instance and cluster repositories, the projects | Repository and issue read and write; no admin, no organization, no package write | Cannot push to `main` or create a tag (branch and tag protection), cannot merge on the factory's repositories; works on its branches `feat/*`, `fix/*`, `tune/*` |
 | Ops | Read on every repository, which on Forgejo still lets it open and comment on issues | Repository read, issue read and write | Cannot push any branch or approve a pull request: it has no write permission; its account may create no repository (limit of 0), so it cannot open a pull request from a fork either |
 | Renovate | Write on every repository | Repository and issue read and write | Its branches `renovate/*` only |
