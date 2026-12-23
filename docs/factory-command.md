@@ -2,7 +2,13 @@
 
 Each factory instance has a `factory` command at the root of its private infra repository: it
 creates and operates that instance from the owner's machine (see the infra repository's
-README). The command itself lives in the infra repository; this repository ships only its
+README).
+
+> **Superseded by the three layers** (owner, 2026-12-23): the `factory` command moves into this
+> repository and no longer creates the cluster, which becomes the job of the cluster repository.
+> See [The factory command](product-spec.md#the-factory-command) and the
+> [migration](product-spec.md#migration-to-the-three-layers). This page describes the installer
+> as it works until that move. The command itself lives in the infra repository; this repository ships only its
 one-line installer, [`install/factory.sh`](../install/factory.sh), because the infra
 repository is private and cannot serve a script to `curl`.
 

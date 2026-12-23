@@ -13,19 +13,25 @@ factory where AI agents build, run and maintain projects on Kubernetes, under hu
 - **The owner** is the human who states needs, reviews and merges.
 - **Argo CD is the only deployer.** No agent writes to the cluster outside its own work
   namespaces: every change goes through a pull request, and Argo CD applies what is merged.
-- **Git is the source of truth**, and the forge is **GitHub** in v1.
+- **Git is the source of truth**. The forge is a self-hosted Forgejo installed by the factory
+  itself; GitHub is its push mirror, where this repository is public (see the
+  [product specification](docs/product-spec.md#forge)). Until the migration, the forge is still
+  GitHub.
 
 ## Repositories
 
-The factory uses two repositories:
+The factory is split into three layers, each in its own repository
+([architecture](docs/product-spec.md#architecture-three-layers)):
 
-| Repository | Role | Visibility |
+| Repository | Layer and role | Visibility |
 | --- | --- | --- |
-| `cro-magnon` (this one) | **ai-factory**: the generic factory (bootstrap, Argo CD applications, charts, default values, policies, shared presets, project template, docs) | Public |
-| `prehistoric-automated-code-factory` | **infra**: everything specific to one installation (cluster creation, instance Helm values, encrypted secrets, domains, internal addresses) | Private |
+| `cro-magnon` (this one) | **ai-factory**, the factory layer: Helm packages, Argo CD applications, default values, policies, shared presets, project template, the `factory` command, docs | Public |
+| `prehistoric-automated-code-factory` | **instance**, the instance layer: the configuration of one installation (domains, values, enabled packages, secret store references, SOPS-encrypted bootstrap secrets) | Private |
+| `lascaux-hq` | **cluster**, the cluster layer: creates the VM and the Kubernetes cluster with Ansible, up to a Kubernetes API that answers | Private |
 
-Nothing instance-specific ever goes into this repository. The infra repository pins this one
-by version tag.
+Nothing instance-specific ever goes into this repository. The instance repository pins this one
+by version tag. Until the migration is done, the instance repository is still the former
+`infra` repository, which also holds the cluster creation and the `factory` command.
 
 ## Installation target
 
@@ -36,10 +42,14 @@ A new factory instance installs on an existing Kubernetes cluster in two steps:
    including itself.
 
 See [docs/bootstrap.md](docs/bootstrap.md) for the full procedure and the local test.
+`factory install` automates these steps and installs the forge first
+([install and recovery](docs/product-spec.md#install-and-recovery)).
 
 ## The factory command
 
-The owner operates an instance with the `factory` command of its infra repository. Install it
+The owner operates an instance with the `factory` command, which moves into this repository
+([scope and subcommands](docs/product-spec.md#the-factory-command)); until then it lives in the
+instance repository. Install it
 on your machine (bash, git and Docker needed) with the one-line installer, giving your infra
 repository:
 
