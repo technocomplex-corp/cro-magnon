@@ -4,6 +4,12 @@ This repository holds the generic factory; the private infra repository holds ev
 specific to one installation. This document is the contract between them: what the infra
 repository provides, where, and how the factory reads it.
 
+> **Superseded by `factory.yaml`** (owner, 2026-12-23): the instance becomes a single file,
+> `factory.yaml`, validated against a schema of this repository, with no per-package values
+> files, and projects declare themselves instead of being listed by the instance. See
+> [Instance configuration](product-spec.md#instance-configuration-factoryyaml) and the
+> [migration](product-spec.md#migration-to-the-three-layers). This contract applies until then.
+
 ## Principles
 
 - **Product defaults live here**, in `values/<application>/values.yaml`. They never contain

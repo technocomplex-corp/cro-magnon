@@ -158,10 +158,9 @@ also update existing projects). It carries a single version for the whole factor
 ## Architecture: three layers
 
 The factory is split into three layers, each in its own repository, each knowing only the layer
-below it through a small contract (**Decided**, owner, 2026-12-23, for the cluster and factory
-layers; the instance layer is **Proposed** until the owner decides its scope). This replaces the former
-`infra` repository, which held everything about one installation, from the hypervisor to the
-Helm values.
+below it through a small contract (**Decided**, owner, 2026-12-23, for all three layers). This
+replaces the former `infra` repository, which held everything about one installation, from the
+hypervisor to the Helm values.
 
 ```mermaid
 flowchart TB
@@ -174,20 +173,24 @@ flowchart TB
         packages["Helm packages: Argo CD, forge, monitoring, secret stores, Ops, Dev, ..."]
     end
     subgraph instance_layer["3. Instance layer: instance repository (private)"]
-        config["Configuration of one installation (scope Proposed)"]
+        config["factory.yaml: the configuration of one installation"]
+    end
+    subgraph projects_layer["Projects (forge repositories with a chart)"]
+        project["Each project declares itself"]
     end
     ansible --> k8s
     k8s -- "kubeconfig" --> cmd
-    config -- "read by" --> cmd
-    cmd -- "installs Argo CD and the forge" --> packages
-    config -- "Argo CD syncs from it" --> packages
+    config -- "read and validated by" --> cmd
+    cmd -- "installs External Secrets, Argo CD and the forge" --> packages
+    config -- "Argo CD renders the packages from it" --> packages
+    project -- "found by an ApplicationSet" --> packages
 ```
 
 | Layer | What it does | Where | Tool | Status |
 | --- | --- | --- | --- | --- |
 | 1. Cluster | Creates the machines and the Kubernetes cluster, up to a Kubernetes API that answers; upgrades the node OS and Kubernetes | A private **cluster repository** per installation | Ansible, stateless, run from the owner's desktop or laptop on the LAN or the VPN, Docker as the only prerequisite | **Decided** (owner, 2026-12-23) |
 | 2. Factory | An aggregation of Helm packages (Argo CD, the forge, monitoring, secret stores, Ops, Dev, ...) plus the cluster configuration the factory manages (namespaces, policies, storage class, ingress); installs on any existing Kubernetes cluster | `ai-factory` (public): charts, Argo CD applications, default values, the `factory` command | The `factory` command for what must exist before Argo CD; Argo CD for everything else | **Decided** (owner, 2026-12-23) |
-| 3. Instance | The configuration of one installation; what it holds exactly is not settled | A private **instance repository** per installation | Git, read by the `factory` command and by Argo CD | **Proposed** (pending the owner's decision) |
+| 3. Instance | The configuration of one installation, in a single file, `factory.yaml`: what is the installation's own, everything else from the factory's defaults | A private **instance repository** per installation | Git, read and validated by the `factory` command, read by Argo CD | **Decided** (owner, 2026-12-23) |
 
 **Contract between the cluster and the factory** (**Proposed**): the cluster layer hands over a
 kubeconfig with cluster-admin rights and a cluster whose nodes are Ready with a working network
@@ -196,18 +199,110 @@ factory package. A setting that only the cluster can provide, such as the Pod Se
 the node OS or an extra disk for media, is the cluster layer's job and is named in the instance
 specification. The factory never calls the hypervisor or the node OS API.
 
-**Contract between the factory and the instance** (**Proposed**, pending the owner's decision
-on the instance layer): until it is settled, the [values contract](values-contract.md) applies as
-it is: the instance repository pins `ai-factory` by version tag and layers its values on the
-defaults of each package.
+**Contract between the factory and the instance** (**Decided**, owner, 2026-12-23): the
+instance is a single file, `factory.yaml`, at the root of the instance repository, with a schema
+that `ai-factory` ships and the `factory` command validates. The factory ships sensible defaults
+for every package; the instance sets only what is its own. There are no long Helm values files
+in the instance repository. The instance does not list the projects: they declare themselves
+(see [Projects declare themselves](#projects-declare-themselves)). It replaces the
+[values contract](values-contract.md), which applies until the
+[migration](#migration-to-the-three-layers).
+
+### Instance configuration: factory.yaml
+
+What the file holds (**Decided**, owner, 2026-12-23): the domain, the `ai-factory` version, the
+enabled packages, the sizes, the Infisical project, the mirror target and the off-site backup
+bucket. The exact field names and the schema are **Proposed**. It is not the project contract of
+the same name ([factory.yaml of a project](#repository-template-and-factoryyaml)): `kind` tells
+them apart.
+
+```yaml
+# factory.yaml at the root of an instance repository (format Proposed)
+apiVersion: ai-factory/v1
+kind: Instance
+factory:
+  version: v1.4.0            # ai-factory tag; Renovate opens the pull request that moves it
+domain: example.com          # each service gets a flat subdomain of it, e.g. argocd-factory.example.com
+size: small                  # default size of every package: small, medium or large
+packages:                    # enabled packages, on the factory's defaults; absent means off
+  forge: {}
+  monitoring: {size: medium} # a size per package overrides the default
+  grafana-mcp: {}
+  renovate: {}
+  dex: {}                    # single sign-on of the factory's tools
+secrets:
+  infisical:
+    host: https://eu.infisical.com
+    project: platform        # project of the platform scope; other scopes are added when used
+mirror:
+  github: example-org        # GitHub organization that receives the mirrors
+backup:
+  bucket: example-forge-backup   # off-site bucket of the forge dump (R2 by default)
+sso:                         # single sign-on through Dex (Proposed fields)
+  upstream: cloudflare-access   # Dex connector; issuer and client credentials are in Infisical
+  admin: <subject>           # upstream subject of the owner, given the admin role in each tool
+```
+
+Rules (**Proposed**):
+
+- **Validation**: the schema is a JSON Schema in `ai-factory`, versioned with it. `factory
+  doctor` and `factory install` validate the file against the schema of the pinned version, the
+  pull request check of the instance repository runs the same validation, and the root chart
+  carries the schema as its `values.schema.json`, so Argo CD refuses an invalid file too.
+- **Defaults and sizes**: each package has its defaults in `ai-factory`, with one preset per
+  size (requests, limits, retention, volume sizes); the instance picks a size, not numbers.
+- **How Argo CD reads it**: `factory install` applies one ApplicationSet whose Git files
+  generator reads `factory.yaml` from the instance repository. It renders the root application
+  of `ai-factory` at the tag `factory.version`, with `factory.yaml` as its only values file; the
+  root application renders one Application per enabled package. So merging a change to
+  `factory.yaml`, the version included, is the deployment, and nothing else in the instance
+  repository is read by Argo CD.
+- **Escape hatch**: a package may take a few inline Helm values under
+  `packages.<name>.values` for what the schema does not cover yet. A value that more than one
+  instance needs, or that stays, becomes a schema field in `ai-factory` instead.
+- **Secrets are not in it**: `factory.yaml` holds only names and references; every value that
+  is a secret, and the identity provider's issuer and client credentials, lives in Infisical
+  (see [Secrets](#secrets)).
+- **What depends on the cluster**: a package setting that depends on the node OS (the host path
+  of local volumes, for example) is a schema field whose default suits the recommended node OS
+  (Talos); what only the cluster can provide (an extra disk, the Pod Security level) stays in the
+  cluster repository.
+
+### Projects declare themselves
+
+The instance does not list projects (**Decided**, owner, 2026-12-23). A forge repository that
+contains a chart is a project, and Argo CD deploys it: an ApplicationSet of `ai-factory`, with
+the SCM provider generator on the forge, finds every repository of the organization that
+contains a chart and creates its Applications. Adding a project is creating its repository from
+the template; removing it is archiving or deleting the repository.
+
+Details (**Proposed**):
+
+- **Filter**: a repository is a project when it has both `factory.yaml` (the project contract)
+  and `chart/Chart.yaml`. The SCM provider generator of Argo CD for Gitea also serves Forgejo,
+  whose API is compatible: to check at implementation.
+- **Applications**: one per environment listed in the project's `factory.yaml`, in the
+  namespace `<project>-<environment>`, with the chart of the repository and its
+  `chart/values-<environment>.yaml`. The ApplicationSet passes `global.domain` and
+  `global.environment` from the instance, so a project names no instance detail and may be
+  public.
+- **Production pin**: `dev` follows `main`; `prod` follows the version pinned in the project
+  repository (`deploy/prod.yaml`), which a Renovate pull request moves after a release and the
+  owner merges. This replaces the Renovate pull request in the instance repository.
+- **Guardrails**: the project Applications run in an Argo CD project that allows namespaced
+  resources only, in the project's own namespaces; Kyverno enforces the same. Only the owner can
+  create a repository in the organization (the agents' accounts have a repository limit of 0),
+  so a project is deployed only once the owner has created it.
+- **Secrets of a project**: its chart declares its `ExternalSecret` manifests, read from the
+  store of the projects' scope ([Secrets](#secrets)); the instance holds nothing for it.
 
 ### Repositories
 
 | Repository | Role | Visibility | Hosted on | Status |
 | --- | --- | --- | --- | --- |
 | `ai-factory` (`cro-magnon`) | Factory layer: charts, Argo CD applications (`apps/`), root application (`bootstrap/`), default values (`values/`), Kyverno policies (`policies/`), shared presets (`presets/`), Copier template (`template/`), the `factory` command, docs | Public | The forge, mirrored to GitHub, where it stays publicly visible | **Decided** (owner, 2026-12-23) |
-| Instance repository | Instance layer: the configuration of one installation (scope **Proposed**) | Private | The forge, mirrored to a private GitHub repository | **Proposed** |
-| Cluster repository | Cluster layer: hypervisor and node OS automation (for example Proxmox and Talos), the cluster's own encrypted credentials (node OS secrets, kubeconfig) | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
+| Instance repository | Instance layer: `factory.yaml`, its docs (instance specification, runbooks) and its issues (incidents, Ops findings) | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
+| Cluster repository | Cluster layer: hypervisor and node OS automation (for example Proxmox and Talos); its credentials (node OS secrets, kubeconfig) live in the secret store, not in Git | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
 | Projects | One repository per project, from the template | Private or public | The forge, mirrored to GitHub (public once published) | **Decided** (owner, 2026-12-23) |
 
 All repositories, the factory's own included, live on the forge in the cluster (**Decided**,
@@ -224,9 +319,11 @@ production incident. Ops findings about an instance go to the instance repositor
 
 Superseded (owner, 2026-12-23): the factory "has 2 fixed repositories, hosted outside the
 cluster so that Argo CD reads them directly"; GitHub as the forge of v1; Forgejo "for projects
-only, never the factory"; the instance repository holding cluster creation (Proxmox, Talos). The
-cluster creation code moves to the cluster repository, and the `factory` command moves from the
-instance repository to `ai-factory` (see [Migration](#migration-to-the-three-layers)).
+only, never the factory"; the instance repository holding cluster creation (Proxmox, Talos), Helm
+values files per package, Kubernetes manifests, the list of projects and SOPS-encrypted secrets.
+The cluster creation code moves to the cluster repository, the `factory` command and the
+generic pieces move from the instance repository to `ai-factory`, and the rest becomes
+`factory.yaml` or is removed (see [Migration](#migration-to-the-three-layers)).
 
 ## The factory command
 
@@ -237,32 +334,37 @@ its own entry point in the cluster repository.
 
 It lives in `ai-factory` (**Decided**, owner, 2026-12-23), versioned with the factory, and keeps
 today's constraints (**Decided**): runs from the owner's desktop or laptop, on the LAN or the VPN
-only; Docker is the only prerequisite besides bash and git, every tool (kubectl, helm, sops, age,
-restic, yq) runs in a toolbox image built locally; stateless: it reads the real state from the
-cluster and the configuration on every run.
+only; Docker is the only prerequisite besides bash and git, every tool (kubectl, helm, restic,
+yq, the Infisical CLI) runs in a toolbox image built locally; stateless: it reads the real state
+from the cluster and the configuration on every run.
 
-Inputs (**Proposed**): a kubeconfig (from the cluster layer), the age private key of the instance
-(`~/.config/sops/age/keys.txt`, mounted read-only only for the commands that decrypt), and the
-instance configuration, from a local clone of the instance repository (`--config <path>`), or
-cloned on the fly from the forge or, when the forge is down, from its GitHub mirror. Which
-`ai-factory` version runs is the one the instance pins: the command checks out that tag before
+Inputs (**Proposed**, except the Infisical credentials, **Decided**, owner, 2026-12-23): a
+kubeconfig (from the cluster layer); the instance's `factory.yaml`, from a local clone of the
+instance repository (`--config <path>`), or cloned on the fly from the forge or, when the forge is
+down, from its GitHub mirror; and, for `install` and `restore-forge` only, the credentials of the
+cluster's Infisical machine identity, which the command asks for at a prompt that does not echo
+them (the owner pastes them from the password manager) and never writes to disk. Which
+`ai-factory` version runs is the one `factory.yaml` pins: the command checks out that tag before
 it acts, so that the installed packages and the command agree.
 
 Subcommands (**Proposed**):
 
 | Subcommand | What it does |
 | --- | --- |
-| `factory doctor` | Checks the machine (bash, git, Docker), the age key, the instance configuration, whether the Kubernetes API answers; changes nothing |
-| `factory install` | Installs the factory on a cluster: Argo CD and the out-of-band secrets, then the forge, restored when a dump exists, then hands everything else to Argo CD ([sequence](#install)). Idempotent: a second run changes only what is missing |
+| `factory doctor` | Checks the machine (bash, git, Docker), validates `factory.yaml` against its schema, checks whether the Kubernetes API and Infisical answer; changes nothing |
+| `factory validate` | Validates `factory.yaml` against the schema of the pinned version; the same check runs on the instance repository's pull requests |
+| `factory install` | Installs the factory on a cluster: the Infisical credentials Secret, External Secrets, Argo CD, then the forge, restored when a dump exists, then hands everything else to Argo CD ([sequence](#install)). Idempotent: a second run changes only what is missing |
 | `factory status` | Health of the factory: Argo CD Applications, forge, mirrors, age of the last forge backup and of the last restore test, pinned and latest `ai-factory` versions |
 | `factory upgrade` | Runs the steps of a new `ai-factory` version that Argo CD cannot do alone (a migration named in the release notes), after the pull request that moves the pin is merged; does nothing when the version has none. The version itself changes only through that pull request: a merged pull request is the deployment |
 | `factory backup` | Starts a forge backup now and lists the last snapshots |
 | `factory restore-forge` | Restores the forge from a snapshot of its dump (the latest by default), then reconciles it with the GitHub mirror ([recovery](#recovery)); `--from-mirror` recreates the repositories from the GitHub mirror instead |
 | `factory restore-test` | Runs the [restore test](#restore-test) now |
 | `factory forge-rescue` | Brings a broken forge back from the GitHub mirrors while the cluster runs ([recovery](#recovery)) |
-| `factory secret set` | Encrypts a bootstrap secret with SOPS into the instance repository, to commit through a pull request |
 | `factory self-update` | Updates the command (today's `factory update`) |
 | `factory shell` | Debugging shell in the toolbox |
+
+`factory secret set`, which encrypted a bootstrap secret with SOPS, is dropped with SOPS
+(**Decided**, owner, 2026-12-23): a secret is created in Infisical, never in Git.
 
 The one-line installer of the command stays in `ai-factory` ([`install/`](../install/)); once the
 command moves, it clones `ai-factory` (public) and records where the instance configuration is,
@@ -276,22 +378,28 @@ A first install, on a new cluster with no forge yet (**Proposed**, order **Decid
 2026-12-23):
 
 1. **Cluster layer**: the cluster repository creates the cluster and hands over its kubeconfig.
-2. **`factory install`** reads the instance configuration from a local clone (or the GitHub
-   mirror) and:
-   1. creates the out-of-band Secrets that must exist before Argo CD can read and decrypt Git:
-      the age key (`sops-age`) and the forge's bootstrap secrets, decrypted locally from the
-      instance configuration;
-   2. installs Argo CD with `helm install` (same chart, version and values as its Application,
-      so that Argo CD adopts it, as today);
-   3. installs the forge with `helm install`, from the same chart, version and values as the
-      forge's Argo CD Application, which adopts it later in the same way;
-   4. when no dump exists (a first install), creates the organization and Argo CD's read-only
+2. **`factory install`** reads and validates `factory.yaml` from a local clone (or the GitHub
+   mirror), asks for the cluster's Infisical machine identity credentials, and:
+   1. creates the one out-of-band Secret, the Infisical credentials, in the External Secrets
+      namespace;
+   2. installs External Secrets and the platform `ClusterSecretStore` with `helm install`, from
+      the same charts, versions and values as their Argo CD Applications, so that Argo CD adopts
+      them later; from then on every other secret, the forge's and Argo CD's included, comes
+      from Infisical through an `ExternalSecret`;
+   3. installs Argo CD with `helm install` in the same way (same chart, version and values as
+      its Application);
+   4. installs the forge with `helm install` in the same way, once its secrets (secret key,
+      admin credentials, backup bucket credentials, restic password) are synced from Infisical;
+   5. when no dump exists (a first install), creates the organization and Argo CD's read-only
       account, and pushes the repositories into the forge from their GitHub copies; when a dump
       exists, restores it (see [Recovery](#recovery)). Every other account, team, protection and
       mirror is left to the Job of the forge package, once Argo CD runs (see [Forge](#forge));
-   5. creates Argo CD's repository credentials for the forge and applies the root application,
-      which points at the instance repository **on the forge**, through its in-cluster address;
-   6. waits until every Application is Synced and Healthy, then turns mirroring on.
+   6. creates a token for Argo CD's account with the forge's admin credentials and applies it
+      as Argo CD's repository credentials for the forge (**Proposed**): a generated secret,
+      stored nowhere else, that every run of `install` can replace; then applies the
+      ApplicationSet that renders the root application from `factory.yaml` on the forge,
+      through its in-cluster address ([factory.yaml](#instance-configuration-factoryyaml));
+   7. waits until every Application is Synced and Healthy, then turns mirroring on.
 3. **Argo CD** syncs everything else from the instance repository on the forge: from then on, a
    merged pull request is the deployment.
 
@@ -322,7 +430,7 @@ When the cluster or the forge is lost (**Decided**, owner, 2026-12-23):
 `factory restore-forge --from-mirror` recreates every repository from its GitHub mirror. The code
 and its full history are kept; the issues, pull requests, comments, wikis and forge settings
 held only by the forge are lost. Accounts, teams, branch protections and mirrors are
-recreated from the instance configuration, which therefore describes them as code
+recreated by the Job of the forge package, from its defaults and `factory.yaml`
 (**Proposed**).
 
 **Forge down while the cluster runs** (**Proposed**): if a merged change breaks the forge (a
@@ -333,12 +441,14 @@ mirrors and syncs it at the last revision under which the forge was healthy. Onc
 answers, the revert goes through a pull request as usual, and the Application returns to the
 forge and to automatic sync.
 
-What to keep outside the cluster for a recovery (**Proposed**, following the
-[secret rule](#secrets)): the age private key, the credentials of the off-site bucket and the
-restic repository password (without it, no snapshot can be read), in the owner's password
-manager; the forge's secret key (it decrypts the credentials stored in
-its database, such as the push mirror tokens) and admin credentials, SOPS-encrypted in the
-instance repository.
+What a recovery needs from outside the cluster (**Decided**, owner, 2026-12-23, following the
+[secret rule](#secrets)): Infisical reachable, and the cluster's Infisical machine identity
+credentials, which the owner pastes from the password manager when `factory install` asks for
+them. Everything else comes from Infisical: the credentials of the off-site bucket, the restic
+repository password (without it, no snapshot can be read), the forge's secret key (it decrypts
+the credentials stored in its database, such as the push mirror tokens) and its admin
+credentials. Each of these cannot be recreated at its source, so each has a copy in the owner's
+password manager too, for the day Infisical itself is lost.
 
 ### Restore test
 
@@ -418,12 +528,13 @@ enforced by the forge on every repository, private included.
 | Ops | Read on every repository, which on Forgejo still lets it open and comment on issues | Repository read, issue read and write | Cannot push any branch or approve a pull request: it has no write permission; its account may create no repository (limit of 0), so it cannot open a pull request from a fork either |
 | Renovate | Write on every repository | Repository and issue read and write | Its branches `renovate/*` only |
 | Mirror | None on the forge; push on the GitHub mirrors only | GitHub token, contents write on the mirrors | Only identity allowed to push to GitHub |
-| Argo CD | Read on the repositories it deploys (`ai-factory`, the instance repository, the projects' charts) | Repository read | Reads only; created by `factory install`, its token is a bootstrap secret |
+| Argo CD | Read on the repositories it deploys (`ai-factory`, the instance repository, the projects' charts) | Repository read | Reads only; created by `factory install`, which also generates its token ([install](#install)) |
 | Release | Write on the repositories that release | Repository write, package write | With the owner, the only identity allowed to push tags `v*` and the release commit on `main`; used only by the release job of the forge's CI |
 
-Accounts, teams, branch and tag protections and push mirrors are described as code in the
-instance configuration and applied through the Forgejo API by a Job of the forge package, so that
-a merged pull request changes them (**Proposed**), never by hand: `main` protected with required checks and
+Accounts, teams, branch and tag protections and push mirrors are described as code in the forge
+package, the same for every instance, and applied through the Forgejo API by a Job of the
+package; the instance gives only what is its own in `factory.yaml` (the owner's account, the
+mirror target), so that a merged pull request changes them (**Proposed**), never by hand: `main` protected with required checks and
 the owner's approval, tags `v*` protected for the owner and the release job. Limiting Dev to its
 own branch prefixes depends on how Forgejo matches overlapping protection patterns: to check at
 implementation, with the instructions of Dev as the fallback. The Dev and Ops tokens live in
@@ -463,53 +574,85 @@ it on.
 | Monitoring | Metrics, logs, alerts, SLOs; alerts pushed to Ops | victoria-metrics-k8s-stack, VictoriaLogs, Grafana; Grafana MCP server for the agents, read-only (Viewer service account) and reachable inside the cluster only; Grafana keeps its database on a volume for that service account (**Decided**, owner, 2026-12-22); default alerts in the project template ([monitoring](monitoring.md)) | **Decided** |
 | GitOps | The only actor that deploys | Argo CD | **Decided** |
 | Renovate | Update pull requests: Renovate everywhere, same preset, self-hosted on the forge, since the hosted app works only on GitHub; nothing on the GitHub mirrors, where Dependabot security alerts may stay on as information | Self-hosted Renovate as a CronJob, a package of the factory | **Decided** (owner, 2026-12-23, follows from the forge); Dependabot on the mirrors **Proposed** |
-| Secrets | Agent tokens, publication keys, application credentials | An external secret store read by External Secrets Operator, Infisical (Cloud) as the default provider; SOPS + age, decrypted in Argo CD by ksops, for the bootstrap secrets only (v1); Vault / OpenBao (target) ([details](#secrets)) | **Decided** (owner, 2026-12-22) |
+| Secrets | Agent tokens, publication keys, application credentials | An external secret store read by External Secrets Operator, Infisical (Cloud) as the default provider, for every secret; no SOPS; Vault / OpenBao (target) ([details](#secrets)) | **Decided** (owner, 2026-12-23) |
+| Single sign-on | Owner login to the factory's tools (Argo CD, Grafana, Forgejo and the other factory UIs); not the projects, not the agents | [Dex](https://dexidp.io/), an identity broker, as a factory package; upstream identity provider chosen by the instance, Cloudflare Access by default ([details](#single-sign-on)) | **Decided** (owner, 2026-12-23) |
 | Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel | **Proposed** |
 | Storage | Volumes for monitoring | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
 | Backup | Repositories, volumes, cluster | v1: the forge only, with a daily dump to off-site object storage and the GitHub mirror ([Forge](#forge), **Decided**, owner, 2026-12-23); no backup of the other volumes (**Decided**, owner, 2026-12-22); copies of key secrets in the owner's password manager ([Secrets](#secrets), **Decided**, owner, 2026-12-22, #63); restic of the other volumes to off-site object storage after v1; Velero (target) | **Decided** (v1); **Proposed** (after v1) |
 
+### Single sign-on
+
+The factory's tools share one login through [Dex](https://dexidp.io/), a lightweight identity
+broker shipped as a factory package (**Decided**, owner, 2026-12-23):
+
+- **Scope**: the factory's own tools only: Argo CD, Grafana, Forgejo and the other factory web
+  interfaces. Projects (a public site, a game) are out of scope and handle their own users. The
+  agents do not use single sign-on: they authenticate with their own tokens.
+- **Clients**: each tool is an OIDC client of Dex. Their client secrets, and Dex's own
+  credentials at the upstream provider, live in the secret store and reach the cluster through
+  External Secrets ([Secrets](#secrets)); no single sign-on secret is in Git.
+- **Upstream identity provider**: one, chosen by the instance; Cloudflare Access by default
+  (**Decided**, owner, 2026-12-23), as an OIDC provider for Dex. In Cloudflare Zero Trust, an
+  Access application of type SaaS with the OIDC protocol gives an issuer
+  (`https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client-id>`), a client ID and a
+  client secret; its redirect URL is Dex's `/callback`. The free plan of Zero Trust includes it
+  (checked 2026-12-23 on Cloudflare's plan page: "Protect self-hosted, SaaS, and non-web apps"
+  and identity providers are included, with a limit of 50 users). Dex uses its generic OIDC
+  connector, so another provider (Google, GitHub, a self-hosted one) is a change of connector,
+  not of the tools.
+- **Roles** (**Proposed**): Dex's OIDC connector does not pass groups by default, so each tool
+  gives its admin role to the owner's identity, the `sso.admin` subject of `factory.yaml`; every
+  other identity gets no role.
+- **Break-glass** (**Proposed**): each tool keeps a local admin account, turned off in normal
+  use, whose credentials are in the secret store with a copy in the owner's password manager, so
+  that Dex or the upstream provider being down never locks the owner out. Turning it on needs the
+  cluster's kubeconfig and is recorded in an incident issue.
+- **Exposure**: Dex's issuer URL is reached by the owner's browser and by the tools; it sits
+  behind the instance's web access path like the tools, under a flat subdomain of the domain.
+
+Superseded (owner, 2026-12-23): each tool registered on its own at the upstream provider, with
+its single sign-on secret in SOPS.
+
 ### Secrets
 
-**The rule** (**Decided**, owner, 2026-12-22, [#63](https://github.com/technocomplex-corp/cro-magnon/issues/63)), for an instance that uses a
-store: a secret goes in SOPS only if it is needed to start the cluster, or to repair it when the
-store or External Secrets is down; everything else goes in the store. Test: (1) is it needed
-before External Secrets has read the store? (2) if the store or External Secrets is down, does the
-owner need it to diagnose or repair? Yes to either means SOPS, otherwise the store. So a new
-secret goes to the store by default, and a pull request that puts one in SOPS says why; the SOPS
-list stays short: it grows only at installation or through such a pull request. Backup copies of
-secrets go in the owner's password manager: the age private key and the store credentials, which
-unlock everything else, and each value that lives only in the store and cannot be recreated at its
-source. The other SOPS files need no copy, since the age key decrypts them; working copies, such as the Kubernetes Secrets in the cluster, are not
-backups.
+**The rule** (**Decided**, owner, 2026-12-23; supersedes the SOPS rule of 2026-12-22,
+[#63](https://github.com/technocomplex-corp/cro-magnon/issues/63)): every secret lives in the
+external secret store, Infisical by default, and reaches the cluster through
+[External Secrets Operator](https://external-secrets.io/). No secret goes into Git, even
+encrypted: no SOPS, no age key, no ksops.
 
-Two kinds of secrets (**Decided**, owner, 2026-12-22):
+- **One bootstrap secret**: the credentials of the cluster's machine identity for the store,
+  which External Secrets uses to read it. `factory install` asks the owner for them (pasted from
+  the password manager) and creates them as the only out-of-band Secret; they are never written
+  to disk or to Git.
+- **Everything else**, the secrets that used to be bootstrap secrets included, is in the store:
+  the forge's own secrets (secret key, admin credentials, off-site bucket credentials, restic
+  password), the client secrets of single sign-on ([Dex](#single-sign-on)) and the local admin
+  credentials of the tools, the agents' and Renovate's forge tokens,
+  the mirror token, image pull secrets and the projects' secrets. `factory install` installs
+  External Secrets first, so that each of them is synced before the component that needs it.
+  Argo CD's forge token is the one exception: `factory install` generates it and applies it
+  directly, and can generate it again at any time ([install](#install)).
+- **The cluster layer's credentials** (node OS secrets, kubeconfig) are in the store too, in a
+  project of their own that the cluster's machine identity cannot read; the cluster
+  repository's entry point reads them with the owner's own login to the store (**Proposed**).
+- **Repairing without the store**: the rule that kept the single sign-on of Argo CD in SOPS, so
+  that the owner could repair External Secrets, is superseded. If the store or External Secrets
+  is down, the Secrets already synced stay in the cluster, single sign-on included; if single
+  sign-on itself is down, the local admin accounts are the way in
+  ([break-glass](#single-sign-on)); and the kubeconfig of the cluster layer always is.
+- **Backup copies** go in the owner's password manager: the cluster's machine identity
+  credentials, which unlock everything else, and each value in the store that cannot be
+  recreated at its source (the restic password, the forge's secret key, for example). Working
+  copies, such as the Kubernetes Secrets in the cluster, are not backups.
 
-- **Bootstrap secrets**: what must exist before the cluster, Argo CD or External Secrets runs,
-  or what the owner needs to diagnose or repair the cluster while the store or External Secrets
-  is down: the
-  cluster's own credentials (for example the kubeconfig and the secrets of the node operating
-  system, committed in the cluster repository), the Argo CD repository credentials for the forge
-  (Argo CD needs them to read Git, so before it can deploy External Secrets), the forge's own
-  secrets that `factory install` needs before Argo CD runs (its secret key, its admin
-  credentials, the credentials of its off-site bucket and the restic repository password,
-  **Proposed**, 2026-12-23), the
-  credentials External Secrets uses to read the store, and the single sign-on of Argo CD. Except
-  the cluster's own credentials, they are committed in the instance repository encrypted with
-  SOPS and age. The repository credentials are decrypted and applied at bootstrap by
-  `factory install` (by hand in the fallback of [bootstrap.md](bootstrap.md)), like the age
-  private key, which never enters Git; the others are decrypted in
-  Argo CD by ksops. The age private key and the store credentials have a backup copy in the
-  owner's password manager, outside the cluster and outside Git, reachable even if the factory is
-  down.
-- **Every other secret** lives in an external secret store and reaches the cluster through
-  [External Secrets Operator](https://external-secrets.io/), an `ai-factory` component that is off
-  until the instance configures a store. Git holds only the `ExternalSecret` manifests (which key
-  of the store becomes which Kubernetes Secret), never the values. Adding a secret: create it in
-  the store, declare it in an `ExternalSecret`, Argo CD syncs; no commit of its value. The
-  instance provides the store definitions (`ClusterSecretStore`) and their credentials;
-  `ai-factory` ships nothing specific to one installation. Secret values are the one exception to
-  **Everything in Git**: they change in the store, whose audit log, when the provider's plan has
-  one, is their trace.
+Where the manifests live (**Proposed**): each package of `ai-factory` declares the
+`ExternalSecret` manifests it needs, with fixed key names in the store documented by the
+package, and each project declares its own in its chart. The store definitions
+(`ClusterSecretStore`) are rendered by the secret stores package from `factory.yaml`. The
+instance repository holds no manifest and no value. Secret values are the one exception to
+**Everything in Git**: they change in the store, whose audit log, when the provider's plan has
+one, is their trace.
 
 Default provider (**Decided**): [Infisical](https://infisical.com/), Cloud free tier, read with
 universal auth (a machine identity's client ID and client secret). Layout (**Proposed**): one
@@ -793,10 +936,13 @@ meantime.
 | Pull request opened or updated | Light CI: lint, unit tests, commitlint, secret scan | None | None |
 | Merge to `main` | Build | Image `sha-<short>` | `dev`, automatically |
 | Pre-release, on demand | semantic-release + heavy pipeline | Image and chart `X.Y.Z-rc.N` | `dev` (no staging in v1) |
-| Release, scheduled or on demand | semantic-release + heavy pipeline (multi-architecture, end-to-end tests; target: cosign and SBOM) | Image `X.Y.Z`, `X.Y`, `X`; chart `X.Y.Z` | `prod`, through a Renovate pull request in `infra` merged by the owner |
+| Release, scheduled or on demand | semantic-release + heavy pipeline (multi-architecture, end-to-end tests; target: cosign and SBOM) | Image `X.Y.Z`, `X.Y`, `X`; chart `X.Y.Z` | `prod`, through a Renovate pull request in the project merged by the owner |
 
-Going to production remains a pull request: Renovate detects the new version in `infra`, the
-owner reviews and merges, Argo CD deploys.
+Going to production remains a pull request: Renovate detects the new version and moves the
+production pin of the project (**Proposed**, since the instance no longer lists the projects,
+see [Projects declare themselves](#projects-declare-themselves)), the owner reviews and merges,
+Argo CD deploys. A new version of the factory itself is the same, in `factory.yaml` of the
+instance repository.
 
 **Merging pull requests (Proposed)**
 
@@ -871,7 +1017,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Environments | `dev` / `prod` namespaces | Node pools or separate clusters |
 | Storage | `local-path` | Longhorn or Ceph |
 | Database | Postgres provided by the chart | CloudNativePG with replicas |
-| Secrets | External store (Infisical by default) through External Secrets; SOPS + age for the bootstrap secrets only | Vault / OpenBao, same External Secrets manifests |
+| Secrets | External store (Infisical by default) through External Secrets, for every secret; one bootstrap secret, the store credentials | Vault / OpenBao, same External Secrets manifests |
 | Exposure | Ingress + cert-manager, VPN access | Dedicated load balancer, WAF if exposed |
 | Monitoring | VictoriaMetrics and VictoriaLogs, short retention | Long retention, distributed storage |
 | Forge | Forgejo in the cluster for every repository, SQLite, one runner; GitHub mirror | PostgreSQL, rootless runners |
@@ -890,9 +1036,9 @@ for their phase.
 
 **Blocking before the first commit**
 
-- [ ] **SOPS age key** (**Decided**): stored outside the cluster and outside Git, with a backup
-  copy in the owner's password manager ([Secrets](#secrets)), reachable even if the factory is
-  down. Create `.sops.yaml` before the first bootstrap secret.
+- [ ] **Secret store credentials** (**Decided**, owner, 2026-12-23): the cluster's machine
+  identity for the store, kept in the owner's password manager ([Secrets](#secrets)), outside the
+  cluster and outside Git, reachable even if the factory is down.
 - [ ] **Secret scan from day one**: gitleaks as a pre-commit hook and in CI on `ai-factory`,
   public from its creation.
 - [ ] **`ai-factory` license** (MIT, **Decided**), with `README`, `CONTRIBUTING` and
@@ -924,8 +1070,8 @@ later phases build on the forge.
 
 1. **Foundation**: repositories `ai-factory` (public), instance and cluster (private), a
    one-node Kubernetes cluster created by the cluster layer, Argo CD installed by
-   `factory install`, root application, SOPS for the bootstrap secrets, External Secrets with
-   the instance's secret store for the others.
+   `factory install`, root application rendered from `factory.yaml`, External Secrets with the
+   instance's secret store for every secret, single sign-on through Dex.
 2. **Forge and publication**: Forgejo in the cluster with its runner, the agents' forge
    accounts, branch and tag protections, mirrors to GitHub, daily dump to off-site object
    storage and the restore test, secret scan, publication by making the GitHub mirror public
@@ -962,44 +1108,64 @@ kept: nothing here rebuilds it.
 
 1. **Cluster repository**: the owner creates it (private, on GitHub for now). The hypervisor and
    node OS code of the instance repository moves there as is: the Ansible playbooks, their
-   toolbox, the node OS configuration and its encrypted credentials, the cluster runbooks. It
-   gets its own entry point for `vm` and `cluster` commands. The instance repository keeps a
-   pointer to it.
+   toolbox, the node OS configuration and the cluster runbooks. Its credentials (node OS secrets,
+   kubeconfig) move from SOPS to their own project in the secret store
+   ([Secrets](#secrets)). It gets its own entry point for `vm` and `cluster` commands. The
+   instance repository keeps a pointer to it.
 2. **`factory` command in `ai-factory`**: the command moves from the instance repository,
-   without its `vm` and `cluster` commands, and gains `--config`; the installer clones
-   `ai-factory` instead of the instance repository. `install` first covers today's bootstrap
-   (Argo CD, root application), still reading from GitHub.
-3. **Forge package**: `ai-factory` ships the Forgejo Application (off by default), the runner,
+   without its `vm`, `cluster` and `secret set` commands, and gains `--config`; the installer
+   clones `ai-factory` instead of the instance repository. `install` first covers today's
+   bootstrap (Argo CD, root application), still reading from GitHub.
+3. **Secrets out of SOPS**: every SOPS-encrypted secret of the instance repository is created
+   in the secret store (single sign-on, image pull secrets, the projects' chart credentials) and
+   its `ExternalSecret` moves into the package or project chart that uses it; then the SOPS
+   files, `.sops.yaml`, ksops in Argo CD and the `sops-age` Secret are removed, and the age key
+   is retired from the password manager once no SOPS file is in use, the cluster repository's
+   included. The store credentials become the one bootstrap secret, created by
+   `factory install`.
+4. **`factory.yaml`**: `ai-factory` ships the schema, the size presets and the root
+   ApplicationSet that reads `factory.yaml`; the instance's values files shrink to the fields of
+   `factory.yaml`, and what is generic in them (ingress, storage, Grafana and Argo CD settings)
+   becomes a default of `ai-factory`. The instance's Kubernetes manifests and its root
+   application overlay are removed.
+5. **Projects declare themselves**: `ai-factory` ships the projects ApplicationSet; each project
+   repository gets its `chart/values-<environment>.yaml` and its production pin, and its
+   Application file in the instance repository is removed once the ApplicationSet deploys it.
+6. **Single sign-on**: the Dex package, its upstream application at the provider, and each tool
+   switched to Dex, with its local admin account kept off for break-glass.
+7. **Forge package**: `ai-factory` ships the Forgejo Application (off by default), the runner,
    the backup CronJob (dump, restic, off-site upload), the restore test, and the `backup`,
    `restore-forge` and `restore-test` commands; and self-hosted Renovate as a package.
-4. **Forge on, empty**: the instance turns the forge on, with its bootstrap secrets in SOPS and
-   its off-site bucket (created by the owner). Backups run, and a first restore test passes
-   before any repository moves.
-5. **Accounts and protections**: the Dev, Ops, Renovate and mirror accounts, their tokens in the
-   secret store, branch and tag protections from the instance configuration.
-6. **Repositories move**, one at a time, projects first, then `ai-factory`, the cluster
-   repository, and the instance repository last: Forgejo's migration from GitHub imports the
-   code, issues, pull requests, labels and milestones; the GitHub repository becomes its mirror
-   (push mirror, or publication job for a public one), with a ruleset that lets only the
-   mirror identity push. CI runs on the forge from then on (the workflows move to `.forgejo/workflows/`, or stay in `.github/workflows/`, which
-   Forgejo reads too); GitHub Actions stays only for what the forge cannot run (macOS).
-7. **Agents switch**: Orca points at the forge (`ORCA_GITEA_API_BASE_URL`, Dev's forge token)
-   and Ops at the forge's API; the wake of Dev moves to a forge webhook or a schedule
-   ([Forge](#forge)).
-8. **Argo CD switches**: `factory install`, run again, points the root application and the
-   repository credentials at the forge; the GitHub repository credentials are deleted.
-9. **Recovery drill**: the full [recovery](#recovery) on a throwaway cluster, from the dump and
-   then from the mirror.
-10. **Clean-up**: the GitHub Apps and machine account of the agents, the GitHub rulesets applied
+8. **Forge on, empty**: the instance turns the forge on in `factory.yaml`, with its secrets in
+   the store and its off-site bucket (created by the owner). Backups run, and a first restore
+   test passes before any repository moves.
+9. **Accounts and protections**: the Dev, Ops, Renovate and mirror accounts, their tokens in the
+   secret store, branch and tag protections from the forge package.
+10. **Repositories move**, one at a time, projects first, then `ai-factory`, the cluster
+    repository, and the instance repository last: Forgejo's migration from GitHub imports the
+    code, issues, pull requests, labels and milestones; the GitHub repository becomes its mirror
+    (push mirror, or publication job for a public one), with a ruleset that lets only the
+    mirror identity push. CI runs on the forge from then on (the workflows move to
+    `.forgejo/workflows/`, or stay in `.github/workflows/`, which Forgejo reads too); GitHub
+    Actions stays only for what the forge cannot run (macOS).
+11. **Agents switch**: Orca points at the forge (`ORCA_GITEA_API_BASE_URL`, Dev's forge token)
+    and Ops at the forge's API; the wake of Dev moves to a forge webhook or a schedule
+    ([Forge](#forge)).
+12. **Argo CD switches**: `factory install`, run again, points the root ApplicationSet and the
+    repository credentials at the forge; the GitHub repository credentials are deleted.
+13. **Recovery drill**: the full [recovery](#recovery) on a throwaway cluster, from the dump and
+    then from the mirror, with only the store credentials pasted from the password manager.
+14. **Clean-up**: the GitHub Apps and machine account of the agents, the GitHub rulesets applied
     by code, the hosted Renovate app and the GitHub-specific docs and scripts are removed.
 
 Reused as is: the charts, Argo CD applications, default values, policies, presets and template of
-`ai-factory`; the [values contract](values-contract.md) (only the repository URLs change); the
-secret rule, SOPS and age with the same key, Infisical and External Secrets; the Ansible code and
+`ai-factory`; Infisical and External Secrets, which now carry every secret; the Ansible code and
 toolbox, which only move; the one-line installer pattern.
 
-Obsolete: the GitHub identities of the agents (GitHub Apps, then the Dev machine account with a
-fine-grained token) and their keys in
+Obsolete: SOPS, age, ksops and `factory secret set`; the rule that kept bootstrap secrets in
+SOPS, single sign-on included; the [values contract](values-contract.md) and the per-package
+values files of the instance; the instance's list of projects; the GitHub identities of the
+agents (GitHub Apps, then the Dev machine account with a fine-grained token) and their keys in
 the secret store; the GitHub rulesets applied by code for the agents; the accepted risk of no
 branch limits on private GitHub repositories; the hosted Renovate app; GHCR for private images;
 "Forgejo for projects only, never the factory".
@@ -1020,8 +1186,13 @@ Points still to decide.
 - [ ] Three layers and forge: the points below have a **Proposed** default in this brief and
   wait for the owner's confirmation:
   - entry point of the cluster repository: its own wrapper (`vm` and `cluster` commands, its own
-    toolbox), with the same age key as the instance (recommended), rather than a `factory`
-    subcommand, which the owner ruled out;
+    toolbox), reading the cluster's credentials from the secret store with the owner's own login
+    (recommended), rather than a `factory` subcommand, which the owner ruled out;
+  - `factory.yaml`: the field names and the escape hatch `packages.<name>.values`;
+  - projects: the production pin in the project repository (`deploy/prod.yaml`), moved by a
+    Renovate pull request the owner merges, now that the instance no longer lists projects;
+  - single sign-on: the owner as the only admin, by subject, in each tool; the local admin
+    accounts as break-glass;
   - Forgejo on SQLite in v1 (recommended), PostgreSQL with the target;
   - runner: Docker-in-Docker sidecar in one privileged namespace in v1 (recommended), rootless
     BuildKit as the target;
