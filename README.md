@@ -26,7 +26,7 @@ The factory is split into three layers, each in its own repository
 | Repository | Layer and role | Visibility |
 | --- | --- | --- |
 | `cro-magnon` (this one) | **ai-factory**, the factory layer: Helm packages, Argo CD applications, default values, policies, shared presets, project template, the `factory` command, docs | Public |
-| `prehistoric-automated-code-factory` | **instance**, the instance layer: the configuration of one installation (domains, values, enabled packages, secret store references, SOPS-encrypted bootstrap secrets) | Private |
+| `prehistoric-automated-code-factory` | **instance**, the instance layer: the configuration of one installation; its exact scope is Proposed, pending the owner's decision | Private |
 | `lascaux-hq` | **cluster**, the cluster layer: creates the VM and the Kubernetes cluster with Ansible, up to a Kubernetes API that answers | Private |
 
 Nothing instance-specific ever goes into this repository. The instance repository pins this one
@@ -42,7 +42,8 @@ A new factory instance installs on an existing Kubernetes cluster in two steps:
    including itself.
 
 See [docs/bootstrap.md](docs/bootstrap.md) for the full procedure and the local test.
-`factory install` automates these steps and installs the forge first
+Once the `factory` command has moved here, `factory install` will automate these steps: it
+installs Argo CD and then the forge, before Argo CD deploys the rest
 ([install and recovery](docs/product-spec.md#install-and-recovery)).
 
 ## The factory command

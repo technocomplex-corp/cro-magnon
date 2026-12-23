@@ -92,8 +92,8 @@ Principles (**Decided**):
 
 Agents write only through pull requests on the forge, a Forgejo package of the factory that
 runs in the cluster (**Decided**, owner, 2026-12-23, see [Forge](#forge)); Argo CD is the only
-deployer. What leaves the cluster takes two paths: the push mirror to GitHub, where public
-repositories are published, and the daily encrypted dump of the forge to off-site object
+deployer. What leaves the cluster takes two paths: the mirror to GitHub, where public
+repositories are published after a secret scan, and the daily encrypted dump of the forge to off-site object
 storage.
 
 ```mermaid
@@ -113,7 +113,7 @@ flowchart LR
     end
 
     subgraph outside["Outside the cluster"]
-        mirror["GitHub: push mirror (public and private repositories)"]
+        mirror["GitHub mirror: private repositories, and public ones after a secret scan"]
         backup[("Daily encrypted forge dump (off-site object storage)")]
     end
 
@@ -126,7 +126,7 @@ flowchart LR
     workloads -- "metrics and logs" --> monitoring
     monitoring -- "alerts" --> ops
     ops -- "notifications" --> owner
-    repos -- "push mirror" --> mirror
+    repos -- "mirror" --> mirror
     forge -- "daily dump" --> backup
 ```
 
@@ -158,7 +158,8 @@ also update existing projects). It carries a single version for the whole factor
 ## Architecture: three layers
 
 The factory is split into three layers, each in its own repository, each knowing only the layer
-below it through a small contract (**Decided**, owner, 2026-12-23). This replaces the former
+below it through a small contract (**Decided**, owner, 2026-12-23, for the cluster and factory
+layers; the instance layer is **Proposed** until the owner decides its scope). This replaces the former
 `infra` repository, which held everything about one installation, from the hypervisor to the
 Helm values.
 
@@ -173,7 +174,7 @@ flowchart TB
         packages["Helm packages: Argo CD, forge, monitoring, secret stores, Ops, Dev, ..."]
     end
     subgraph instance_layer["3. Instance layer: instance repository (private)"]
-        config["Domains, values, enabled packages, Infisical references, SOPS bootstrap secrets"]
+        config["Configuration of one installation (scope Proposed)"]
     end
     ansible --> k8s
     k8s -- "kubeconfig" --> cmd
@@ -186,7 +187,7 @@ flowchart TB
 | --- | --- | --- | --- | --- |
 | 1. Cluster | Creates the machines and the Kubernetes cluster, up to a Kubernetes API that answers; upgrades the node OS and Kubernetes | A private **cluster repository** per installation | Ansible, stateless, run from the owner's desktop or laptop on the LAN or the VPN, Docker as the only prerequisite | **Decided** (owner, 2026-12-23) |
 | 2. Factory | An aggregation of Helm packages (Argo CD, the forge, monitoring, secret stores, Ops, Dev, ...) plus the cluster configuration the factory manages (namespaces, policies, storage class, ingress); installs on any existing Kubernetes cluster | `ai-factory` (public): charts, Argo CD applications, default values, the `factory` command | The `factory` command for what must exist before Argo CD; Argo CD for everything else | **Decided** (owner, 2026-12-23) |
-| 3. Instance | The configuration of one installation: domains, values, enabled packages, Infisical references (`ExternalSecret` manifests, store definitions), SOPS-encrypted bootstrap secrets, the Applications of the projects | A private **instance repository** per installation | Git, read by the `factory` command and by Argo CD | **Decided** (owner, 2026-12-23) |
+| 3. Instance | The configuration of one installation; what it holds exactly is not settled | A private **instance repository** per installation | Git, read by the `factory` command and by Argo CD | **Proposed** (pending the owner's decision) |
 
 **Contract between the cluster and the factory** (**Proposed**): the cluster layer hands over a
 kubeconfig with cluster-admin rights and a cluster whose nodes are Ready with a working network
@@ -195,17 +196,17 @@ factory package. A setting that only the cluster can provide, such as the Pod Se
 the node OS or an extra disk for media, is the cluster layer's job and is named in the instance
 specification. The factory never calls the hypervisor or the node OS API.
 
-**Contract between the factory and the instance** (**Decided**, unchanged): the
-[values contract](values-contract.md). The instance repository pins `ai-factory` by version tag
-so that it does not follow `main` blindly, enables or disables packages, and layers its values
-on the defaults of each package.
+**Contract between the factory and the instance** (**Proposed**, pending the owner's decision
+on the instance layer): until it is settled, the [values contract](values-contract.md) applies as
+it is: the instance repository pins `ai-factory` by version tag and layers its values on the
+defaults of each package.
 
 ### Repositories
 
 | Repository | Role | Visibility | Hosted on | Status |
 | --- | --- | --- | --- | --- |
 | `ai-factory` (`cro-magnon`) | Factory layer: charts, Argo CD applications (`apps/`), root application (`bootstrap/`), default values (`values/`), Kyverno policies (`policies/`), shared presets (`presets/`), Copier template (`template/`), the `factory` command, docs | Public | The forge, mirrored to GitHub, where it stays publicly visible | **Decided** (owner, 2026-12-23) |
-| Instance repository | Instance layer: everything above, specific to one installation | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
+| Instance repository | Instance layer: the configuration of one installation (scope **Proposed**) | Private | The forge, mirrored to a private GitHub repository | **Proposed** |
 | Cluster repository | Cluster layer: hypervisor and node OS automation (for example Proxmox and Talos), the cluster's own encrypted credentials (node OS secrets, kubeconfig) | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
 | Projects | One repository per project, from the template | Private or public | The forge, mirrored to GitHub (public once published) | **Decided** (owner, 2026-12-23) |
 
@@ -253,11 +254,12 @@ Subcommands (**Proposed**):
 | --- | --- |
 | `factory doctor` | Checks the machine (bash, git, Docker), the age key, the instance configuration, whether the Kubernetes API answers; changes nothing |
 | `factory install` | Installs the factory on a cluster: Argo CD and the out-of-band secrets, then the forge, restored when a dump exists, then hands everything else to Argo CD ([sequence](#install)). Idempotent: a second run changes only what is missing |
-| `factory status` | Health of the factory: Argo CD Applications, forge, push mirrors, age of the last forge backup and of the last restore test, pinned and latest `ai-factory` versions |
+| `factory status` | Health of the factory: Argo CD Applications, forge, mirrors, age of the last forge backup and of the last restore test, pinned and latest `ai-factory` versions |
 | `factory upgrade` | Runs the steps of a new `ai-factory` version that Argo CD cannot do alone (a migration named in the release notes), after the pull request that moves the pin is merged; does nothing when the version has none. The version itself changes only through that pull request: a merged pull request is the deployment |
 | `factory backup` | Starts a forge backup now and lists the last snapshots |
 | `factory restore-forge` | Restores the forge from a snapshot of its dump (the latest by default), then reconciles it with the GitHub mirror ([recovery](#recovery)); `--from-mirror` recreates the repositories from the GitHub mirror instead |
 | `factory restore-test` | Runs the [restore test](#restore-test) now |
+| `factory forge-rescue` | Brings a broken forge back from the GitHub mirrors while the cluster runs ([recovery](#recovery)) |
 | `factory secret set` | Encrypts a bootstrap secret with SOPS into the instance repository, to commit through a pull request |
 | `factory self-update` | Updates the command (today's `factory update`) |
 | `factory shell` | Debugging shell in the toolbox |
@@ -283,12 +285,13 @@ A first install, on a new cluster with no forge yet (**Proposed**, order **Decid
       so that Argo CD adopts it, as today);
    3. installs the forge with `helm install`, from the same chart, version and values as the
       forge's Argo CD Application, which adopts it later in the same way;
-   4. when no dump exists (a first install), creates the organization and the agents' accounts
-      on the forge and pushes the repositories into it from their GitHub copies; when a dump
-      exists, restores it (see [Recovery](#recovery));
+   4. when no dump exists (a first install), creates the organization and Argo CD's read-only
+      account, and pushes the repositories into the forge from their GitHub copies; when a dump
+      exists, restores it (see [Recovery](#recovery)). Every other account, team, protection and
+      mirror is left to the Job of the forge package, once Argo CD runs (see [Forge](#forge));
    5. creates Argo CD's repository credentials for the forge and applies the root application,
       which points at the instance repository **on the forge**, through its in-cluster address;
-   6. waits until every Application is Synced and Healthy, then turns the push mirrors on.
+   6. waits until every Application is Synced and Healthy, then turns mirroring on.
 3. **Argo CD** syncs everything else from the instance repository on the forge: from then on, a
    merged pull request is the deployment.
 
@@ -305,23 +308,35 @@ When the cluster or the forge is lost (**Decided**, owner, 2026-12-23):
    mirror, installs Argo CD and the forge, and **restores the forge from its latest dump**
    (`factory restore-forge`, called by `install` when a dump exists).
 3. **Reconcile with the mirror** (**Proposed**): the dump is up to a day old, while the GitHub
-   mirror may hold newer commits pushed before the loss. Before the push mirrors are turned back
+   mirror may hold newer commits pushed before the loss. Before mirroring is turned back
    on, `restore-forge` fetches each repository from its mirror and fast-forwards every branch and
    tag that is strictly ahead on the mirror; it reports any branch that diverged and changes
-   nothing on it. The push mirrors stay off until this step is done: turned on earlier, they
-   would push the older refs of the dump over the newer ones on GitHub.
+   nothing on it. Mirroring stays off until this step is done: turned on earlier, it would push
+   the older refs of the dump over the newer ones on GitHub. Since the dump brings its push
+   mirrors back already configured, `restore-forge` starts the restored forge with mirroring
+   turned off in its configuration and Actions turned off (so that no publication job runs
+   either), and `install` turns both on only after the reconcile.
 4. **Argo CD** is pointed at the forge and syncs the rest.
 
 **Fallback when the dump is unusable** (**Decided**, owner, 2026-12-23):
 `factory restore-forge --from-mirror` recreates every repository from its GitHub mirror. The code
 and its full history are kept; the issues, pull requests, comments, wikis and forge settings
-held only by the forge are lost. Accounts, teams, branch protections and push mirrors are
+held only by the forge are lost. Accounts, teams, branch protections and mirrors are
 recreated from the instance configuration, which therefore describes them as code
 (**Proposed**).
 
+**Forge down while the cluster runs** (**Proposed**): if a merged change breaks the forge (a
+chart upgrade that crashes it, for example), Argo CD can no longer read Git and no pull request
+can be opened to revert it. `factory forge-rescue` then follows the pattern of the Ops emergency
+mode: it turns off the automatic sync of the forge Application, points its sources at the GitHub
+mirrors and syncs it at the last revision under which the forge was healthy. Once the forge
+answers, the revert goes through a pull request as usual, and the Application returns to the
+forge and to automatic sync.
+
 What to keep outside the cluster for a recovery (**Proposed**, following the
-[secret rule](#secrets)): the age private key and the credentials that read the off-site backup,
-in the owner's password manager; the forge's secret key (it decrypts the credentials stored in
+[secret rule](#secrets)): the age private key, the credentials of the off-site bucket and the
+restic repository password (without it, no snapshot can be read), in the owner's password
+manager; the forge's secret key (it decrypts the credentials stored in
 its database, such as the push mirror tokens) and admin credentials, SOPS-encrypted in the
 instance repository.
 
@@ -352,7 +367,7 @@ requests, CI (Actions), branch and tag protections and container registry.
 | Software | [Forgejo](https://forgejo.org/), official Helm chart; Gitea only if Orca did not work with Forgejo, which it does (see below) | **Decided** (owner, 2026-12-23) |
 | Database | SQLite in v1 (one file, included in the dump); PostgreSQL with the target | **Proposed** |
 | Storage | One volume on the factory's storage class | **Proposed** |
-| GitHub | A push mirror of every repository: public repositories stay public there, private ones stay private; GitHub is no longer the forge | **Decided** (owner, 2026-12-23) |
+| GitHub | A mirror of every repository: public repositories stay public there, private ones stay private; GitHub is no longer the forge | **Decided** (owner, 2026-12-23); how each is mirrored **Proposed** (below) |
 | Backup | Daily `forgejo dump` to off-site object storage, Cloudflare R2 by default (free tier, 10 GB), encrypted with restic; retention 7 daily and 4 weekly snapshots | **Decided** (owner, 2026-12-23); restic and retention **Proposed** |
 | Restore | `factory restore-forge`; fallback from the GitHub mirror; monthly restore test | **Decided** (owner, 2026-12-23); details **Proposed** |
 | CI | Forgejo Actions, one runner in the cluster ([runner](#actions-runner)) | **Proposed** |
@@ -372,15 +387,23 @@ the Forgejo API or its CLI, and a Forgejo webhook calls the generic webhook of a
 automation to wake Dev on a new issue or a review; until then, a scheduled automation polls the
 forge.
 
-**Push mirror to GitHub** (**Proposed** for the details): Forgejo's built-in push mirror, synced
-on every push and at least hourly, with a GitHub token limited to the mirror repositories (a
-bootstrap secret, kept in the forge's database and in the instance configuration). It copies
-every branch and tag: this replaces the former rule "the native push mirror is ruled out because
-it copies every branch". For `ai-factory` this changes nothing, since its branches are public on
-GitHub today; for a public project, the secret scan therefore runs on every pull request and in
-the pre-commit hook, before a branch is pushed, as it does today on GitHub. Nobody pushes to the
-mirrors directly: a GitHub ruleset limits pushes to the mirror's identity (**Proposed**). External
-pull requests on a GitHub mirror are brought to the forge by the owner (see
+**Mirror to GitHub** (**Proposed** for the details), two ways depending on the visibility of
+the GitHub repository:
+
+- **Private repositories**: Forgejo's built-in push mirror, synced on every push and at least
+  hourly. It copies every branch and tag, which is harmless on a private repository.
+- **Public repositories** (`ai-factory` and the published projects): a publication job of the
+  forge's CI pushes `main` and the tags only, after the secret scan of that commit has passed.
+  The built-in push mirror stays ruled out there, because it copies every branch at once,
+  before any scan: a secret pushed by mistake to a branch would be public within seconds. So a
+  red scan still means that nothing leaves. A recovery from a public mirror gets `main` and the
+  tags back, not the short-lived branches.
+
+Both use a GitHub token limited to the mirror repositories, kept in the secret store (the Job of
+the forge package sets the mirrors up after External Secrets runs). Nobody pushes to the mirrors
+directly: a GitHub ruleset limits pushes to the mirror's identity on the public ones, and the
+mirror token is the only write access to the private ones. External pull requests on a public
+GitHub mirror are brought to the forge by the owner (see
 [Public publication and backup](#public-publication-and-backup)).
 
 **Forge identities** (**Proposed**): Dev and Ops each get their own forge account; the GitHub
@@ -395,6 +418,8 @@ enforced by the forge on every repository, private included.
 | Ops | Read on every repository, which on Forgejo still lets it open and comment on issues | Repository read, issue read and write | Cannot push any branch or approve a pull request: it has no write permission; its account may create no repository (limit of 0), so it cannot open a pull request from a fork either |
 | Renovate | Write on every repository | Repository and issue read and write | Its branches `renovate/*` only |
 | Mirror | None on the forge; push on the GitHub mirrors only | GitHub token, contents write on the mirrors | Only identity allowed to push to GitHub |
+| Argo CD | Read on the repositories it deploys (`ai-factory`, the instance repository, the projects' charts) | Repository read | Reads only; created by `factory install`, its token is a bootstrap secret |
+| Release | Write on the repositories that release | Repository write, package write | With the owner, the only identity allowed to push tags `v*` and the release commit on `main`; used only by the release job of the forge's CI |
 
 Accounts, teams, branch and tag protections and push mirrors are described as code in the
 instance configuration and applied through the Forgejo API by a Job of the forge package, so that
@@ -466,11 +491,13 @@ Two kinds of secrets (**Decided**, owner, 2026-12-22):
   system, committed in the cluster repository), the Argo CD repository credentials for the forge
   (Argo CD needs them to read Git, so before it can deploy External Secrets), the forge's own
   secrets that `factory install` needs before Argo CD runs (its secret key, its admin
-  credentials, the credentials of its off-site backup, **Proposed**, 2026-12-23), the
+  credentials, the credentials of its off-site bucket and the restic repository password,
+  **Proposed**, 2026-12-23), the
   credentials External Secrets uses to read the store, and the single sign-on of Argo CD. Except
   the cluster's own credentials, they are committed in the instance repository encrypted with
-  SOPS and age. The repository credentials are decrypted and applied by hand once,
-  at bootstrap, like the age private key, which never enters Git; the others are decrypted in
+  SOPS and age. The repository credentials are decrypted and applied at bootstrap by
+  `factory install` (by hand in the fallback of [bootstrap.md](bootstrap.md)), like the age
+  private key, which never enters Git; the others are decrypted in
   Argo CD by ksops. The age private key and the store credentials have a backup copy in the
   owner's password manager, outside the cluster and outside Git, reachable even if the factory is
   down.
@@ -797,12 +824,12 @@ Docker images, games, websites.
 
 Publication chain (**Proposed**, updated for the forge, owner, 2026-12-23):
 
-1. **Secret scan** (gitleaks): in the pre-commit hook and on every pull request of the forge; a
-   red scan blocks the merge.
-2. **Code**: every repository is push-mirrored to GitHub ([Forge](#forge)); publishing a project
-   means making its GitHub mirror public, after a secret scan of its whole history. The mirror
-   copies every branch and tag. This supersedes "a CI job pushes `main` and the tags, the native
-   push mirror is ruled out".
+1. **Secret scan** (gitleaks): in the pre-commit hook, on every pull request of the forge and on
+   `main` before the publication job; if it is red, nothing leaves.
+2. **Code**: every repository is mirrored to GitHub ([Forge](#forge)); publishing a project means
+   making its GitHub mirror public, after a secret scan of its whole history, and switching it
+   from the built-in push mirror to the publication job, which pushes `main` and the tags only,
+   after the scan.
 3. **Images**: on a version tag, build on the forge's runner and push to the forge's registry;
    public images are then copied to GHCR. Target: cosign signature and SBOM.
 4. **Websites and web games**: GitHub Pages / Cloudflare Pages, or exposure from the cluster
@@ -820,7 +847,7 @@ requests.
 
 Backup in v1 (**Decided**, owner, 2026-12-22, updated 2026-12-23): only the forge is backed up,
 since it now holds the code, issues and pull requests: a daily `forgejo dump`, encrypted with
-restic, to off-site object storage (Cloudflare R2 for the reference instance), plus the GitHub
+restic, to off-site object storage (Cloudflare R2 by default), plus the GitHub
 mirror of every repository; see [Forge](#forge) and [Install and recovery](#install-and-recovery).
 An instance may accept losing what its other volumes hold until backups exist. That includes the
 production data of projects on `local-path` volumes, such as their Postgres: an instance that
@@ -847,7 +874,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Secrets | External store (Infisical by default) through External Secrets; SOPS + age for the bootstrap secrets only | Vault / OpenBao, same External Secrets manifests |
 | Exposure | Ingress + cert-manager, VPN access | Dedicated load balancer, WAF if exposed |
 | Monitoring | VictoriaMetrics and VictoriaLogs, short retention | Long retention, distributed storage |
-| Forge | Forgejo in the cluster for every repository, SQLite, one runner; GitHub push mirror | PostgreSQL, rootless runners |
+| Forge | Forgejo in the cluster for every repository, SQLite, one runner; GitHub mirror | PostgreSQL, rootless runners |
 | Policies | A few Kyverno rules in `audit` | Full policies in `enforce` |
 | Images | Unsigned | cosign signature, SBOM |
 | Backup | The forge: daily dump to off-site object storage, GitHub mirror, monthly restore test (**Decided**, owner, 2026-12-23); copies of secrets in the owner's password manager ([Secrets](#secrets)); nothing else | restic of the other volumes, scheduled Velero, PBS |
@@ -900,7 +927,7 @@ later phases build on the forge.
    `factory install`, root application, SOPS for the bootstrap secrets, External Secrets with
    the instance's secret store for the others.
 2. **Forge and publication**: Forgejo in the cluster with its runner, the agents' forge
-   accounts, branch and tag protections, push mirrors to GitHub, daily dump to off-site object
+   accounts, branch and tag protections, mirrors to GitHub, daily dump to off-site object
    storage and the restore test, secret scan, publication by making the GitHub mirror public
    (**Decided**, owner, 2026-12-23; replaces GitHub organization, GitHub Apps, Actions and GHCR).
 3. **Maintenance**: self-hosted Renovate on every repository of the forge (Argo CD manager
@@ -952,9 +979,9 @@ kept: nothing here rebuilds it.
    secret store, branch and tag protections from the instance configuration.
 6. **Repositories move**, one at a time, projects first, then `ai-factory`, the cluster
    repository, and the instance repository last: Forgejo's migration from GitHub imports the
-   code, issues, pull requests, labels and milestones; the GitHub repository becomes its push
-   mirror, with a ruleset that lets only the mirror identity push. CI runs on the forge from then
-   on (the workflows move to `.forgejo/workflows/`, or stay in `.github/workflows/`, which
+   code, issues, pull requests, labels and milestones; the GitHub repository becomes its mirror
+   (push mirror, or publication job for a public one), with a ruleset that lets only the
+   mirror identity push. CI runs on the forge from then on (the workflows move to `.forgejo/workflows/`, or stay in `.github/workflows/`, which
    Forgejo reads too); GitHub Actions stays only for what the forge cannot run (macOS).
 7. **Agents switch**: Orca points at the forge (`ORCA_GITEA_API_BASE_URL`, Dev's forge token)
    and Ops at the forge's API; the wake of Dev moves to a forge webhook or a schedule
@@ -972,7 +999,7 @@ secret rule, SOPS and age with the same key, Infisical and External Secrets; the
 toolbox, which only move; the one-line installer pattern.
 
 Obsolete: the GitHub identities of the agents (GitHub Apps, then the Dev machine account with a
-fine-grained token, whose pull request is still open in the reference instance) and their keys in
+fine-grained token) and their keys in
 the secret store; the GitHub rulesets applied by code for the agents; the accepted risk of no
 branch limits on private GitHub repositories; the hosted Renovate app; GHCR for private images;
 "Forgejo for projects only, never the factory".
@@ -998,8 +1025,9 @@ Points still to decide.
   - Forgejo on SQLite in v1 (recommended), PostgreSQL with the target;
   - runner: Docker-in-Docker sidecar in one privileged namespace in v1 (recommended), rootless
     BuildKit as the target;
-  - push mirror of every branch and tag, public projects included (recommended), rather than a
-    CI job that pushes `main` and the tags only;
+  - mirrors: built-in push mirror for private repositories, a publication job pushing `main` and
+    the tags after the secret scan for public ones (recommended), rather than the built-in push
+    mirror everywhere, which would publish every branch before any scan;
   - external pull requests: opened on the GitHub mirror, brought to the forge by the owner;
   - backup: restic encryption, 7 daily and 4 weekly snapshots; restore test monthly (automated)
     and full drill twice a year;
