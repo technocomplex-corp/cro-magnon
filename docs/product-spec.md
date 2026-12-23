@@ -233,7 +233,8 @@ packages:                    # enabled packages, on the factory's defaults; abse
 secrets:
   infisical:
     host: https://eu.infisical.com
-    project: platform        # project of the platform scope; other scopes are added when used
+    projects:                # Infisical project slug per scope; a scope without one has no store
+      platform: platform-abc123
 mirror:
   github: example-org        # GitHub organization that receives the mirrors
 backup:
@@ -1130,44 +1131,48 @@ kept: nothing here rebuilds it.
    without its `vm`, `cluster` and `secret set` commands, and gains `--config`; the installer
    clones `ai-factory` instead of the instance repository. `install` first covers today's
    bootstrap (Argo CD, root application), still reading from GitHub.
-3. **Secrets out of SOPS**: every SOPS-encrypted secret of the instance repository is created
-   in the secret store (single sign-on, image pull secrets, the projects' chart credentials) and
-   its `ExternalSecret` moves into the package or project chart that uses it; then the SOPS
-   files, `.sops.yaml`, ksops in Argo CD and the `sops-age` Secret are removed, and the age key
-   is retired from the password manager once no SOPS file is in use, the cluster repository's
-   included. The store credentials become the one bootstrap secret, created by
-   `factory install`.
-4. **`factory.yaml`**: `ai-factory` ships the schema, the size presets and the root
+3. **`factory.yaml`**: `ai-factory` ships the schema, the size presets and the root
    ApplicationSet that reads `factory.yaml`; the instance's values files shrink to the fields of
    `factory.yaml`, and what is generic in them (ingress, storage, Grafana and Argo CD settings)
-   becomes a default of `ai-factory`. The instance's Kubernetes manifests and its root
-   application overlay are removed.
-5. **Projects declare themselves**: `ai-factory` ships the projects ApplicationSet; each project
-   repository gets its `chart/values-<environment>.yaml` and its production pin, and its
-   Application file in the instance repository is removed once the ApplicationSet deploys it.
-6. **Single sign-on**: the Dex package, its upstream application at the provider, and each tool
+   becomes a default of `ai-factory`. The root ApplicationSet replaces the instance's root
+   application overlay and reads `factory.yaml` from GitHub until Argo CD switches to the forge.
+4. **Single sign-on**: the Dex package, its upstream application at the provider, and each tool
    switched to Dex, with its local admin account kept off for break-glass.
-7. **Forge package**: `ai-factory` ships the Forgejo Application (off by default), the runner,
+5. **Secrets out of SOPS**: every SOPS-encrypted secret of the instance repository is created
+   in the secret store, and each SOPS file is removed only once its replacement is live (an
+   `ExternalSecret`, or nothing when its user is gone, such as the single sign-on secrets after
+   step 4), since Argo CD prunes what leaves Git; the store credentials are kept from being
+   pruned and from then on are owned by `factory install`, and Argo CD's GitHub deploy key moves
+   to the store until step 11. Then `.sops.yaml`, ksops in Argo CD
+   and the `sops-age` Secret are removed, and the age key is retired from the password manager
+   once no SOPS file is in use, the cluster repository's included.
+6. **Forge package**: `ai-factory` ships the Forgejo Application (off by default), the runner,
    the backup CronJob (dump, restic, off-site upload), the restore test, and the `backup`,
    `restore-forge` and `restore-test` commands; and self-hosted Renovate as a package.
-8. **Forge on, empty**: the instance turns the forge on in `factory.yaml`, with its secrets in
+7. **Forge on, empty**: the instance turns the forge on in `factory.yaml`, with its secrets in
    the store and its off-site bucket (created by the owner). Backups run, and a first restore
    test passes before any repository moves.
-9. **Accounts and protections**: the Dev, Ops, Renovate and mirror accounts, their tokens in the
+8. **Accounts and protections**: the Dev, Ops, Renovate and mirror accounts, their tokens in the
    secret store, branch and tag protections from the forge package.
-10. **Repositories move**, one at a time, projects first, then `ai-factory`, the cluster
+9. **Repositories move**, one at a time, projects first, then `ai-factory`, the cluster
     repository, and the instance repository last: Forgejo's migration from GitHub imports the
     code, issues, pull requests, labels and milestones; the GitHub repository becomes its mirror
     (push mirror, or publication job for a public one), with a ruleset that lets only the
     mirror identity push. CI runs on the forge from then on (the workflows move to
     `.forgejo/workflows/`, or stay in `.github/workflows/`, which Forgejo reads too); GitHub
     Actions stays only for what the forge cannot run (macOS).
-11. **Agents switch**: Orca points at the forge (`ORCA_GITEA_API_BASE_URL`, Dev's forge token)
+10. **Agents switch**: Orca points at the forge (`ORCA_GITEA_API_BASE_URL`, Dev's forge token)
     and Ops at the forge's API; the wake of Dev moves to a forge webhook or a schedule
     ([Forge](#forge)).
-12. **Argo CD switches**: `factory install`, run again, points the root ApplicationSet and the
-    repository credentials at the forge; the GitHub deploy key is deleted, and a read-only GitHub
-    token stays in the secret store for `factory forge-rescue`.
+11. **Argo CD switches**: `factory install`, run again, points the root ApplicationSet and the
+    repository credentials at the forge; the GitHub deploy key (in the secret store since step
+    5) is deleted, and a read-only GitHub token stays in the secret store for
+    `factory forge-rescue`.
+12. **Projects declare themselves**: `ai-factory` ships the projects ApplicationSet; each project
+    repository gets its `chart/values-<environment>.yaml`, its production pin and its own
+    `ExternalSecret` manifests; once the ApplicationSet deploys it from the forge, its
+    Application, namespace and values are removed from the instance repository, which then
+    holds only `factory.yaml`.
 13. **Recovery drill**: the full [recovery](#recovery) on a throwaway cluster, from the dump and
     then from the mirror, with only the store credentials pasted from the password manager.
 14. **Clean-up**: the GitHub Apps and machine account of the agents, the GitHub rulesets applied
