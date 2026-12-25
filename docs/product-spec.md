@@ -494,7 +494,7 @@ requests, CI (Actions), branch and tag protections and container registry.
 | GitHub | A mirror of every repository: public repositories stay public there, private ones stay private; GitHub is no longer the forge | **Decided** (owner, 2026-12-23); how each is mirrored **Proposed** (below) |
 | Backup | Daily `forgejo dump` to off-site object storage, Cloudflare R2 by default (free tier, 10 GB), encrypted with restic; retention 7 daily and 4 weekly snapshots | **Decided** (owner, 2026-12-23); restic and retention **Proposed** |
 | Restore | `factory restore-forge`; fallback from the GitHub mirror; monthly restore test | **Decided** (owner, 2026-12-23); details **Proposed** |
-| CI | Forgejo Actions, one runner in the cluster ([runner](#actions-runner)) | **Proposed** |
+| CI | Forgejo Actions, one runner in the cluster in host mode, image builds on a rootless BuildKit service ([runner](#actions-runner)) | **Decided** (owner, 2026-12-25) |
 | Registry | Forgejo's built-in container registry for private images; public images copied to GHCR on a version tag | **Proposed** |
 | Exposure | Web and API behind the instance's access path; Git over SSH on the LAN or the VPN only | **Proposed** |
 
@@ -566,26 +566,50 @@ check at implementation, with the forge's moderation settings.
 
 ### Actions runner
 
-Talos, like a cluster with the `baseline` Pod Security level, runs no privileged pod by default,
-and no node has a Docker daemon. Proposed runner mode (**Proposed**):
+Runner mode (**Decided**, owner, 2026-12-25): the CI of the forge runs in the cluster without
+Docker and without any privileged pod.
 
-- **v1**: one [Forgejo runner](https://forgejo.org/docs/latest/admin/actions/runner-installation/)
-  in its own namespace, with a Docker-in-Docker sidecar, the mode Forgejo documents for
-  Kubernetes. The sidecar is privileged, so that namespace alone is labelled
-  `pod-security.kubernetes.io/enforce: privileged`, with a Kyverno exception scoped to it; one
-  job at a time, jobs run in containers, images built with `docker buildx`. The runner takes jobs
+- **Runner**: one [Forgejo runner](https://forgejo.org/docs/latest/admin/actions/runner-installation/)
+  in its own namespace, in host mode (`host` label): job steps run directly in the runner's
+  container, which is an unprivileged pod under the cluster's normal Pod Security level, from a
+  pinned tools image that carries what the workflows need (node, helm, gitleaks, commitlint,
+  lychee, semantic-release, the `docker` client with buildx, ...). No Docker-in-Docker sidecar,
+  no Docker daemon, no namespace labelled `privileged`. One job at a time. Since host mode gives
+  no container per job, each job gets a fresh pod: the runner takes one job and exits, and its
+  writable paths are `emptyDir` volumes, so nothing a job writes (tools it installs, credentials
+  it leaves in its home) reaches the next job, the release job included (**Proposed**: the exact
+  mechanism, such as Forgejo's one-job mode, to check at implementation). The runner takes jobs
   only from the forge's own repositories, whose pull requests come from the owner and the agents:
   external pull requests arrive on GitHub and are brought over by the owner after review, so no
   untrusted code runs on it unreviewed.
-- **Target**: no privileged pod: rootless BuildKit in user namespaces (`hostUsers: false`) once
-  the cluster's Kubernetes and node OS support them, or jobs run directly in the runner container
-  (`host` label) with rootless BuildKit for image builds.
+- **Image builds**: a rootless [BuildKit](https://github.com/moby/buildkit) service in the
+  cluster, reached by the jobs through the buildx `remote` driver; it is the only builder, and it
+  pushes to the forge's registry. Only the runner's namespace may reach it, through mutual TLS,
+  and build caches are kept per repository in the registry rather than shared in the service
+  (**Proposed**). Images are built for the node's architecture; a multi-architecture build needs
+  either QEMU emulation set up by the node OS in the cluster layer or one BuildKit service per
+  architecture (**Proposed**, to decide when a project needs it).
+- **Workflow rule**: workflows never use `container:` or `services:`, which need a Docker daemon
+  that the runner does not have; for the same reason, actions of the Docker type cannot run. The
+  [project template](#repository-template-and-factoryyaml) and its CI follow this rule. A tool a
+  workflow needs goes into the tools image or is installed by a step.
 - **Kept on GitHub**: what needs a runner the forge does not have, such as the macOS run of the
   installer test, runs on the GitHub mirror of `ai-factory` with GitHub Actions; it reports there
-  and blocks nothing on the forge.
+  and blocks nothing on the forge. The hand-run end-to-end test of the bootstrap, which starts a
+  kind cluster and so needs a Docker daemon, stays there too (**Proposed**).
+- **Plan B** (**Proposed**): if a project one day needs full Docker, a second runner on a
+  dedicated Proxmox VM with Docker, outside the cluster, registered with its own label; until
+  then, there is none.
 
-The runner and its builds take memory: the instance checks the size of its nodes before turning
-it on.
+The exact security settings of the BuildKit pod are to check at implementation against the
+cluster's Pod Security level (**Proposed**): BuildKit's rootless mode documents unconfined
+seccomp and AppArmor profiles, which the `baseline` level forbids; the fallbacks that keep the
+pod unprivileged are user namespaces (`hostUsers: false`) where the cluster supports them, or
+`--oci-worker-no-process-sandbox`, which weakens the isolation between build steps and
+BuildKit only.
+
+The runner and its image builds take memory: the instance checks the size of its nodes before
+turning it on.
 
 ## Components
 
@@ -1007,7 +1031,8 @@ Publication chain (**Proposed**, updated for the forge, owner, 2026-12-23):
    making its GitHub mirror public, after a secret scan of its whole history, and switching it
    from the built-in push mirror to the publication job, which pushes `main` and the tags only,
    after the scan.
-3. **Images**: on a version tag, build on the forge's runner and push to the forge's registry;
+3. **Images**: on a version tag, build on the forge's runner through its BuildKit service
+   ([runner](#actions-runner)) and push to the forge's registry;
    public images are then copied to GHCR. Target: cosign signature and SBOM.
 4. **Websites and web games**: GitHub Pages / Cloudflare Pages, or exposure from the cluster
    through Cloudflare Tunnel.
@@ -1051,7 +1076,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Secrets | External store (Infisical by default) through External Secrets, for every secret; one bootstrap secret, the store credentials | Vault / OpenBao, same External Secrets manifests |
 | Exposure | Ingress + cert-manager, VPN access | Dedicated load balancer, WAF if exposed |
 | Monitoring | VictoriaMetrics and VictoriaLogs, short retention | Long retention, distributed storage |
-| Forge | Forgejo in the cluster for every repository, SQLite, one runner; GitHub mirror | PostgreSQL, rootless runners |
+| Forge | Forgejo in the cluster for every repository, SQLite, one runner in host mode; GitHub mirror | PostgreSQL |
 | Policies | A few Kyverno rules in `audit` | Full policies in `enforce` |
 | Images | Unsigned | cosign signature, SBOM |
 | Backup | The forge: daily dump to off-site object storage, GitHub mirror, monthly restore test (**Decided**, owner, 2026-12-23); copies of secrets in the owner's password manager ([Secrets](#secrets)); nothing else | restic of the other volumes, scheduled Velero, PBS |
@@ -1171,9 +1196,10 @@ ApplicationSet, `factory install`) adopts it.
    to the store until step 11. Then `.sops.yaml`, ksops in Argo CD
    and the `sops-age` Secret are removed, and the age key is retired from the password manager
    once no SOPS file is in use, the cluster repository's included.
-6. **Forge package**: `ai-factory` ships the Forgejo Application (off by default), the runner,
-   the backup CronJob (dump, restic, off-site upload), the restore test, and the `backup`,
-   `restore-forge` and `restore-test` commands; and self-hosted Renovate as a package.
+6. **Forge package**: `ai-factory` ships the Forgejo Application (off by default), the runner
+   and its tools image, the BuildKit service, the backup CronJob (dump, restic, off-site
+   upload), the restore test, and the `backup`, `restore-forge` and `restore-test` commands;
+   and self-hosted Renovate as a package.
 7. **Forge on, empty**: the instance turns the forge on in `factory.yaml`, with its secrets in
    the store and its off-site bucket (created by the owner). Backups run, and a first restore
    test passes before any repository moves.
@@ -1184,8 +1210,10 @@ ApplicationSet, `factory install`) adopts it.
     code, issues, pull requests, labels and milestones; the GitHub repository becomes its mirror
     (push mirror, or publication job for a public one), with a ruleset that lets only the
     mirror identity push. CI runs on the forge from then on (the workflows move to
-    `.forgejo/workflows/`, or stay in `.github/workflows/`, which Forgejo reads too); GitHub
-    Actions stays only for what the forge cannot run (macOS).
+    `.forgejo/workflows/`, or stay in `.github/workflows/`, which Forgejo reads too), once they
+    run on the `host` label and build images through the BuildKit service
+    ([runner](#actions-runner)); GitHub Actions stays only for what the forge cannot run, the
+    macOS installer test and the kind end-to-end test.
 10. **Agents switch**: Orca points at the forge (`ORCA_GITEA_API_BASE_URL`, Dev's forge token)
     and Ops at the forge's API; the wake of Dev moves to a forge webhook or a schedule
     ([Forge](#forge)).
@@ -1239,8 +1267,9 @@ Points still to decide.
   - single sign-on: the owner as the only admin, by subject, in each tool; the local admin
     accounts as break-glass;
   - Forgejo on SQLite in v1 (recommended), PostgreSQL with the target;
-  - runner: Docker-in-Docker sidecar in one privileged namespace in v1 (recommended), rootless
-    BuildKit as the target;
+  - runner (the mode is decided): a fresh pod per job, mutual TLS and per-repository caches for
+    BuildKit, the BuildKit pod's security settings, the kind end-to-end test kept on GitHub, and
+    plan B, a runner on a dedicated Proxmox VM with Docker if a project needs full Docker;
   - mirrors: built-in push mirror for private repositories, a publication job pushing `main` and
     the tags after the secret scan for public ones (recommended), rather than the built-in push
     mirror everywhere, which would publish every branch before any scan;
