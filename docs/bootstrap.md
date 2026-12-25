@@ -3,6 +3,11 @@
 How a factory instance goes from an empty Kubernetes cluster to a running factory, and how
 to test the bootstrap locally.
 
+> **To be replaced by `factory install`** (owner, 2026-12-23): External Secrets first, with the
+> store credentials as the only secret the owner provides, then Argo CD and the forge, and a root
+> application rendered from the instance's `factory.yaml`; no age key and no ksops. See
+> [Install](product-spec.md#install). This page describes the bootstrap as it works until then.
+
 ## Overview
 
 1. `helm install argocd`: the only manual installation.
