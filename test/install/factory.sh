@@ -117,7 +117,7 @@ REPO="$work/remote/app.git" expect_failure "has no executable technocomplex/tech
 [ ! -e "$config" ] || fail "a config file was written"
 
 echo "==> first install, with the former launcher of factory"
-mkdir -p "$home/.local/bin"
+mkdir -p "$home/.local/bin" "$home/.local/share/factory/instance"
 printf '#!/usr/bin/env bash\n# Launcher written by the factory installer (cro-magnon install/factory.sh).\nexec /x/factory "$@"\n' \
   >"$home/.local/bin/factory"
 install docker-ok --instance-file '/src/my "instance"/factory.yaml' --context ctx \
@@ -127,8 +127,12 @@ install docker-ok --instance-file '/src/my "instance"/factory.yaml' --context ct
 }
 [ -x "$launcher" ] || fail "no launcher"
 grep -qF "is not in your PATH" "$out" || fail "no PATH warning"
-grep -qF "launcher of the former factory command" "$out" || fail "no warning about the former launcher"
-[ -f "$home/.local/bin/factory" ] || fail "the former launcher was removed"
+grep -qF "launcher of the former factory command" "$out" || fail "no message about the former launcher"
+grep -qF "clones of the former factory command are still in" "$out" || fail "no warning about the former clones"
+[ -d "$home/.local/share/factory/instance" ] || fail "the former clone was removed"
+[ ! -e "$home/.local/bin/factory" ] || fail "the former launcher was not removed"
+# A `factory` the installer did not write stays.
+printf '#!/bin/sh\necho mine\n' >"$home/.local/bin/factory"
 run_technocomplex --help | grep -qxF "technocomplex help (version 1)" || fail "technocomplex --help through the launcher"
 [ "$(run_technocomplex a 'b c')" = "technocomplex args: a b c" ] || fail "arguments through the launcher"
 grep -qxF '  file: "/src/my \"instance\"/factory.yaml"' "$config" || {
@@ -153,6 +157,7 @@ HOME="$home" PATH="$home/.local/bin:$work/docker-ok:$tools" TECHNOCOMPLEX_REPO="
   fail "the update failed"
 }
 ! grep -qF "is not in your PATH" "$out" || fail "PATH warning although the directory is in PATH"
+[ "$(cat "$home/.local/bin/factory")" = "$(printf '#!/bin/sh\necho mine')" ] || fail "a foreign factory was changed"
 grep -qF "exists and is kept as it is" "$out" || fail "no warning that the options are not written"
 cmp -s "$config" "$work/config.before" || fail "the config file was changed"
 run_technocomplex --help | grep -qxF "technocomplex help (version 2)" || fail "not updated"

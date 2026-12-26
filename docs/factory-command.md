@@ -49,10 +49,12 @@ technocomplex doctor
    exists, from its options (`--instance-file`, `--instance-repository`, `--kubeconfig`,
    `--context`; a lone argument is an instance repository, as with the former installer). An
    existing config file is kept as it is.
-5. **Warns** when `~/.local/bin` is not in your `PATH`, with the line to add to your shell startup
-   file, and when the launcher of the former `factory` command is still there
-   (`~/.local/bin/factory`): remove it yourself, with its instance clone under
-   `~/.local/share/factory/` if you no longer use it.
+5. **Removes the launcher of the former `factory` command**, `~/.local/bin/factory`, when the
+   former installer wrote it (it never removes another file of that name). The instance clone it ran,
+   under `~/.local/share/factory/`, is left alone, with a warning: remove it once nothing local is
+   left in it.
+6. **Warns** when `~/.local/bin` is not in your `PATH`, with the line to add to your shell startup
+   file.
 
 Running the one-liner again updates the clone and the launcher: it is idempotent. It works on
 Ubuntu and macOS (bash 3.2). The whole script is read before anything runs, so an interrupted

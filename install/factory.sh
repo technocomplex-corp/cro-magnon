@@ -12,7 +12,8 @@
 # ai-factory) and stops with what to do when one is missing. Then it clones ai-factory, which
 # holds the command, into ~/.local/share/technocomplex/<repo name>, or updates the clone with
 # `git pull --ff-only`; writes the launcher ~/.local/bin/technocomplex, which runs
-# <clone>/technocomplex/technocomplex with its arguments; and writes the config file
+# <clone>/technocomplex/technocomplex with its arguments (and removes the launcher of the former
+# `factory` command, ~/.local/bin/factory, when its installer wrote it); and writes the config file
 # ${XDG_CONFIG_HOME:-~/.config}/technocomplex/config.yaml when none exists. Running it again
 # updates the clone and the launcher, and keeps the config file. It never discards local
 # changes: it stops when the clone has uncommitted changes or has diverged.
@@ -208,11 +209,16 @@ write_launcher() {
 }
 
 # The launcher of the former `factory` command ran a clone of the instance repository, which no
-# longer ships the command: say so, and leave it to the owner to remove it.
-check_old_launcher() {
+# longer ships the command: it is removed when this installer's predecessor wrote it (its marker
+# on the second line). The instance clone it ran is left alone: it may hold local work.
+remove_old_launcher() {
   local old="$1/factory"
   if [ -f "$old" ] && sed -n 2p "$old" 2>/dev/null | grep -qxF "$OLD_LAUNCHER_MARKER"; then
-    warn "$old is the launcher of the former factory command, replaced by technocomplex. Remove it, and its instance clone if you no longer use it: rm '$old'; ls ~/.local/share/factory"
+    rm -f "$old"
+    info "Removed $old, the launcher of the former factory command, replaced by technocomplex."
+    if [ -d "$HOME/.local/share/factory" ]; then
+      warn "The clones of the former factory command are still in $HOME/.local/share/factory: remove them once nothing local is left in them."
+    fi
   fi
 }
 
@@ -360,7 +366,7 @@ main() {
   [ -x "$clone/$COMMAND_PATH" ] || die "$clone has no executable $COMMAND_PATH after the update."
   write_launcher "$clone" "$bin_dir"
   write_config "$config" "$instance_file" "$repositories" "$kubeconfig" "$context"
-  check_old_launcher "$bin_dir"
+  remove_old_launcher "$bin_dir"
   check_path "$bin_dir"
   info "Done. Run: technocomplex doctor"
 }
