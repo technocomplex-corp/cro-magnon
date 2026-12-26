@@ -337,8 +337,9 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   [`test/forge/buildkit-build.sh`](../test/forge/buildkit-build.sh) runs rootless BuildKit in
   Docker with the nodes' seccomp profile and mutual TLS, checks that a client without a
   certificate is refused, then builds and pushes an image with its registry cache from the tools
-  image, without any Docker daemon. AppArmor is unconfined there: Ubuntu 24.04's restriction of
-  user namespaces blocks rootlesskit under Docker's default profile.
+  image, without any Docker daemon. AppArmor is unconfined there, and the CI host's
+  `kernel.apparmor_restrict_unprivileged_userns` is set to `0`: Ubuntu 24.04 blocks the user
+  namespaces of rootlesskit otherwise.
 
 `test/bootstrap/render.sh` also renders and validates the five Applications with the others. The
 first real backup and restore test run when the forge is turned on (step 7).

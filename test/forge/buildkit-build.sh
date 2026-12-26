@@ -10,9 +10,10 @@
 #     with a per-repository registry cache.
 #
 # Usage: buildkit-build.sh <tools-image>
-# AppArmor: Docker's default profile forbids the user namespaces rootlesskit creates on Ubuntu
-# 24.04, so BuildKit runs here with AppArmor unconfined; see docs/forge.md#buildkit-on-talos for
-# the nodes.
+# AppArmor: on Ubuntu 24.04, Docker's default profile forbids the user namespaces rootlesskit
+# creates, so BuildKit runs here with AppArmor unconfined, and the host needs
+# `sysctl kernel.apparmor_restrict_unprivileged_userns=0` (the workflow sets it); see
+# docs/forge.md#buildkit-on-talos for the nodes.
 set -euo pipefail
 
 tools_image="${1:?usage: buildkit-build.sh <tools-image>}"
