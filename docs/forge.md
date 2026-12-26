@@ -217,6 +217,7 @@ The CronJob `forge-backup` (namespace `forgejo`), daily at 02:17:
    is an uncompressed tar, so that restic deduplicates it from day to day; it leaves out the
    logs, the search index and the archive cache, which Forgejo rebuilds;
 2. restic encrypts it into the repository of the off-site bucket (created on the first run),
+   dated at the start of the dump,
    applies the retention, **7 daily and 4 weekly snapshots** (`restic forget --prune`), and
    checks the repository.
 
@@ -225,7 +226,8 @@ the SQLite file the dump copies as is may have been read during a write.
 
 **Alerts** (VMRule `forge-backup`, in Grafana and VMAlert), from the Job metrics of
 kube-state-metrics: `ForgeBackupMissing` (critical) when no backup Job succeeded for 36 hours or
-none is known, `ForgeBackupFailed` while a failed backup Job is in the CronJob's history,
+none is known, `ForgeBackupFailed` while a backup Job that failed after its retries is in the
+CronJob's history,
 `ForgeRestoreTestMissing` when no restore test succeeded for 35 days, `ForgeRestoreTestFailed`.
 A new forge raises `ForgeBackupMissing` until its first backup, on purpose.
 
@@ -244,14 +246,18 @@ The name must start with `forge-backup-` for the alerts to count it. To list the
 The cluster side is the suspended CronJob `forge-restore`, which never runs on a schedule; the
 command drives it:
 
-1. stop Forgejo (scale its Deployment to 0, or install it with replicas 0 on a new cluster) and
-   wait until its pod is gone;
+1. stop Forgejo and keep it stopped: when Argo CD manages it, turn off the automatic sync of the
+   `forgejo` Application first (and keep the root application from turning it back on, as
+   `forge-rescue` does), then scale the Deployment to 0; on a new cluster, install it with
+   replicas 0. Wait until its pod is gone;
 2. create a Job from `forge-restore` with `CONFIRM=restore-forge` in the `layout` init
    container, and `SNAPSHOT=<id>` in the `fetch` init container to pick a snapshot other than the
-   latest. The Job fetches the dump, **empties the volume `forgejo-data`**, lays the dump out on
-   it, rebuilds the SQLite database from the SQL export (with `DB_SOURCE=raw`, keeps the dump's
-   database file instead, a fallback if the export does not import), checks the database, and
-   writes the Git hooks again;
+   latest. The Job fetches the dump, checks it holds a database export and repositories, rebuilds
+   the SQLite database from the export and checks it; only then, and only if no pod of Forgejo is
+   live (it lists them with a service account limited to that), it **empties the volume
+   `forgejo-data`**, lays the dump out on it, puts the database in place, checks again that
+   Forgejo did not start meanwhile, and writes the Git hooks again. With `DB_SOURCE=raw` it keeps
+   the dump's database file instead, a fallback if the export does not import;
 3. start Forgejo with mirroring and Actions off (Helm override), reconcile with the GitHub
    mirrors, then return to the Application's values ([recovery](product-spec.md#recovery)).
 
@@ -309,8 +315,10 @@ these subcommands drive what this package ships:
   follow its logs, then list the last snapshots (a `restic snapshots` in the toolbox, with the
   Secret `forge-backup`).
 - `restore-test`: the same with `forge-restore-test`, following the container `check`.
-- `restore-forge [--snapshot <id>] [--from-mirror]`: the [restore](#restore) sequence, then
-  the reconcile with the mirrors; `install` calls it when a dump exists.
+- `restore-forge [--snapshot <id>] [--from-mirror]`: the [restore](#restore) sequence (automatic
+  sync of the `forgejo` Application off, Forgejo scaled to 0, the Job, Forgejo started with
+  mirroring and Actions off), then the reconcile with the mirrors and the return to the
+  Application's values; `install` calls it when a dump exists.
 - `forge-rescue`: the [rescue](#rescue) sequence.
 - `status`: the age of the last successful Jobs of `forge-backup` and `forge-restore-test`.
 
