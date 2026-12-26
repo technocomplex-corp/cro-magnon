@@ -48,6 +48,9 @@ if yq -e '.spec.sources[] | select(.path == "charts/component-secrets")' "$out/a
 fi
 
 echo "==> Applications"
+# As Argo CD passes the cluster's API versions to Helm: content that renders only with the
+# monitoring stack's custom resources (alert rules) is rendered and validated too.
+api_versions=(--api-versions operator.victoriametrics.com/v1beta1/VMRule)
 # Every application, even those off by default. Values an instance must provide come from
 # test/bootstrap/values/<name>.yaml.
 for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
@@ -73,12 +76,12 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
     else
       chart_ref=("oci://$repo/$chart")
     fi
-    helm template "$release" "${chart_ref[@]}" --version "$version" \
+    helm template "$release" "${chart_ref[@]}" --version "$version" "${api_versions[@]}" \
       --namespace "$namespace" --include-crds ${values[@]+"${values[@]}"} > "$out/$name.yaml"
   else
     path="$(yq '.path' <<<"$app")"
     echo "--> $name: $path"
-    helm template "$release" "$root/$path" --namespace "$namespace" --include-crds \
+    helm template "$release" "$root/$path" --namespace "$namespace" --include-crds "${api_versions[@]}" \
       ${values[@]+"${values[@]}"} > "$out/$name.yaml"
   fi
   kubeconform "${kubeconform_args[@]}" "$out/$name.yaml"

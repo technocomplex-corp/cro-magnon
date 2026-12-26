@@ -153,3 +153,70 @@ applications:
     # Exported dashboards can exceed the annotation of a client-side apply.
     syncOptions:
       - ServerSideApply=true
+
+  # The forge (see docs/forge.md): Forgejo, its Actions runner and image builder, its backup
+  # and restore test, and the self-hosted Renovate that works on its repositories. All off by
+  # default: the instance turns them on once their secrets are in its secret store and its
+  # off-site bucket exists. Their namespaces enforce a Pod Security level, and no pod of the
+  # forge is privileged.
+  #
+  # Forgejo, from its official chart, with SQLite on one volume (product-spec.md#forge).
+  forgejo:
+    enabled: false
+    externalSecrets: true
+    syncWave: 0
+    namespace: forgejo
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    chart:
+      # OCI registry: no scheme, as Argo CD expects.
+      repoURL: code.forgejo.org/forgejo-helm
+      name: forgejo
+      version: 17.3.5
+
+  # Rootless BuildKit: the only image builder of the forge's CI, reached by the runner over
+  # mutual TLS. Baseline, not restricted: rootless BuildKit needs a seccomp profile of the
+  # node (see docs/forge.md#buildkit-on-talos).
+  buildkit:
+    enabled: false
+    externalSecrets: true
+    syncWave: 0
+    namespace: buildkit
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: baseline
+    path: charts/buildkit
+
+  # The Forgejo Actions runner, in host mode, one fresh pod per job. After Forgejo, which
+  # registers it.
+  forgejo-runner:
+    enabled: false
+    externalSecrets: true
+    syncWave: 5
+    namespace: forgejo-runner
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    path: charts/forgejo-runner
+
+  # Daily backup of the forge (forgejo dump, restic, off-site bucket), the monthly restore
+  # test, the restore Job of `technocomplex restore-forge` and their alerts. In Forgejo's
+  # namespace, after Forgejo, whose volume it reads; its alerts need the monitoring stack.
+  forge-backup:
+    enabled: false
+    externalSecrets: true
+    syncWave: 5
+    namespace: forgejo
+    path: charts/forge-backup
+
+  # Self-hosted Renovate on the forge's repositories, as a CronJob (docs/renovate.md). Off until
+  # its forge account and token exist (step 8 of the migration).
+  renovate:
+    enabled: false
+    externalSecrets: true
+    syncWave: 5
+    namespace: renovate
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    chart:
+      repoURL: https://docs.renovatebot.com/helm-charts
+      name: renovate
+      version: 47.48.3

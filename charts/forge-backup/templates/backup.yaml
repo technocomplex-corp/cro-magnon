@@ -1,0 +1,103 @@
+{{- /*
+Daily backup: `forgejo dump` of the live volume, then restic to the off-site bucket. The dump
+runs in a second pod on Forgejo's node, which mounts the same ReadWriteOnce volume, while Forgejo
+keeps running. `technocomplex backup` starts one now: a Job named forge-backup-<suffix> created
+from this CronJob (docs/forge.md#backup).
+*/ -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: forge-backup
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forge-backup.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 10800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: forge-backup
+            app.kubernetes.io/component: backup
+          annotations:
+            checksum/scripts: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext: {{- include "forge-backup.podSecurityContext" . | nindent 12 }}
+          affinity:
+            podAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                - labelSelector:
+                    matchLabels: {{- toYaml .Values.forgejo.podLabels | nindent 22 }}
+                  topologyKey: kubernetes.io/hostname
+          initContainers:
+            - name: dump
+              image: {{ include "forge-backup.image" .Values.forgejo.image }}
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  mkdir -p /work/tmp /tmp/gitea
+                  # The snapshot's time is the dump's start (restic --time, UTC).
+                  date -u '+%Y-%m-%d %H:%M:%S' > /work/dump-started
+                  # Uncompressed, so that restic deduplicates from one day to the next; the index
+                  # and the archive cache are rebuilt by Forgejo.
+                  gitea dump --type tar --file /work/forgejo-dump.tar --tempdir /work/tmp \
+                    --skip-log --skip-index --skip-repo-archives
+                  rm -rf /work/tmp
+              env: {{- include "forge-backup.forgejoEnv" . | nindent 16 }}
+              securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
+              resources: {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+                - name: work
+                  mountPath: /work
+                - name: tmp
+                  mountPath: /tmp
+          containers:
+            - name: restic
+              image: {{ include "forge-backup.image" .Values.images.restic }}
+              command: [/bin/sh, /scripts/backup.sh]
+              env:
+                {{- include "forge-backup.resticEnv" . | nindent 16 }}
+                - name: TZ
+                  value: UTC
+                - name: KEEP_DAILY
+                  value: {{ .Values.backup.keepDaily | quote }}
+                - name: KEEP_WEEKLY
+                  value: {{ .Values.backup.keepWeekly | quote }}
+              envFrom:
+                - secretRef:
+                    name: {{ .Values.secretName }}
+              securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
+              resources: {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: work
+                  mountPath: /work
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: {{ .Values.forgejo.claimName }}
+            - name: scripts
+              configMap:
+                name: forge-backup-scripts
+            - name: work
+              emptyDir:
+                sizeLimit: {{ .Values.backup.sizeLimit }}
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi

@@ -1,0 +1,9 @@
+apiVersion: v2
+name: forgejo-runner
+description: >-
+  The Forgejo Actions runner of the forge, in host mode: one unprivileged pod per job, from the
+  pinned tools image, building images through the BuildKit service.
+type: application
+version: 0.1.0
+# The Forgejo runner version of the default image (values.yaml).
+appVersion: 12.13.3

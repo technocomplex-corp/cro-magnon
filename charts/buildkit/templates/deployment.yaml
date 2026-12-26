@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "buildkit.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # One builder: a second one would start with an empty cache and split the builds.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "buildkit.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "buildkit.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: buildkitd
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          args:
+            - --config
+            - /etc/buildkit/buildkitd.toml
+            - --addr
+            - unix:///run/user/1000/buildkit/buildkitd.sock
+            - --addr
+            - tcp://0.0.0.0:{{ .Values.port }}
+            - --tlscacert
+            - /certs/ca.pem
+            - --tlscert
+            - /certs/cert.pem
+            - --tlskey
+            - /certs/key.pem
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: buildkit
+              containerPort: {{ .Values.port }}
+          readinessProbe:
+            exec:
+              command: [buildctl, --addr, unix:///run/user/1000/buildkit/buildkitd.sock, debug, workers]
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          livenessProbe:
+            exec:
+              command: [buildctl, --addr, unix:///run/user/1000/buildkit/buildkitd.sock, debug, workers]
+            initialDelaySeconds: 5
+            periodSeconds: 30
+          # Not privileged, no added capability, no host namespace or path: Pod Security
+          # `baseline`. rootlesskit maps UIDs with the setuid helpers newuidmap/newgidmap, which
+          # need privilege escalation; the seccomp profile is the node's (see values.yaml).
+          securityContext:
+            privileged: false
+            runAsUser: 1000
+            runAsGroup: 1000
+            runAsNonRoot: true
+            {{- with .Values.seccompProfile }}
+            seccompProfile: {{- toYaml . | nindent 14 }}
+            {{- end }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: certs
+              mountPath: /certs
+              readOnly: true
+            - name: config
+              mountPath: /etc/buildkit
+              readOnly: true
+            # The image's VOLUME does not work for rootless BuildKit on some nodes (BuildKit's
+            # rootless examples): an emptyDir instead.
+            - name: cache
+              mountPath: /home/user/.local/share/buildkit
+      volumes:
+        - name: certs
+          secret:
+            secretName: {{ .Values.tlsSecret }}
+        - name: config
+          configMap:
+            name: {{ .Release.Name }}
+        - name: cache
+          emptyDir:
+            sizeLimit: {{ .Values.cache.sizeLimit }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}
