@@ -1,0 +1,131 @@
+# Defaults of the forgejo Application: Forgejo's official chart (docs/forge.md). Instance values
+# (domain, ingress, size of the volume, admin e-mail) go in factory.yaml once it exists, in the
+# infra repository's forgejo/values.yaml until then.
+
+image:
+  # The rootless image: Forgejo runs as UID 1000, with its own SSH server on port 2222.
+  rootless: true
+
+# The chart's test pod uses an unpinned busybox image.
+test:
+  enabled: false
+
+# Pod Security `restricted` (the namespace enforces it).
+podSecurityContext:
+  fsGroup: 1000
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+
+# One volume on the default storage class, holding the repositories, the SQLite database and
+# everything else; the backup (forge-backup) reads it. The chart keeps the claim when the
+# release is deleted (helm.sh/resource-policy: keep).
+persistence:
+  enabled: true
+  claimName: forgejo-data
+  size: 10Gi
+
+gitea:
+  # Local admin account, from the Secret `forgejo-admin` (keys `username` and `password`), kept
+  # in sync with it at each start. Until single sign-on (Dex), it is the owner's login.
+  admin:
+    existingSecret: forgejo-admin
+    # Placeholder: the instance sets the owner's address.
+    email: forge-admin@example.com
+    passwordMode: keepUpdated
+
+  # The secret key encrypts the credentials stored in the database (push mirror tokens, ...): it
+  # comes from the store, so that a restored dump can read them (docs/forge.md#secrets).
+  additionalConfigFromEnvs:
+    - name: FORGEJO__SECURITY__SECRET_KEY
+      valueFrom:
+        secretKeyRef:
+          name: forgejo-secrets
+          key: secret-key
+
+  config:
+    database:
+      DB_TYPE: sqlite3
+    server:
+      # Instance values set DOMAIN and ROOT_URL; SSH stays on the LAN or the VPN.
+      LFS_START_SERVER: true
+    service:
+      DISABLE_REGISTRATION: true
+      REQUIRE_SIGNIN_VIEW: true
+    repository:
+      DEFAULT_PRIVATE: private
+    session:
+      # Sessions survive a restart of the pod.
+      PROVIDER: db
+    actions:
+      ENABLED: true
+    packages:
+      # The container registry of the forge's images.
+      ENABLED: true
+    cron.update_checker:
+      ENABLED: false
+
+# Registers the Actions runner (charts/forgejo-runner) with the shared secret of the Secret
+# `forgejo-secrets` (key `runner-secret`), once Forgejo answers, then idles. Registering again
+# with the same secret changes nothing, so every start of the pod runs it. Without the key, it
+# registers nothing.
+extraContainers:
+  - name: register-runner
+    image: code.forgejo.org/forgejo/forgejo:15.0.14-rootless
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        until curl -fsS -o /dev/null http://127.0.0.1:3000/api/healthz; do sleep 5; done
+        if [[ -n "${RUNNER_SECRET:-}" ]]; then
+          gitea forgejo-cli actions register --name "$RUNNER_NAME" --labels "$RUNNER_LABELS" \
+            --secret "$RUNNER_SECRET"
+          echo "Runner $RUNNER_NAME registered."
+        else
+          echo "No runner secret: no runner registered."
+        fi
+        while true; do sleep 86400; done
+    env:
+      - name: GITEA_APP_INI
+        value: /data/gitea/conf/app.ini
+      - name: GITEA_CUSTOM
+        value: /data/gitea
+      - name: GITEA_WORK_DIR
+        value: /data
+      - name: GITEA_TEMP
+        value: /tmp/gitea
+      - name: RUNNER_NAME
+        value: forge-runner
+      - name: RUNNER_LABELS
+        value: host
+      - name: RUNNER_SECRET
+        valueFrom:
+          secretKeyRef:
+            name: forgejo-secrets
+            key: runner-secret
+            optional: true
+    securityContext:
+      allowPrivilegeEscalation: false
+      capabilities:
+        drop: [ALL]
+      runAsNonRoot: true
+      runAsUser: 1000
+      runAsGroup: 1000
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 256Mi
+    volumeMounts:
+      - name: data
+        mountPath: /data
+      - name: temp
+        mountPath: /tmp

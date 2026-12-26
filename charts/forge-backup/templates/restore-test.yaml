@@ -1,0 +1,159 @@
+{{- if .Values.restoreTest.enabled }}
+{{- /*
+Monthly restore test: restores the latest snapshot into this Job's own pod (emptyDir volumes),
+starts Forgejo on it on 127.0.0.1 only, with mirrors, webhooks, Actions and mail turned off,
+compares it with the live forge, and leaves nothing behind when the pod ends.
+`technocomplex restore-test` starts one now (docs/forge.md#restore-test).
+*/ -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: forge-restore-test
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forge-backup.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.restoreTest.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 10800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: forge-backup
+            app.kubernetes.io/component: restore-test
+          annotations:
+            checksum/scripts: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext: {{- include "forge-backup.podSecurityContext" . | nindent 12 }}
+          initContainers:
+            {{- include "forge-backup.fetchContainer" . | nindent 12 }}
+            - name: layout
+              image: {{ include "forge-backup.image" .Values.images.python }}
+              command: [python3, /scripts/restore_layout.py, /work/forgejo-dump.tar, /data]
+              env:
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+              securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
+              resources: {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: work
+                  mountPath: /work
+                - name: data
+                  mountPath: /data
+            # The restored copy, as a sidecar: it runs until the checks end.
+            - name: forgejo
+              image: {{ include "forge-backup.image" .Values.forgejo.image }}
+              restartPolicy: Always
+              command:
+                - /bin/bash
+                - -ec
+                - |
+                  mkdir -p /tmp/gitea
+                  environment-to-ini -c "$GITEA_APP_INI" -o "$GITEA_APP_INI"
+                  exec gitea web
+              env:
+                {{- include "forge-backup.forgejoEnv" . | nindent 16 }}
+                # The copy listens on the pod's loopback only, and never reaches out: no
+                # mirror, webhook, Actions, mail or federation.
+                - name: FORGEJO__SERVER__HTTP_ADDR
+                  value: 127.0.0.1
+                - name: FORGEJO__SERVER__HTTP_PORT
+                  value: "3000"
+                - name: FORGEJO__SERVER__ROOT_URL
+                  value: http://127.0.0.1:3000/
+                - name: FORGEJO__SERVER__START_SSH_SERVER
+                  value: "false"
+                - name: FORGEJO__SERVER__DISABLE_SSH
+                  value: "true"
+                - name: FORGEJO__MIRROR__ENABLED
+                  value: "false"
+                - name: FORGEJO__CRON_0X2E_UPDATE_MIRRORS__ENABLED
+                  value: "false"
+                - name: FORGEJO__WEBHOOK__ALLOWED_HOST_LIST
+                  value: none.invalid
+                - name: FORGEJO__ACTIONS__ENABLED
+                  value: "false"
+                - name: FORGEJO__MAILER__ENABLED
+                  value: "false"
+                - name: FORGEJO__FEDERATION__ENABLED
+                  value: "false"
+                - name: FORGEJO__LOG__LEVEL
+                  value: Warn
+              startupProbe:
+                exec:
+                  command: [curl, -fsS, -o, /dev/null, http://127.0.0.1:3000/api/healthz]
+                periodSeconds: 5
+                failureThreshold: 120
+              securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
+              resources: {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+                - name: tmp
+                  mountPath: /tmp
+          containers:
+            - name: check
+              image: {{ include "forge-backup.image" .Values.images.python }}
+              command: [python3, /scripts/restore_test_check.py]
+              env:
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                - name: LIVE_URL
+                  value: {{ .Values.forgejo.url | quote }}
+                - name: ADMIN_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.forgejo.adminSecret }}
+                      key: username
+                - name: ADMIN_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.forgejo.adminSecret }}
+                      key: password
+                - name: REPOSITORIES
+                  value: {{ join " " .Values.restoreTest.repositories | quote }}
+                - name: MAX_BEHIND
+                  value: {{ .Values.restoreTest.maxBehind | quote }}
+                - name: MAX_ISSUE_RATIO_DIFF
+                  value: {{ .Values.restoreTest.maxIssueRatioDiff | quote }}
+                - name: MAX_ISSUE_DIFF
+                  value: {{ .Values.restoreTest.maxIssueDiff | quote }}
+              securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 256Mi
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: work
+                  mountPath: /work
+                  readOnly: true
+          volumes:
+            - name: scripts
+              configMap:
+                name: forge-backup-scripts
+            - name: work
+              emptyDir:
+                sizeLimit: {{ .Values.backup.sizeLimit }}
+            - name: data
+              emptyDir:
+                sizeLimit: {{ .Values.restoreTest.sizeLimit }}
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi
+{{- end }}

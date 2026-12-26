@@ -20,5 +20,7 @@ content: documentation specific to one installation lives in the private infra r
   Grafana MCP server the agents query.
 - [Grafana dashboards](dashboards.md): the dashboards ai-factory ships to every instance,
   starting with the Factory overview, and how to change them.
+- [The forge](forge.md): Forgejo in the cluster, its Actions runner and BuildKit service, its
+  backup, restore and restore test; how to turn it on.
 - [Incidents and lessons](incidents.md): where the agents record incidents and what they
   learn, and the rules they follow.

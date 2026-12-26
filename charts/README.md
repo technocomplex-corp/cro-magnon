@@ -5,6 +5,8 @@ any tool without an official chart, and the factory's own content for a tool, su
 dashboards and scrape targets of [`factory-monitoring`](factory-monitoring/), see
 [docs/dashboards.md](../docs/dashboards.md), and the External Secrets configuration of
 [`secret-stores`](secret-stores/) and [`component-secrets`](component-secrets/), see
-[docs/secrets.md](../docs/secrets.md)). Third-party tools use their official charts with
+[docs/secrets.md](../docs/secrets.md), and the forge's [`buildkit`](buildkit/),
+[`forgejo-runner`](forgejo-runner/) and [`forge-backup`](forge-backup/), see
+[docs/forge.md](../docs/forge.md)). Third-party tools use their official charts with
 values from [`values/`](../values/); there is no single umbrella chart, so each component is
 deployed and upgraded on its own.

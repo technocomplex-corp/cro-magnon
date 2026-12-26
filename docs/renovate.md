@@ -144,6 +144,26 @@ it at its root:
 - **Validate** the result with `renovate-config-validator --strict --no-global renovate.json`
   (see [`presets/renovate/README.md`](../presets/renovate/README.md)).
 
+## Self-hosted Renovate on the forge
+
+Once the repositories live on the forge, the hosted Renovate app, which works only on GitHub, is
+replaced by Renovate itself, as a package of the factory (product-spec: Renovate, **Decided**):
+the `renovate` Application deploys Renovate's official chart as an hourly CronJob in the
+namespace `renovate`, with the defaults in
+[`values/renovate/values.yaml`](../values/renovate/values.yaml). It is off by default.
+
+- **Platform**: `forgejo`, through Forgejo's in-cluster Service; `autodiscover` finds every
+  repository Renovate's forge account can write to, and onboards it with the shared preset. The
+  preset and its rules stay the same; the schedule of the preset decides when pull requests
+  change, so the hourly run costs only reading.
+- **Secrets**: the Secret `renovate` from the store (`RENOVATE_FORGE_TOKEN`: Renovate's forge
+  token; `RENOVATE_GITHUB_COM_TOKEN`: a read-only GitHub token for release notes, and for the
+  preset while it is read from GitHub). See [forge.md](forge.md#secrets).
+- **Turn it on** once Renovate's forge account exists (step 8 of the
+  [migration](product-spec.md#migration-to-the-three-layers)): its token in the store, then
+  `applications.renovate.enabled=true`. Security alerts from Dependabot stay on the GitHub
+  mirrors as information only.
+
 ## Dependabot: security alerts only
 
 Dependabot is limited to **security alerts**, through repository (or organization) settings.

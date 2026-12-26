@@ -1,0 +1,143 @@
+name: forge
+
+# Checks of the forge package (docs/forge.md#tests): rendering and policies, the runner's tools
+# image and a test build through rootless BuildKit. Nothing runs on a cluster. On main, the tools
+# image is published to GHCR when its VERSION has no image yet.
+
+on:
+  pull_request:
+    paths:
+      - apps/**
+      - charts/buildkit/**
+      - charts/forgejo-runner/**
+      - charts/forge-backup/**
+      - values/forgejo/**
+      - values/forgejo-runner/**
+      - values/buildkit/**
+      - values/forge-backup/**
+      - values/renovate/**
+      - images/forge-runner/**
+      - presets/commitlint/**
+      - presets/semantic-release/**
+      - scripts/forge/**
+      - template/**
+      - test/forge/**
+      - .github/workflows/forge.yaml
+  push:
+    branches: [main]
+    paths:
+      - apps/**
+      - charts/buildkit/**
+      - charts/forgejo-runner/**
+      - charts/forge-backup/**
+      - values/forgejo/**
+      - values/forgejo-runner/**
+      - values/buildkit/**
+      - values/forge-backup/**
+      - values/renovate/**
+      - images/forge-runner/**
+      - presets/commitlint/**
+      - presets/semantic-release/**
+      - scripts/forge/**
+      - template/**
+      - test/forge/**
+      - .github/workflows/forge.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: forge-${{ github.ref }}
+  # Never cancel runs on main: every merged commit is validated, and may publish the image.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Versions paired with a checksum are updated by hand, together with their checksum.
+  # renovate: datasource=github-releases depName=helm/helm
+  HELM_VERSION: v4.3.3
+  # Kyverno 1.19: the last CLI that runs `podSecurity` rules (Pod Security Standards); 1.20
+  # removed kyverno.io/v1 policies.
+  KYVERNO_VERSION: v1.19.2
+  KYVERNO_SHA256: 357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
+  TOOLS_IMAGE: ghcr.io/${{ github.repository_owner }}/forge-runner-tools
+
+jobs:
+  check:
+    name: Render, policies and scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install the Kyverno CLI
+        run: |
+          curl -fsSLo /tmp/kyverno.tar.gz \
+            "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VERSION}/kyverno-cli_${KYVERNO_VERSION}_linux_x86_64.tar.gz"
+          echo "${KYVERNO_SHA256}  /tmp/kyverno.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/kyverno.tar.gz -C /usr/local/bin kyverno
+      - name: Check the forge package
+        run: test/forge/check.sh
+
+  image:
+    name: Tools image and BuildKit build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # Publication of the tools image, on main only.
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The image's VERSION changes with its content
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed="$(git diff --name-only "$BASE_SHA"...HEAD -- images/forge-runner)"
+          version_changed="$(git diff --name-only "$BASE_SHA"...HEAD -- images/forge-runner/VERSION)"
+          published_before="$(git cat-file -e "$BASE_SHA:images/forge-runner/VERSION" 2>/dev/null && echo yes || true)"
+          if [[ -n "$changed" && -z "$version_changed" && -n "$published_before" ]]; then
+            echo "::error::images/forge-runner changed without a new VERSION: a published version is never rebuilt."
+            exit 1
+          fi
+          # The presets' lock files are copied into the image too, but they change every week with
+          # Renovate: the image keeps the previous versions until its next VERSION.
+          presets="$(git diff --name-only "$BASE_SHA"...HEAD -- presets/commitlint presets/semantic-release)"
+          if [[ -n "$presets" && -z "$version_changed" && -n "$published_before" ]]; then
+            echo "::warning::The commitlint or semantic-release preset changed: the published tools image keeps its versions until images/forge-runner/VERSION changes."
+          fi
+      - name: Build the tools image
+        run: |
+          version="$(cat images/forge-runner/VERSION)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          docker build --file images/forge-runner/Dockerfile --tag "$TOOLS_IMAGE:$version" .
+          docker run --rm "$TOOLS_IMAGE:$version" bash -ec '
+            node --version; helm version --short; gitleaks version; lychee --version
+            docker --version; docker buildx version; yq --version; kubeconform -v; crane version
+            commitlint --version; semantic-release --version; git --version; id'
+      - name: Test build through rootless BuildKit
+        run: |
+          # Ubuntu 24.04 forbids user namespaces to unconfined processes, which rootlesskit
+          # creates (BuildKit's rootless documentation); the cluster's nodes are not Ubuntu.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          test/forge/buildkit-build.sh "$TOOLS_IMAGE:$VERSION"
+      - name: Publish the tools image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          if docker manifest inspect "$TOOLS_IMAGE:$VERSION" > /dev/null 2>&1; then
+            echo "$TOOLS_IMAGE:$VERSION exists: nothing to publish."
+          else
+            docker push "$TOOLS_IMAGE:$VERSION"
+          fi
+          docker logout ghcr.io

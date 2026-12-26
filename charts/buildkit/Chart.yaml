@@ -1,0 +1,9 @@
+apiVersion: v2
+name: buildkit
+description: >-
+  Rootless BuildKit, the image builder of the forge's CI: reached by the Actions runner through
+  the buildx remote driver, over mutual TLS.
+type: application
+version: 0.1.0
+# The BuildKit version of the default image (values.yaml).
+appVersion: v0.35.2

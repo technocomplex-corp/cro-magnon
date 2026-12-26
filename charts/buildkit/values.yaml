@@ -1,0 +1,54 @@
+# Defaults of the buildkit chart (see docs/forge.md#image-builds). No official chart exists, so
+# the factory ships this one, after BuildKit's own Kubernetes examples (examples/kubernetes,
+# *.rootless.yaml).
+
+image:
+  repository: docker.io/moby/buildkit
+  # The rootless variant: buildkitd runs as UID 1000 inside rootlesskit's user namespace.
+  tag: v0.35.2-rootless
+
+# Port of the TCP listener, behind mutual TLS.
+port: 1234
+
+# Secret holding the server side of the mutual TLS: `ca.pem` (the CA that signed the client
+# certificate of the runner), `cert.pem` and `key.pem`. From values/buildkit/external-secrets.yaml
+# when the instance uses a secret store; generated with scripts/forge/buildkit-certs.sh.
+tlsSecret: buildkit-server-tls
+
+# Namespaces whose pods may open a connection to BuildKit (NetworkPolicy, where the cluster's
+# network plugin enforces it). The TLS client certificate is the real gate: only the runner's
+# namespace receives it.
+allowedNamespaces:
+  - forgejo-runner
+
+# Seccomp profile of the container. The default profile of the container runtime blocks the
+# `unshare`, `mount` and namespaced `clone` calls that rootlesskit needs, and Pod Security
+# `baseline` forbids `Unconfined`; so the node must provide a profile that allows them
+# (`Localhost`), see docs/forge.md#buildkit-on-talos and seccomp/buildkit-rootless.json.
+seccompProfile:
+  type: Localhost
+  localhostProfile: profiles/buildkit-rootless.json
+
+# Extra flags of buildkitd. `--oci-worker-no-process-sandbox` runs the build steps without
+# their own PID namespace and /proc, which Kubernetes cannot provide to an unprivileged pod:
+# a build step can then signal other processes of the BuildKit container (not of the node).
+extraArgs:
+  - --oci-worker-no-process-sandbox
+
+# Build cache kept in the pod, on an emptyDir: lost when the pod restarts, by design. Lasting
+# caches are kept per repository in the registry (`--cache-to type=registry`).
+cache:
+  sizeLimit: 20Gi
+  # Garbage collection of the local cache, in bytes kept (buildkitd.toml, `gckeepstorage`).
+  keepBytes: 10000000000
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 4Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
