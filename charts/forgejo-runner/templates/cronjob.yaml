@@ -1,0 +1,136 @@
+{{- define "forgejo-runner.containerSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop: [ALL]
+{{- end -}}
+{{- $labels := dict "app.kubernetes.io/name" "forgejo-runner" "app.kubernetes.io/instance" .Release.Name -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  schedule: {{ .Values.schedule | quote }}
+  # At most one runner pod: one job at a time.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels: {{- toYaml $labels | nindent 8 }}
+    spec:
+      # A failed CI job is reported by Forgejo; the pod is never retried.
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds }}
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels: {{- toYaml $labels | nindent 12 }}
+          annotations:
+            checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            fsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          initContainers:
+            # Copies the runner binary and writes its registration file from the shared secret
+            # (no call to Forgejo: Forgejo registered the same secret on its side).
+            - name: runner
+              image: {{ printf "%s:%s" .Values.runnerImage.repository .Values.runnerImage.tag | quote }}
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  cp /bin/forgejo-runner /runner/forgejo-runner
+                  cd /runner
+                  forgejo-runner create-runner-file --instance "$FORGEJO_URL" \
+                    --name "$RUNNER_NAME" --secret "$(cat /secret/runner-secret)"
+              env:
+                - name: FORGEJO_URL
+                  value: {{ .Values.forgejo.url | quote }}
+                - name: RUNNER_NAME
+                  value: {{ .Values.name | quote }}
+              securityContext: {{- include "forgejo-runner.containerSecurityContext" . | nindent 16 }}
+              volumeMounts:
+                - name: runner
+                  mountPath: /runner
+                - name: secret
+                  mountPath: /secret
+                  readOnly: true
+          containers:
+            - name: runner
+              image: {{ printf "%s:%s" .Values.toolsImage.repository .Values.toolsImage.tag | quote }}
+              command:
+                - /runner/forgejo-runner
+                - one-job
+                - --wait
+                - --config
+                - /etc/forgejo-runner/config.yaml
+              env:
+                - name: HOME
+                  value: /home/runner
+                - name: BUILDKIT_HOST
+                  value: {{ .Values.buildkit.address | quote }}
+                - name: BUILDKIT_TLS_DIR
+                  value: /etc/buildkit-client
+                {{- with .Values.extraEnv }}
+                {{- toYaml . | nindent 16 }}
+                {{- end }}
+              securityContext: {{- include "forgejo-runner.containerSecurityContext" . | nindent 16 }}
+              resources: {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: runner
+                  mountPath: /runner
+                - name: config
+                  mountPath: /etc/forgejo-runner
+                  readOnly: true
+                - name: buildkit-client
+                  mountPath: /etc/buildkit-client
+                  readOnly: true
+                - name: home
+                  mountPath: /home/runner
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: runner
+              emptyDir:
+                sizeLimit: 256Mi
+            - name: secret
+              secret:
+                secretName: {{ .Values.secretName }}
+                items:
+                  - key: runner-secret
+                    path: runner-secret
+            - name: config
+              configMap:
+                name: {{ .Release.Name }}
+            - name: buildkit-client
+              secret:
+                secretName: {{ .Values.buildkit.tlsSecret }}
+                # The runner works without BuildKit; only image builds need it.
+                optional: true
+            - name: home
+              emptyDir:
+                sizeLimit: {{ .Values.workSizeLimit }}
+            - name: tmp
+              emptyDir:
+                sizeLimit: {{ .Values.workSizeLimit }}
+          {{- with .Values.nodeSelector }}
+          nodeSelector: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.tolerations }}
+          tolerations: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.affinity }}
+          affinity: {{- toYaml . | nindent 12 }}
+          {{- end }}

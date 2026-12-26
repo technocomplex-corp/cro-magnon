@@ -1,0 +1,336 @@
+# The forge
+
+The forge package of the factory: [Forgejo](https://forgejo.org/) in the cluster, its Actions
+runner, its image builder, its backup and restore, and the self-hosted Renovate that works on
+its repositories. It implements step 6 of the
+[migration to the three layers](product-spec.md#migration-to-the-three-layers); the decisions
+are in the product specification ([Forge](product-spec.md#forge),
+[Actions runner](product-spec.md#actions-runner), [Recovery](product-spec.md#recovery),
+[Restore test](product-spec.md#restore-test), [Secrets](product-spec.md#secrets)).
+
+Until `factory.yaml` exists (step 3), the package is deployed by the current app of apps
+([apps/](../apps/)): one Application per component, **all off by default**, with their defaults
+in [`values/`](../values/) and their secrets from the secret store through External Secrets.
+Forgejo keeps a local admin login until single sign-on (step 4).
+
+| Application | Chart | Namespace (Pod Security) | Wave | What it runs |
+| --- | --- | --- | --- | --- |
+| `forgejo` | Forgejo's official chart (OCI `code.forgejo.org/forgejo-helm/forgejo`) | `forgejo` (`restricted`) | 0 | Forgejo, rootless image, SQLite on one volume (`forgejo-data`), the container registry, Actions; a sidecar that registers the runner |
+| `buildkit` | [`charts/buildkit`](../charts/buildkit/) | `buildkit` (`baseline`) | 0 | Rootless BuildKit, the only image builder, behind mutual TLS |
+| `forgejo-runner` | [`charts/forgejo-runner`](../charts/forgejo-runner/) | `forgejo-runner` (`restricted`) | 5 | The Actions runner, host mode, one fresh pod per job |
+| `forge-backup` | [`charts/forge-backup`](../charts/forge-backup/) | `forgejo` | 5 | The daily backup, the monthly restore test, the restore Job, their alerts |
+| `renovate` | Renovate's official chart | `renovate` (`restricted`) | 5 | Self-hosted Renovate as a CronJob ([renovate.md](renovate.md#self-hosted-renovate-on-the-forge)) |
+
+No pod of the forge is privileged, shares a host namespace or mounts a host path. Each
+namespace enforces its Pod Security level through the label Argo CD sets on it, and the
+[tests](#tests) check the rendered manifests against the same levels.
+
+## Turn it on in an instance
+
+Step 7 of the migration. In this order:
+
+1. **The nodes** (cluster layer): BuildKit needs user namespaces and a seccomp profile on every
+   node that may run it ([BuildKit on Talos](#buildkit-on-talos)). Check the size of the nodes
+   too: the runner's pod asks for 1 GiB, BuildKit for 512 MiB, both may use 4 GiB.
+2. **The off-site bucket**: create a Cloudflare R2 bucket for the forge's backups, and an R2 API
+   token with *Object Read & Write* on that bucket only. The restic repository is
+   `s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>/forgejo`; the first backup creates
+   it.
+3. **The secrets**, in the secret store (Infisical, project of the platform), under the keys of
+   [Secrets](#secrets). Copy each one marked so in the owner's password manager.
+4. **The platform store**: its `conditions` (instance values of `secret-stores`) must list the
+   namespaces `forgejo`, `forgejo-runner`, `buildkit` and `renovate`, or their ExternalSecrets
+   cannot read it.
+5. **The instance values** of `forgejo`, in the infra repository's `forgejo/values.yaml`: the
+   domain (`gitea.config.server.DOMAIN`, `ROOT_URL`), the ingress or route of the instance's
+   access path, the admin's e-mail (`gitea.admin.email`), the volume size if 10 GiB is not
+   enough. Nothing else is required: every other default is generic.
+6. **The tools image** `ghcr.io/technocomplex-corp/forge-runner-tools` is published by the
+   `forge` workflow on `main`; the package must be public on GHCR (package settings), or the
+   runner needs an image pull secret.
+7. **Turn it on**, in one pull request of the infra repository: the Helm parameters
+   `applications.forgejo.enabled=true`, `applications.buildkit.enabled=true`,
+   `applications.forgejo-runner.enabled=true` and `applications.forge-backup.enabled=true` on the
+   root application (see [values-contract.md](values-contract.md#root-application-patch)).
+   `renovate` waits for its forge account and token (step 8).
+8. **Check**: run a backup (`technocomplex backup`, or [by hand](#backup)), then a restore
+   test, before any repository moves. Both alerts clear once each has succeeded once.
+
+## Secrets
+
+Every secret of the forge comes from the store through the ExternalSecrets in
+`values/<application>/external-secrets.yaml` (store `platform`; an instance changes the store or
+a key in its own `<application>/external-secrets.yaml`). The charts read plain Secrets, so an
+instance without a store can still provide them itself.
+
+| Store key | Secret (namespace) | Use | Copy in the password manager |
+| --- | --- | --- | --- |
+| `FORGEJO_ADMIN_USERNAME`, `FORGEJO_ADMIN_PASSWORD` | `forgejo-admin` (`forgejo`) | Forgejo's local admin, kept in sync at each start; the restore test reads both forges with it | Yes |
+| `FORGEJO_SECRET_KEY` | `forgejo-secrets` (`forgejo`) | Forgejo's `SECRET_KEY`: decrypts the credentials stored in its database (push mirror tokens, ...). Any random string, for example `openssl rand -hex 32` | Yes |
+| `FORGEJO_RUNNER_SECRET` | `forgejo-secrets` (`forgejo`), `forgejo-runner` (`forgejo-runner`) | Shared secret of the runner's registration: exactly 40 hexadecimal characters, `openssl rand -hex 20` | No: a new one registers a new runner |
+| `BUILDKIT_CA_CERT`, `BUILDKIT_SERVER_CERT`, `BUILDKIT_SERVER_KEY` | `buildkit-server-tls` (`buildkit`) | Server side of BuildKit's mutual TLS ([certificates](#buildkit-certificates)) | No: new ones can be generated |
+| `BUILDKIT_CA_CERT`, `BUILDKIT_CLIENT_CERT`, `BUILDKIT_CLIENT_KEY` | `buildkit-client-tls` (`forgejo-runner`) | Client side, for the runner's jobs | No |
+| `FORGE_BACKUP_RESTIC_REPOSITORY` | `forge-backup` (`forgejo`) | The restic repository in the bucket (see step 2 above) | Yes |
+| `FORGE_BACKUP_RESTIC_PASSWORD` | `forge-backup` (`forgejo`) | Encrypts the snapshots: without it, no snapshot can be read | Yes |
+| `FORGE_BACKUP_ACCESS_KEY_ID`, `FORGE_BACKUP_SECRET_ACCESS_KEY` | `forge-backup` (`forgejo`) | The bucket's API token | Yes |
+| `RENOVATE_FORGE_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | `renovate` (`renovate`) | Renovate's forge token; a read-only GitHub token for release notes and the shared preset | No |
+
+Forgejo's chart writes `SECRET_KEY` into `app.ini` on the first start only, and keeps the value
+of an existing `app.ini` after that (a restored one included). The value in the store must stay
+the one the forge started with: changing it in the store changes nothing in the running forge,
+and a restore from a dump brings the dump's own key back.
+
+## Forgejo
+
+- **Database**: SQLite (product-spec: SQLite in v1), in the volume `forgejo-data` with the
+  repositories, the LFS objects, the attachments and the registry's packages. The chart keeps the
+  claim when the Application is deleted (`helm.sh/resource-policy: keep`).
+- **Accounts**: registration is off and signing in is required to see anything. The admin
+  account comes from `forgejo-admin`. The organization, Argo CD's account, the agents' accounts,
+  teams, protections and mirrors come later (steps 8 and 11: `technocomplex install` and the
+  forge package's Job).
+- **Exposure**: the chart's Services are `ClusterIP`: `forgejo-http` (port 3000) and
+  `forgejo-ssh` (port 22, Forgejo's own SSH server on 2222). The instance adds its access path
+  for the web, and keeps Git over SSH on the LAN or the VPN.
+- **Runner registration**: the sidecar `register-runner` waits until Forgejo answers, then runs
+  `forgejo-cli actions register` with the shared secret; registering again with the same secret
+  changes nothing, so it runs at every start. A new secret in the store takes effect at the
+  next restart of Forgejo's pod.
+
+## Actions runner
+
+Host mode, as decided: job steps run directly in the runner's container, from the pinned tools
+image [`images/forge-runner`](../images/forge-runner/Dockerfile) (node 26, helm, gitleaks,
+lychee, commitlint and semantic-release at the versions of the factory's presets, the `docker`
+client with buildx, yq, kubeconform, crane, shellcheck, git, jq, python3). Workflows say
+`runs-on: host`, and never use `container:`, `services:` or Docker actions: there is no Docker
+daemon. The template's workflows follow this rule, and the [tests](#tests) check it.
+
+**A fresh pod per job**: a CronJob starts a runner pod every minute unless one is already running
+(`concurrencyPolicy: Forbid`), so there is at most one. The pod runs `forgejo-runner one-job
+--wait`: it waits for one job, runs it and exits; its pod is never reused. Everything a job may
+write is an `emptyDir` (HOME, the work directory, `/tmp`) on a read-only root filesystem, so
+nothing reaches the next job, the release job included. Costs of this mechanism, accepted for one
+runner:
+
+- a new pod starts within a minute after the previous job ends, so a workflow of several jobs
+  waits up to a minute between them;
+- a pod lives at most a day (`activeDeadlineSeconds`), waiting included; one job at most three
+  hours (`jobTimeout`).
+
+The runner binary comes from its official image, copied into the pod by an init container, which
+also writes the runner's registration file from the shared secret; the tools image does not pin
+the runner. In host mode a job can read that registration (the pod has nothing else to protect
+it from its own steps): the runner only takes jobs of the forge's own repositories, whose code
+comes from the owner and the agents.
+
+## Image builds
+
+The jobs build images on the BuildKit service, the only builder, with the buildx `remote`
+driver:
+
+```yaml
+- run: forge-buildx  # creates and selects the builder `forge` from the pod's client certificate
+- run: printf '%s' "$REGISTRY_TOKEN" | forge-registry-login forge.example.com dev
+- run: |
+    docker buildx build --push \
+      --tag forge.example.com/org/app:1.0.0 \
+      --cache-from type=registry,ref=forge.example.com/org/app:buildcache \
+      --cache-to type=registry,ref=forge.example.com/org/app:buildcache,mode=max .
+```
+
+- **Mutual TLS**: BuildKit accepts only clients with a certificate signed by the forge's
+  BuildKit CA; only the runner's namespace receives one. A NetworkPolicy also limits who may
+  connect, where the cluster's network plugin enforces it.
+- **Cache per repository**, in the registry, next to the image (`--cache-to type=registry`); the
+  service's own cache is an `emptyDir`, lost when its pod restarts.
+- **Registry login without a daemon**: `docker login` needs a Docker daemon, so
+  `forge-registry-login` writes the credentials file that buildx and crane read.
+- **Architecture**: builds are for the node's architecture (the tools image is `linux/amd64`). A
+  multi-architecture build needs QEMU from the node OS or a second BuildKit service
+  (product-spec, to decide when a project needs it).
+
+### BuildKit certificates
+
+[`scripts/forge/buildkit-certs.sh`](../scripts/forge/buildkit-certs.sh) generates a CA, the
+server certificate (for `buildkit.buildkit.svc`) and the runner's client certificate, valid five
+years. The owner runs it once, on their machine, puts the files in the store under the keys it
+prints, keeps `ca-key.pem` in the password manager, and deletes the directory. To renew: run it
+again, replace the five values, restart BuildKit's pod.
+
+### BuildKit on Talos
+
+Checked on 2026-12-26 against the sources (not yet on the owner's cluster):
+
+- **User namespaces are off on Talos by default.** Talos's kernel hardening sets
+  `user.max_user_namespaces` to `0` (`pkg/kernel/kspp/kspp.go` in siderolabs/talos); its own
+  user namespace test patch sets it to `11255`. rootlesskit, which rootless BuildKit runs under,
+  creates a user namespace, so the cluster layer must set the sysctl, for example with a Talos
+  `SysctlConfig` document (`user.max_user_namespaces: "11255"`).
+- **The runtime's default seccomp profile forbids rootless BuildKit.** containerd's default
+  profile allows `unshare`, `mount`, `umount2`, `setns` and `clone` with namespace flags only to
+  a container that has `CAP_SYS_ADMIN` (`contrib/seccomp/seccomp_default.go` in
+  containerd/containerd). BuildKit's rootless examples run with `Unconfined` seccomp and
+  AppArmor, which Pod Security `baseline` forbids. `--oci-worker-no-process-sandbox` alone is
+  not enough: it removes the PID namespace and `/proc` mount of the build steps, but rootlesskit
+  still needs those calls. Adding `CAP_SYS_ADMIN`, even in a pod with `hostUsers: false`, breaks
+  `baseline` too, and BuildKit's user namespace example runs `privileged: true`.
+- **What keeps the pod unprivileged and `baseline`**: a `Localhost` seccomp profile, which
+  `baseline` allows. The node provides it: Talos writes each `SeccompProfileConfig` document to
+  `/var/lib/kubelet/seccomp/profiles/<name>`. The factory ships the profile,
+  [`charts/buildkit/seccomp/buildkit-rootless.json`](../charts/buildkit/seccomp/buildkit-rootless.json):
+  every call allowed except a deny list (kernel modules, kexec, BPF, perf, keyrings, `ptrace`,
+  `process_vm_*`, io_uring, clock and swap changes, ...), weaker than the runtime's default and
+  stronger than `Unconfined`. The cluster layer adds it as:
+
+  ```yaml
+  apiVersion: v1alpha1
+  kind: SeccompProfileConfig
+  name: buildkit-rootless.json
+  profile:  # the content of charts/buildkit/seccomp/buildkit-rootless.json, as YAML
+    defaultAction: SCMP_ACT_ALLOW
+    ...
+  ```
+
+  Without the file on the node, BuildKit's pod does not start (the container runtime reports the
+  missing profile); nothing else is affected.
+- **`--oci-worker-no-process-sandbox`** stays on: Kubernetes cannot give an unprivileged pod an
+  unmasked `/proc` (`procMount: Unmasked` needs `hostUsers: false`, and `baseline` refuses it).
+  Its cost, from BuildKit's documentation: a build step can signal (and, under a profile that
+  allows it, `ptrace`, which this one does not) the other processes of BuildKit's container, and
+  BuildKit cannot kill a step's processes that outlive it. The container holds no secret but its
+  TLS key, and only the forge's own repositories build there.
+- **To check when the forge is turned on** (step 7): that the pod starts with the profile and
+  passes its readiness probe; that rootlesskit's `newuidmap` works with the default capabilities
+  (the chart keeps them and allows privilege escalation, as BuildKit's example does; `baseline`
+  allows both); and whether the node's AppArmor or SELinux mode blocks rootlesskit (Talos's
+  kernel has both; the CI test runs BuildKit with AppArmor unconfined, see [Tests](#tests)). If
+  one of them fails, the fallback is the namespace `buildkit` at Pod Security `privileged` with
+  `Unconfined` seccomp, still without a privileged pod, which needs the owner's decision.
+
+## Backup
+
+The CronJob `forge-backup` (namespace `forgejo`), daily at 02:17:
+
+1. an init container runs `forgejo dump` (Forgejo's image, same version as the forge) in a pod on
+   Forgejo's node, mounting the same ReadWriteOnce volume while Forgejo keeps running. The dump
+   is an uncompressed tar, so that restic deduplicates it from day to day; it leaves out the
+   logs, the search index and the archive cache, which Forgejo rebuilds;
+2. restic encrypts it into the repository of the off-site bucket (created on the first run),
+   applies the retention, **7 daily and 4 weekly snapshots** (`restic forget --prune`), and
+   checks the repository.
+
+The SQL export of the database (`forgejo-db.sql`) is in each dump, and is what a restore imports:
+the SQLite file the dump copies as is may have been read during a write.
+
+**Alerts** (VMRule `forge-backup`, in Grafana and VMAlert), from the Job metrics of
+kube-state-metrics: `ForgeBackupMissing` (critical) when no backup Job succeeded for 36 hours or
+none is known, `ForgeBackupFailed` while a failed backup Job is in the CronJob's history,
+`ForgeRestoreTestMissing` when no restore test succeeded for 35 days, `ForgeRestoreTestFailed`.
+A new forge raises `ForgeBackupMissing` until its first backup, on purpose.
+
+**A backup now** (what `technocomplex backup` does):
+
+```sh
+kubectl -n forgejo create job --from=cronjob/forge-backup "forge-backup-manual-$(date +%s)"
+```
+
+The name must start with `forge-backup-` for the alerts to count it. To list the snapshots, run
+`restic snapshots` with the four values of the Secret `forge-backup`.
+
+## Restore
+
+`technocomplex restore-forge` restores the live forge from a snapshot ([recovery](product-spec.md#recovery)).
+The cluster side is the suspended CronJob `forge-restore`, which never runs on a schedule; the
+command drives it:
+
+1. stop Forgejo (scale its Deployment to 0, or install it with replicas 0 on a new cluster) and
+   wait until its pod is gone;
+2. create a Job from `forge-restore` with `CONFIRM=restore-forge` in the `layout` init
+   container, and `SNAPSHOT=<id>` in the `fetch` init container to pick a snapshot other than the
+   latest. The Job fetches the dump, **empties the volume `forgejo-data`**, lays the dump out on
+   it, rebuilds the SQLite database from the SQL export (with `DB_SOURCE=raw`, keeps the dump's
+   database file instead, a fallback if the export does not import), checks the database, and
+   writes the Git hooks again;
+3. start Forgejo with mirroring and Actions off (Helm override), reconcile with the GitHub
+   mirrors, then return to the Application's values ([recovery](product-spec.md#recovery)).
+
+Without the command, step 2 by hand:
+
+```sh
+kubectl -n forgejo create job --from=cronjob/forge-restore forge-restore-manual \
+  --dry-run=client -o yaml \
+  | yq '(.spec.template.spec.initContainers[] | select(.name == "layout") | .env[] | select(.name == "CONFIRM") | .value) = "restore-forge"' \
+  | kubectl apply -f -
+```
+
+## Restore test
+
+The CronJob `forge-restore-test`, monthly, restores the latest snapshot and compares it with the
+live forge:
+
+- the restored copy lives in **the Job's own pod**, on `emptyDir` volumes: an init container
+  fetches the dump, a second lays it out and rebuilds the database, then Forgejo starts on it as a
+  sidecar, listening on the pod's loopback only, with mirrors, webhooks, Actions, mail and
+  federation off, so the copy never pushes to GitHub or wakes an agent;
+- the check reads both forges with the admin account: every live repository created before the
+  snapshot must be in the copy; the head of `main` of each repository (or of
+  `restoreTest.repositories`) must match the live one or be at most `maxBehind` (24 h) older;
+  the number of issues and pull requests must be within 10 % (at least 5) of the live one;
+- the Job fails when a check fails, and the pod, with the copy, is deleted with the Job.
+
+This differs from the mechanism the specification proposes, a throwaway namespace: a namespace
+would need cluster-wide rights to create and delete namespaces and to run a second Forgejo with
+its own Service, for no extra isolation; the pod's volumes and loopback isolate the copy as well,
+and nothing is left behind if the test fails half-way. The full drill on a throwaway cluster
+(`technocomplex restore-test --full`) is unchanged.
+
+**A restore test now** (what `technocomplex restore-test` does):
+
+```sh
+kubectl -n forgejo create job --from=cronjob/forge-restore-test "forge-restore-test-manual-$(date +%s)"
+kubectl -n forgejo logs -f -l job-name=<that name> -c check
+```
+
+## Rescue
+
+`technocomplex forge-rescue` ([recovery](product-spec.md#recovery)) needs nothing in the
+cluster: it turns off the automatic sync of the `forgejo` Application, points its sources at the
+GitHub mirrors (read with the read-only GitHub token of the store), syncs it at the last revision
+under which the forge was healthy, and gives it back to the forge and to automatic sync once the
+revert is merged.
+
+## What `technocomplex` must add
+
+The command is developed apart ([#67](https://github.com/technocomplex-corp/cro-magnon/issues/67));
+these subcommands drive what this package ships:
+
+- `backup`: create a Job `forge-backup-manual-<timestamp>` from the CronJob `forge-backup`,
+  follow its logs, then list the last snapshots (a `restic snapshots` in the toolbox, with the
+  Secret `forge-backup`).
+- `restore-test`: the same with `forge-restore-test`, following the container `check`.
+- `restore-forge [--snapshot <id>] [--from-mirror]`: the [restore](#restore) sequence, then
+  the reconcile with the mirrors; `install` calls it when a dump exists.
+- `forge-rescue`: the [rescue](#rescue) sequence.
+- `status`: the age of the last successful Jobs of `forge-backup` and `forge-restore-test`.
+
+## Tests
+
+On pull requests, the `forge` workflow (nothing runs on a cluster):
+
+- [`test/forge/check.sh`](../test/forge/check.sh): renders every Application of the forge,
+  checks the CronJobs the command needs, applies [`test/forge/policies.yaml`](../test/forge/policies.yaml)
+  (no privileged container or host namespace; Pod Security `restricted` for `forgejo`,
+  `forgejo-runner` and `renovate`, `baseline` for `buildkit`) with the Kyverno CLI and checks that
+  a privileged pod is refused, checks that pinned versions agree, that no template workflow uses
+  `container:` or `services:`, lints the scripts, tests the restore layout on a synthetic dump,
+  and generates BuildKit certificates;
+- the tools image is built, and
+  [`test/forge/buildkit-build.sh`](../test/forge/buildkit-build.sh) runs rootless BuildKit in
+  Docker with the nodes' seccomp profile and mutual TLS, checks that a client without a
+  certificate is refused, then builds and pushes an image with its registry cache from the tools
+  image, without any Docker daemon. AppArmor is unconfined there: Ubuntu 24.04's restriction of
+  user namespaces blocks rootlesskit under Docker's default profile.
+
+`test/bootstrap/render.sh` also renders and validates the five Applications with the others. The
+first real backup and restore test run when the forge is turned on (step 7).

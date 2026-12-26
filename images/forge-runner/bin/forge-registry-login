@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Writes registry credentials for buildx and crane, without a Docker daemon (`docker login`
+# needs one): forge-registry-login <registry> <username>, with the password or token on stdin.
+set -euo pipefail
+
+registry="${1:?usage: forge-registry-login <registry> <username> (password on stdin)}"
+username="${2:?usage: forge-registry-login <registry> <username> (password on stdin)}"
+password="$(cat)"
+[[ -n "$password" ]] || { echo "error: empty password on stdin" >&2; exit 1; }
+
+config="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+mkdir -p "$(dirname "$config")"
+[[ -f "$config" ]] || echo '{}' > "$config"
+auth="$(printf '%s:%s' "$username" "$password" | base64 -w0)"
+jq --arg registry "$registry" --arg auth "$auth" '.auths[$registry].auth = $auth' "$config" \
+  > "$config.tmp"
+mv "$config.tmp" "$config"
+chmod 600 "$config"
+echo "Credentials for $registry written to $config"

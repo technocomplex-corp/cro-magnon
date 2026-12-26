@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Creates and selects the buildx builder `forge`: the BuildKit service of the cluster, through
+# the buildx remote driver and mutual TLS (docs/forge.md#image-builds). A job step runs it once,
+# then builds with `docker buildx build`; there is no Docker daemon.
+#
+# Environment (set by the runner's pod): BUILDKIT_HOST, BUILDKIT_TLS_DIR.
+set -euo pipefail
+
+host="${BUILDKIT_HOST:?BUILDKIT_HOST is not set}"
+tls="${BUILDKIT_TLS_DIR:-/etc/buildkit-client}"
+for file in ca.pem cert.pem key.pem; do
+  [[ -r "$tls/$file" ]] || { echo "error: $tls/$file is missing: no BuildKit client certificate" >&2; exit 1; }
+done
+# The service name of the server certificate.
+server_name="$(sed -E 's|^tcp://([^:/]+).*|\1|' <<<"$host")"
+
+docker buildx rm forge >/dev/null 2>&1 || true
+docker buildx create --name forge --driver remote --use \
+  --driver-opt "cacert=$tls/ca.pem,cert=$tls/cert.pem,key=$tls/key.pem,servername=$server_name" \
+  "$host"
+docker buildx inspect --bootstrap forge

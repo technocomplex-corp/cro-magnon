@@ -1,0 +1,70 @@
+# Policies the forge's manifests must pass (test/forge/check.sh), applied offline with the
+# Kyverno CLI to the rendered manifests. Kyverno extends each Pod rule to the pod templates of
+# Deployments, Jobs and CronJobs. They mirror what the cluster enforces through the Pod Security
+# labels of the forge's namespaces (apps/values.yaml); cluster-side policies stay in policies/.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: forge-no-privileged-pod
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: no-privileged-container
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: No container of the forge may be privileged.
+        pattern:
+          spec:
+            =(initContainers):
+              - =(securityContext):
+                  =(privileged): "false"
+            containers:
+              - =(securityContext):
+                  =(privileged): "false"
+    - name: no-host-namespace
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        message: No pod of the forge may share the node's network, PID or IPC namespace.
+        pattern:
+          spec:
+            =(hostNetwork): "false"
+            =(hostPID): "false"
+            =(hostIPC): "false"
+---
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: forge-pod-security
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    # The namespaces of Forgejo (and its backup), the runner and Renovate: `restricted`.
+    - name: restricted
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [forgejo, forgejo-runner, renovate]
+      validate:
+        podSecurity:
+          level: restricted
+          version: latest
+    # BuildKit: `baseline`, with the node's seccomp profile (docs/forge.md#buildkit-on-talos).
+    - name: baseline
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [buildkit]
+      validate:
+        podSecurity:
+          level: baseline
+          version: latest

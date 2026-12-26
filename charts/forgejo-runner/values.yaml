@@ -1,0 +1,68 @@
+# Defaults of the forgejo-runner chart (see docs/forge.md#actions-runner).
+
+# The forge the runner takes its jobs from, through its in-cluster Service.
+forgejo:
+  url: http://forgejo-http.forgejo.svc:3000
+
+# Name of the runner, as Forgejo shows it. Forgejo registers it under the same shared secret
+# (values/forgejo/values.yaml, sidecar `register-runner`).
+name: forge-runner
+
+# Labels the runner accepts; workflows say `runs-on: host`. `host` runs the steps directly in
+# the runner's container: there is no Docker daemon, so workflows never use `container:`,
+# `services:` or Docker actions.
+labels:
+  - host:host
+
+# Secret holding the runner's registration secret (`runner-secret`, 40 hexadecimal
+# characters), shared with Forgejo. From values/forgejo-runner/external-secrets.yaml with a
+# secret store.
+secretName: forgejo-runner
+
+# The Forgejo runner binary, copied into the pod from its official image by an init container,
+# so that the tools image does not pin the runner version.
+runnerImage:
+  repository: code.forgejo.org/forgejo/runner
+  tag: 12.13.3
+
+# The tools image the job steps run in (images/forge-runner of this repository): node, helm,
+# gitleaks, commitlint, lychee, semantic-release, the docker client with buildx, ... It runs as
+# UID 1000 with a read-only root filesystem; HOME, the work directory and /tmp are emptyDirs.
+toolsImage:
+  repository: ghcr.io/technocomplex-corp/forge-runner-tools
+  # Keep in sync with images/forge-runner/VERSION (checked by test/forge/check.sh).
+  tag: 0.1.0
+
+# One job at a time, each in a fresh pod: a CronJob that starts a runner pod every minute
+# unless one is already running (concurrencyPolicy Forbid). The pod waits for a job, runs it
+# and exits, so nothing a job writes reaches the next one. A new pod starts within a minute
+# of the previous job's end.
+schedule: "* * * * *"
+# Longest life of a runner pod, waiting included. A job still running then is killed.
+activeDeadlineSeconds: 86400
+# Longest run of one job (runner `timeout`).
+jobTimeout: 3h
+
+# The BuildKit service and the client side of its mutual TLS (`ca.pem`, `cert.pem`, `key.pem`),
+# mounted in /etc/buildkit-client. `forge-buildx` in the tools image creates the buildx builder
+# from them.
+buildkit:
+  address: tcp://buildkit.buildkit.svc:1234
+  tlsSecret: buildkit-client-tls
+
+# Size of the writable emptyDirs of one job.
+workSizeLimit: 20Gi
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 4Gi
+
+# Extra environment of the job steps, as a list of EnvVar.
+extraEnv: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

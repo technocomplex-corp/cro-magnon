@@ -1,0 +1,8 @@
+apiVersion: v2
+name: forge-backup
+description: >-
+  Backup and restore of the forge: the daily forgejo dump encrypted with restic in the off-site
+  bucket, the monthly restore test, the restore Job of `technocomplex restore-forge`, and their
+  alerts.
+type: application
+version: 0.1.0

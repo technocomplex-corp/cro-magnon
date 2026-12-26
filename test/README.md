@@ -6,3 +6,4 @@ Tests of the factory itself, run locally and in CI.
 | --- | --- |
 | [`install/`](install/) | The installer of the `factory` command, run against a local bare repository (run on pull requests, see [docs/factory-command.md](../docs/factory-command.md#test)) |
 | [`bootstrap/`](bootstrap/) | Rendering checks (run on pull requests) and the kind end-to-end test (run by hand only) of the Argo CD bootstrap (see [docs/bootstrap.md](../docs/bootstrap.md#test-locally)) |
+| [`forge/`](forge/) | Rendering, policy and script checks of the forge package, and a test build through rootless BuildKit (run on pull requests, see [docs/forge.md](../docs/forge.md#tests)) |

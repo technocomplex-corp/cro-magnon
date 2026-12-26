@@ -1,0 +1,83 @@
+{{- /*
+Restore of the live forge, for `technocomplex restore-forge` only: suspended, it never runs on a
+schedule. The command stops Forgejo, creates a Job from this CronJob with CONFIRM=restore-forge
+(and SNAPSHOT to pick a snapshot other than the latest), waits for it, then starts Forgejo again
+(docs/forge.md#restore). It replaces the whole content of Forgejo's volume with the dump.
+*/ -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: forge-restore
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forge-backup.labels" . | nindent 4 }}
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 10800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: forge-backup
+            app.kubernetes.io/component: restore
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext: {{- include "forge-backup.podSecurityContext" . | nindent 12 }}
+          initContainers:
+            {{- include "forge-backup.fetchContainer" . | nindent 12 }}
+            - name: layout
+              image: {{ include "forge-backup.image" .Values.images.python }}
+              command: [python3, /scripts/restore_layout.py, /work/forgejo-dump.tar, /data, --replace]
+              env:
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                # Set by `technocomplex restore-forge` on the Job it creates; the script refuses
+                # to empty the volume without it.
+                - name: CONFIRM
+                  value: ""
+                # `raw` keeps the SQLite file of the dump when its SQL export does not import.
+                - name: DB_SOURCE
+                  value: sql
+              securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
+              resources: {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+                - name: work
+                  mountPath: /work
+                - name: data
+                  mountPath: /data
+          containers:
+            # Git hooks hold the path of the Forgejo binary: written again for this image.
+            - name: hooks
+              image: {{ include "forge-backup.image" .Values.forgejo.image }}
+              command: [/bin/bash, -ec, "mkdir -p /tmp/gitea && gitea admin regenerate hooks"]
+              env: {{- include "forge-backup.forgejoEnv" . | nindent 16 }}
+              securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
+              resources: {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: data
+                  mountPath: /data
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: data
+              persistentVolumeClaim:
+                claimName: {{ .Values.forgejo.claimName }}
+            - name: scripts
+              configMap:
+                name: forge-backup-scripts
+            - name: work
+              emptyDir:
+                sizeLimit: {{ .Values.backup.sizeLimit }}
+            - name: tmp
+              emptyDir:
+                sizeLimit: 1Gi

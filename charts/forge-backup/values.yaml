@@ -1,0 +1,76 @@
+# Defaults of the forge-backup chart (see docs/forge.md#backup). Deployed in Forgejo's namespace.
+
+# The Forgejo release whose volume is backed up and restored (values/forgejo/values.yaml).
+forgejo:
+  # Labels of Forgejo's pod: the backup runs on the same node, since its volume is ReadWriteOnce.
+  podLabels:
+    app.kubernetes.io/name: forgejo
+    app.kubernetes.io/instance: forgejo
+  claimName: forgejo-data
+  # Forgejo's API, for the restore test's comparison with the live forge.
+  url: http://forgejo-http.forgejo.svc:3000
+  # Secret with the admin account (`username`, `password`), the same in the live forge and in
+  # a restored copy.
+  adminSecret: forgejo-admin
+  # Same version as the chart of the forgejo Application (its appVersion): `forgejo dump` and the
+  # restored copy must match the live forge.
+  image:
+    repository: code.forgejo.org/forgejo/forgejo
+    tag: 15.0.14-rootless
+
+images:
+  restic:
+    repository: docker.io/restic/restic
+    tag: 0.20.0
+  # Lays out a restored dump and rebuilds the SQLite database (its sqlite3 module), runs the
+  # restore test's checks.
+  python:
+    repository: docker.io/library/python
+    tag: 3.13.18-alpine3.25
+
+# Secret with the restic repository and the bucket's credentials: RESTIC_REPOSITORY,
+# RESTIC_PASSWORD, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY
+# (values/forge-backup/external-secrets.yaml).
+secretName: forge-backup
+# Region of the S3 API: `auto` for Cloudflare R2.
+s3Region: auto
+
+backup:
+  # Daily, at night (time zone of the cluster, UTC on most).
+  schedule: "17 2 * * *"
+  # Retention of the snapshots (product-spec.md#forge).
+  keepDaily: 7
+  keepWeekly: 4
+  # Room for one uncompressed dump (repositories included) and restic's cache.
+  sizeLimit: 30Gi
+
+restoreTest:
+  enabled: true
+  # Monthly.
+  schedule: "43 4 3 * *"
+  # A repository of the live forge must be in the copy, unless it was created after the
+  # snapshot.
+  # The head of `main` of these repositories (owner/name) must match the live forge or be at
+  # most `maxBehind` older; empty: every repository that has a `main` branch.
+  repositories: []
+  maxBehind: 24h
+  # The number of issues and pull requests of the copy may differ from the live one by this
+  # share (or by `maxIssueDiff`, whichever is larger).
+  maxIssueRatioDiff: 0.1
+  maxIssueDiff: 5
+  # Room for the dump and the restored copy.
+  sizeLimit: 60Gi
+
+alerts:
+  enabled: true
+  # A backup older than this raises ForgeBackupMissing (product-spec.md#restore-test).
+  backupMaxAgeHours: 36
+  # A successful restore test older than this raises ForgeRestoreTestMissing.
+  restoreTestMaxAgeDays: 35
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 2Gi
