@@ -10,8 +10,8 @@ content: documentation specific to one installation lives in the private infra r
   plan, with a status (Decided, Proposed, Open) on every choice.
 - [Bootstrap](bootstrap.md): how a factory instance goes from an empty Kubernetes cluster to a
   running factory, and how to test the bootstrap locally.
-- [The factory command](factory-command.md): the one-line installer of the owner's `factory`
-  command, what it checks and how it updates.
+- [The factory command](factory-command.md): `technocomplex`, the owner's command for the
+  factory layer: its one-line installer, configuration and commands.
 - [Values contract](values-contract.md): what the private infra repository provides to this
   repository, where, and how the factory reads it.
 - [Secrets](secrets.md): bootstrap secrets in SOPS, the others in an external secret store

@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Stub of sops for the technocomplex tests: `decrypt FILE` needs SOPS_AGE_KEY and prints FILE
+# without its sops metadata, each ENC[...] value replaced by the plaintext the test put after it
+# in a comment (`value: ENC[...] # plain: <value>`).
+set -euo pipefail
+[ "$1" = decrypt ] || { echo "sops stub: unknown command $1" >&2; exit 1; }
+[ -n "${SOPS_AGE_KEY:-}" ] || { echo "sops stub: no SOPS_AGE_KEY" >&2; exit 1; }
+sed -E 's/ENC\[[^]]*\] # plain: (.*)$/\1/' "$2" | yq eval 'del(.sops)' -
