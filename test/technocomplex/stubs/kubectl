@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Stub of kubectl for the technocomplex tests: `kustomize` runs the real kubectl ($REAL_KUBECTL);
+# the cluster is the directory $STUB_CLUSTER, one file per resource:
+# <kind>/<namespace or _>/<name>. Every call that reaches the cluster is logged to
+# $STUB_STATE/kubectl.log.
+set -euo pipefail
+args=() ns=''
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --context | --request-timeout) shift 2 ;;
+    --namespace | -n) ns=$2; shift 2 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
+[ "$1" != kustomize ] || exec "$REAL_KUBECTL" "$@"
+printf '%s\n' "${ns:+-n $ns }$*" >>"$STUB_STATE/kubectl.log"
+[ ! -e "$STUB_CLUSTER/down" ] || { echo "The connection to the server was refused" >&2; exit 1; }
+kind_dir() { # kind[.group] -> directory name: the lower-case kind
+  local kind=${1%%.*}
+  kind=$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')
+  case $kind in
+    secrets) kind=secret ;;
+    configmaps) kind=configmap ;;
+    applications) kind=application ;;
+    namespaces) kind=namespace ;;
+  esac
+  printf '%s' "$kind"
+}
+case $1 in
+  config) echo test ;;
+  get)
+    case $2 in
+      --raw) echo ok ;;
+      secrets)
+        # Repository Secrets: their URL, from the applied manifests.
+        printf '{"items": ['
+        sep=''
+        for f in "$STUB_CLUSTER/secret/${ns:-default}"/*; do
+          [ -f "$f" ] || continue
+          url=$(yq eval '.stringData.url // ""' "$f")
+          [ -n "$url" ] || continue
+          type=$(yq eval '.metadata.labels["argocd.argoproj.io/secret-type"] // ""' "$f")
+          printf '%s{"metadata": {"labels": {"argocd.argoproj.io/secret-type": "%s"}}, "data": {"url": "%s"}}' \
+            "$sep" "$type" "$(printf '%s' "$url" | base64 | tr -d '\n')"
+          sep=,
+        done
+        printf ']}\n' ;;
+      applications.argoproj.io)
+        state=Healthy
+        [ ! -e "$STUB_CLUSTER/apps-progressing" ] || state=Progressing
+        printf '{"items": ['
+        sep=''
+        for f in "$STUB_CLUSTER/application/${ns:-default}"/*; do
+          [ -f "$f" ] || continue
+          printf '%s{"metadata": {"name": "%s"}, "status": {"sync": {"status": "Synced"}, "health": {"status": "%s"}}}' \
+            "$sep" "$(basename "$f")" "$state"
+          sep=,
+        done
+        printf ']}\n' ;;
+      *)
+        kind=$(kind_dir "$2")
+        if [ "$kind" = application ] && [ ! -d "$STUB_CLUSTER/crd-application" ]; then
+          echo "error: the server doesn't have a resource type \"$2\"" >&2
+          exit 1
+        fi
+        scope=$ns
+        [ "$kind" != namespace ] || scope=_
+        [ ! -e "$STUB_CLUSTER/$kind/${scope:-default}/$3" ] || echo "$kind/$3" ;;
+    esac ;;
+  create)
+    case $2 in
+      namespace) mkdir -p "$STUB_CLUSTER/namespace/_"; touch "$STUB_CLUSTER/namespace/_/$3" ;;
+      secret)
+        cat >/dev/null
+        mkdir -p "$STUB_CLUSTER/secret/$ns"
+        touch "$STUB_CLUSTER/secret/$ns/$4" ;;
+    esac ;;
+  apply)
+    in=$(cat)
+    while IFS=$'\t' read -r kind name rns; do
+      kind=$(kind_dir "$kind")
+      mkdir -p "$STUB_CLUSTER/$kind/${rns:-${ns:-default}}"
+      yq eval "select(.metadata.name == \"$name\")" - <<<"$in" >"$STUB_CLUSTER/$kind/${rns:-${ns:-default}}/$name"
+    done < <(yq eval '[.kind, .metadata.name, .metadata.namespace // ""] | @tsv' - <<<"$in") ;;
+  rollout) ;;
+  *) echo "kubectl stub: unknown command $*" >&2; exit 1 ;;
+esac

@@ -1,0 +1,15 @@
+# technocomplex
+
+`technocomplex`, the factory command: it installs and operates a factory on an existing
+Kubernetes cluster, from the owner's machine. It manages the factory only, never the cluster.
+See [docs/factory-command.md](../docs/factory-command.md) for its installation, configuration and
+commands, and the [product specification](../docs/product-spec.md#the-factory-command).
+
+| Path | Contents |
+| --- | --- |
+| [`technocomplex`](technocomplex) | The command (bash 4.4 or later). It runs every tool in the toolbox |
+| [`scripts/install.sh`](scripts/install.sh) | `technocomplex install`, run in the toolbox |
+| [`toolbox/Dockerfile`](toolbox/Dockerfile) | The toolbox image, built locally, tagged with a hash of `toolbox/` |
+
+It is generic: nothing in it names an installation. Tested by
+[`test/technocomplex/`](../test/technocomplex/) in the `technocomplex` workflow.
