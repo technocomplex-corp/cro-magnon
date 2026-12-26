@@ -151,8 +151,8 @@ that already have their chart. An umbrella chart nests the values, handles CRDs 
 order poorly, and ties the fate of all components together. Argo CD deploys one Application per
 package, ordered by sync waves (CRDs and cert-manager, then the factory tools, then the agents).
 
-`ai-factory` is a monorepo (**Decided**): the factory code, the `factory` command, shared
-presets (`presets/`) and the project template (`template/`, generated with Copier, which can
+`ai-factory` is a monorepo (**Decided**): the factory code, the factory command (`technocomplex`),
+shared presets (`presets/`) and the project template (`template/`, generated with Copier, which can
 also update existing projects). It carries a single version for the whole factory.
 
 ## Architecture: three layers
@@ -165,11 +165,11 @@ hypervisor to the Helm values.
 ```mermaid
 flowchart TB
     subgraph cluster_layer["1. Cluster layer: cluster repository (private)"]
-        ansible["Ansible, run from the owner's machine in Docker"]
+        ansible["Ansible, run through a justfile in a pinned toolbox container"]
         k8s["A Kubernetes API that answers, and its kubeconfig"]
     end
     subgraph factory_layer["2. Factory layer: ai-factory (public)"]
-        cmd["factory command: install, status, upgrade, backup, restore"]
+        cmd["technocomplex command: install, status, upgrade, backup, restore"]
         packages["Helm packages: Argo CD, forge, monitoring, secret stores, Ops, Dev, ..."]
     end
     subgraph instance_layer["3. Instance layer: instance repository (private)"]
@@ -188,9 +188,9 @@ flowchart TB
 
 | Layer | What it does | Where | Tool | Status |
 | --- | --- | --- | --- | --- |
-| 1. Cluster | Creates the machines and the Kubernetes cluster, up to a Kubernetes API that answers; upgrades the node OS and Kubernetes | A private **cluster repository** per installation | Ansible, stateless, run from the owner's desktop or laptop on the LAN or the VPN, Docker as the only prerequisite | **Decided** (owner, 2026-12-23) |
-| 2. Factory | An aggregation of Helm packages (Argo CD, the forge, monitoring, secret stores, Ops, Dev, ...) plus the cluster configuration the factory manages (namespaces, policies, storage class, ingress); installs on any existing Kubernetes cluster | `ai-factory` (public): charts, Argo CD applications, default values, the `factory` command | The `factory` command for what must exist before Argo CD; Argo CD for everything else | **Decided** (owner, 2026-12-23) |
-| 3. Instance | The configuration of one installation, in a single file, `factory.yaml`: what is the installation's own, everything else from the factory's defaults | A private **instance repository** per installation | Git, read and validated by the `factory` command, read by Argo CD | **Decided** (owner, 2026-12-23) |
+| 1. Cluster | Creates the machines and the Kubernetes cluster, up to a Kubernetes API that answers; upgrades the node OS and Kubernetes | Outside the factory: each user brings their own cluster, created however they like. For the owner's installation, a private **cluster repository**, specific to the owner's infrastructure | For the owner's installation: Ansible, stateless, run from the owner's desktop or laptop on the LAN or the VPN through a justfile, whose recipes run the playbooks in a pinned toolbox container; Docker and just as the only prerequisites; no command of its own | **Decided** (owner, 2026-12-23; justfile and no command, owner, 2026-12-26) |
+| 2. Factory | An aggregation of Helm packages (Argo CD, the forge, monitoring, secret stores, Ops, Dev, ...) plus the cluster configuration the factory manages (namespaces, policies, storage class, ingress); installs on any existing Kubernetes cluster | `ai-factory` (public): charts, Argo CD applications, default values, the `technocomplex` command | The `technocomplex` command for what must exist before Argo CD; Argo CD for everything else | **Decided** (owner, 2026-12-23) |
+| 3. Instance | The configuration of one installation, in a single file, `factory.yaml`: what is the installation's own, everything else from the factory's defaults | A private **instance repository** per installation | Git, read and validated by the `technocomplex` command, read by Argo CD | **Decided** (owner, 2026-12-23) |
 
 **Contract between the cluster and the factory** (**Proposed**): the cluster layer hands over a
 kubeconfig with cluster-admin rights and a cluster whose nodes are Ready with a working network
@@ -201,12 +201,11 @@ specification. The factory never calls the hypervisor or the node OS API.
 
 **Contract between the factory and the instance** (**Decided**, owner, 2026-12-23): the
 instance is a single file, `factory.yaml`, at the root of the instance repository, with a schema
-that `ai-factory` ships and the `factory` command validates. The factory ships sensible defaults
-for every package; the instance sets only what is its own. There are no long Helm values files
-in the instance repository. The instance does not list the projects: they declare themselves
-(see [Projects declare themselves](#projects-declare-themselves)). It replaces the
-[values contract](values-contract.md), which applies until the
-[migration](#migration-to-the-three-layers).
+that `ai-factory` ships and the `technocomplex` command validates. The factory ships sensible
+defaults for every package; the instance sets only what is its own. There are no long Helm values
+files in the instance repository. The instance does not list the projects: they declare themselves
+(see [Projects declare themselves](#projects-declare-themselves)). It replaces the [values
+contract](values-contract.md), which applies until the [migration](#migration-to-the-three-layers).
 
 ### Instance configuration: factory.yaml
 
@@ -247,13 +246,13 @@ sso:                         # single sign-on through Dex (Proposed fields)
 
 Rules (**Proposed**):
 
-- **Validation**: the schema is a JSON Schema in `ai-factory`, versioned with it. `factory
-  doctor` and `factory install` validate the file against the schema of the pinned version, the
-  pull request check of the instance repository runs the same validation, and the root chart
+- **Validation**: the schema is a JSON Schema in `ai-factory`, versioned with it. `technocomplex
+  doctor` and `technocomplex install` validate the file against the schema of the pinned version,
+  the pull request check of the instance repository runs the same validation, and the root chart
   carries the schema as its `values.schema.json`, so Argo CD refuses an invalid file too.
 - **Defaults and sizes**: each package has its defaults in `ai-factory`, with one preset per
   size (requests, limits, retention, volume sizes); the instance picks a size, not numbers.
-- **How Argo CD reads it**: `factory install` applies one ApplicationSet whose Git files
+- **How Argo CD reads it**: `technocomplex install` applies one ApplicationSet whose Git files
   generator reads `factory.yaml` from the instance repository. It renders the root application
   of `ai-factory` at the tag `factory.version`, with `factory.yaml` as its only values file; the
   root application renders one Application per enabled package. So merging a change to
@@ -306,16 +305,16 @@ Details (**Proposed**):
 
 | Repository | Role | Visibility | Hosted on | Status |
 | --- | --- | --- | --- | --- |
-| `ai-factory` (`cro-magnon`) | Factory layer: charts, Argo CD applications (`apps/`), root application (`bootstrap/`), default values (`values/`), Kyverno policies (`policies/`), shared presets (`presets/`), Copier template (`template/`), the `factory` command, docs | Public | The forge, mirrored to GitHub, where it stays publicly visible | **Decided** (owner, 2026-12-23) |
+| `ai-factory` (`cro-magnon`) | Factory layer: charts, Argo CD applications (`apps/`), root application (`bootstrap/`), default values (`values/`), Kyverno policies (`policies/`), shared presets (`presets/`), Copier template (`template/`), the `technocomplex` command, docs | Public | The forge, mirrored to GitHub, where it stays publicly visible | **Decided** (owner, 2026-12-23) |
 | Instance repository | Instance layer: `factory.yaml`, its docs (instance specification, runbooks) and its issues (incidents, Ops findings) | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
-| Cluster repository | Cluster layer: hypervisor and node OS automation (for example Proxmox and Talos); its credentials (node OS secrets, kubeconfig) live in the secret store, not in Git | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
+| Cluster repository | Cluster layer of the owner's installation: hypervisor and node OS automation (for example Proxmox and Talos), specific to the owner's infrastructure and never generic, run through a justfile; its credentials (node OS secrets, kubeconfig) live in the secret store, not in Git | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
 | Projects | One repository per project, from the template | Private or public | The forge, mirrored to GitHub (public once published) | **Decided** (owner, 2026-12-23) |
 
 All repositories, the factory's own included, live on the forge in the cluster (**Decided**,
 owner, 2026-12-23). The chicken-and-egg problem this raises (the forge holds the configuration
-that installs the forge) is solved by the [recovery sequence](#recovery): the `factory` command
-reads the instance configuration from a local clone or from the GitHub mirror, never from the
-forge it is about to install.
+that installs the forge) is solved by the [recovery sequence](#recovery): the `technocomplex`
+command reads the instance configuration from a local clone or from the GitHub mirror, never from
+the forge it is about to install.
 
 **Agents do not merge on the factory** (**Decided**): `ai-factory`, the instance repository and
 the cluster repository define their own guardrails, so only the owner merges there. Ops may open
@@ -327,54 +326,89 @@ Superseded (owner, 2026-12-23): the factory "has 2 fixed repositories, hosted ou
 cluster so that Argo CD reads them directly"; GitHub as the forge of v1; Forgejo "for projects
 only, never the factory"; the instance repository holding cluster creation (Proxmox, Talos), Helm
 values files per package, Kubernetes manifests, the list of projects and SOPS-encrypted secrets.
-The cluster creation code moves to the cluster repository, the `factory` command and the
-generic pieces move from the instance repository to `ai-factory`, and the rest becomes
-`factory.yaml` or is removed (see [Migration](#migration-to-the-three-layers)).
+The cluster creation code moves to the cluster repository, the `factory` command (renamed
+`technocomplex`) and the generic pieces move from the instance repository to `ai-factory`, and
+the rest becomes `factory.yaml` or is removed (see [Migration](#migration-to-the-three-layers)).
 
 ## The factory command
 
-`factory` is the single entry point of the owner for the factory layer (**Decided**, owner,
-2026-12-23): it installs, inspects, upgrades, backs up and restores a factory on an existing
-cluster. It does **not** create, upgrade or destroy the cluster: that is the cluster layer, with
-its own entry point in the cluster repository.
+The factory command is `technocomplex` (**Decided**, owner, 2026-12-26; it replaces the name
+`factory`). It is the single entry point of the owner for the factory layer (**Decided**, owner,
+2026-12-23): it installs, inspects, upgrades, backs up and restores a factory on any existing
+Kubernetes cluster. It manages the factory only (**Decided**, owner, 2026-12-26): it does **not**
+create, upgrade or destroy the cluster, and has no subcommand for it.
 
-It lives in `ai-factory` (**Decided**, owner, 2026-12-23), versioned with the factory, and keeps
-today's constraints (**Decided**): runs from the owner's desktop or laptop, on the LAN or the VPN
-only; Docker is the only prerequisite besides bash and git, every tool (kubectl, helm, restic,
-yq, the Infisical CLI) runs in a toolbox image built locally; stateless: it reads the real state
-from the cluster and the configuration on every run.
+**The cluster layer has no command** (**Decided**, owner, 2026-12-26): each user of the factory
+brings their own cluster, created however they like. The owner's cluster repository is Ansible
+specific to the owner's infrastructure, run through a justfile whose recipes run the playbooks
+in a pinned toolbox container, with Docker and just as the only prerequisites. The cluster code
+never becomes generic, and `ai-factory` ships nothing for it.
+
+It is generic and lives in `ai-factory` (**Decided**, owner, 2026-12-23 and 2026-12-26),
+versioned with the factory: nothing in it is specific to one installation, which is described
+only by its `factory.yaml`. It keeps today's constraints (**Decided**): runs from the owner's
+desktop or laptop, on the LAN or the VPN only; Docker is the only prerequisite besides bash and
+git, every tool (kubectl, helm, restic, yq, the Infisical CLI) runs in a toolbox image built
+locally; stateless: it reads the real state from the cluster and the configuration on every run.
+There are no user-defined custom commands, and no extension point for them (**Decided**, owner,
+2026-12-26).
+
+**Configuration** (**Decided**, owner, 2026-12-26: a config file, `--config`, every parameter
+overridable as an argument; location, keys and argument names **Proposed**): the command reads
+a config file of its own, `${XDG_CONFIG_HOME:-$HOME/.config}/technocomplex/config.yaml` by
+default, or the file given with `--config <path>`. The file points at the instance's
+`factory.yaml` and holds nothing secret:
+
+```yaml
+instance:
+  path: ~/src/instance/factory.yaml           # local clone of the instance repository
+  repositories:                               # when there is no local clone
+    - https://forge.example.com/org/instance.git
+    - https://github.com/example/instance.git  # GitHub mirror, when the forge is down
+kubeconfig: ~/.kube/config
+context: example
+```
+
+Every parameter of the file can be overridden by a matching argument
+(`--instance-path`, `--kubeconfig`, `--context`, ...); an argument wins over the file, and the
+file over the command's defaults. So the command runs with no config file at all when every
+parameter it needs is given as an argument. The one-line installer writes a first config file
+when none exists.
 
 Inputs (**Proposed**, except the Infisical credentials, **Decided**, owner, 2026-12-23): a
-kubeconfig (from the cluster layer); the instance's `factory.yaml`, from a local clone of the
-instance repository (`--config <path>`), or cloned on the fly from the forge or, when the forge is
-down, from its GitHub mirror; and, for `install` and `restore-forge` only, the credentials of the
-cluster's Infisical machine identity, which the command asks for at a prompt that does not echo
-them (the owner pastes them from the password manager) and never writes to disk. Which
+kubeconfig (from the cluster layer, whatever created it); the instance's `factory.yaml`, from
+the local clone the configuration names, or cloned on the fly from the forge or, when the forge
+is down, from its GitHub mirror; and, for `install` and `restore-forge` only, the credentials of
+the cluster's Infisical machine identity, which the command asks for at a prompt that does not
+echo them (the owner pastes them from the password manager) and never writes to disk. Which
 `ai-factory` version runs is the one `factory.yaml` pins: the command checks out that tag before
 it acts, so that the installed packages and the command agree.
 
-Subcommands (**Proposed**):
+Subcommands (**Proposed**; the scope, the factory only, is **Decided**, owner, 2026-12-26):
 
 | Subcommand | What it does |
 | --- | --- |
-| `factory doctor` | Checks the machine (bash, git, Docker), validates `factory.yaml` against its schema, checks whether the Kubernetes API and Infisical answer; changes nothing |
-| `factory validate` | Validates `factory.yaml` against the schema of the pinned version; the same check runs on the instance repository's pull requests |
-| `factory install` | Installs the factory on a cluster: the Infisical credentials Secret, External Secrets, Argo CD, then the forge, restored when a dump exists, then hands everything else to Argo CD ([sequence](#install)). Idempotent: a second run changes only what is missing |
-| `factory status` | Health of the factory: Argo CD Applications, forge, mirrors, age of the last forge backup and of the last restore test, pinned and latest `ai-factory` versions |
-| `factory upgrade` | Runs the steps of a new `ai-factory` version that Argo CD cannot do alone (a migration named in the release notes), after the pull request that moves the pin is merged; does nothing when the version has none. The version itself changes only through that pull request: a merged pull request is the deployment |
-| `factory backup` | Starts a forge backup now and lists the last snapshots |
-| `factory restore-forge` | Restores the forge from a snapshot of its dump (the latest by default), then reconciles it with the GitHub mirror ([recovery](#recovery)); `--from-mirror` recreates the repositories from the GitHub mirror instead |
-| `factory restore-test` | Runs the [restore test](#restore-test) now |
-| `factory forge-rescue` | Brings a broken forge back from the GitHub mirrors while the cluster runs ([recovery](#recovery)) |
-| `factory self-update` | Updates the command (today's `factory update`) |
-| `factory shell` | Debugging shell in the toolbox |
+| `technocomplex doctor` | Checks the machine (bash, git, Docker) and the configuration, validates `factory.yaml` against its schema, checks whether the Kubernetes API and Infisical answer; changes nothing |
+| `technocomplex validate` | Validates `factory.yaml` against the schema of the pinned version; the same check runs on the instance repository's pull requests |
+| `technocomplex install` | Installs the factory on a cluster: the Infisical credentials Secret, External Secrets, Argo CD, then the forge, restored when a dump exists, then hands everything else to Argo CD ([sequence](#install)). Idempotent: a second run changes only what is missing |
+| `technocomplex status` | Health of the factory: Argo CD Applications, forge, mirrors, age of the last forge backup and of the last restore test, pinned and latest `ai-factory` versions |
+| `technocomplex upgrade` | Runs the steps of a new `ai-factory` version that Argo CD cannot do alone (a migration named in the release notes), after the pull request that moves the pin is merged; does nothing when the version has none. The version itself changes only through that pull request: a merged pull request is the deployment |
+| `technocomplex backup` | Starts a forge backup now and lists the last snapshots |
+| `technocomplex restore-forge` | Restores the forge from a snapshot of its dump (the latest by default), then reconciles it with the GitHub mirror ([recovery](#recovery)); `--from-mirror` recreates the repositories from the GitHub mirror instead |
+| `technocomplex restore-test` | Runs the [restore test](#restore-test) now |
+| `technocomplex forge-rescue` | Brings a broken forge back from the GitHub mirrors while the cluster runs ([recovery](#recovery)) |
+| `technocomplex update` | Updates the command itself, as today's `factory update` does; `upgrade` is for the factory |
+| `technocomplex shell` | Debugging shell in the toolbox |
 
 `factory secret set`, which encrypted a bootstrap secret with SOPS, is dropped with SOPS
-(**Decided**, owner, 2026-12-23): a secret is created in Infisical, never in Git.
+(**Decided**, owner, 2026-12-23): a secret is created in Infisical, never in Git. The former
+`vm` and `cluster` commands of `factory` are not carried over: they belong to the cluster
+layer, which has no command (**Decided**, owner, 2026-12-26).
 
-The one-line installer of the command stays in `ai-factory` ([`install/`](../install/)); once the
-command moves, it clones `ai-factory` (public) and records where the instance configuration is,
-instead of cloning the instance repository (**Proposed**).
+The one-line installer of the command stays in `ai-factory` ([`install/`](../install/)) and
+installs `technocomplex` (**Decided**, owner, 2026-12-26): it clones `ai-factory` (public)
+instead of the instance repository, and writes the default config file when none exists
+(**Proposed**).
 
 ## Install and recovery
 
@@ -383,9 +417,12 @@ instead of cloning the instance repository (**Proposed**).
 A first install, on a new cluster with no forge yet (**Proposed**, order **Decided**, owner,
 2026-12-23):
 
-1. **Cluster layer**: the cluster repository creates the cluster and hands over its kubeconfig.
-2. **`factory install`** reads and validates `factory.yaml` from a local clone (or the GitHub
-   mirror), asks for the cluster's Infisical machine identity credentials, and:
+1. **Cluster layer**: the cluster exists and its kubeconfig is at hand; it was created outside
+   the factory, by whatever means its owner chose (for the owner's installation, the justfile
+   recipes of the cluster repository). No factory command is involved.
+2. **`technocomplex install`** reads its configuration (config file and arguments), reads and
+   validates `factory.yaml` from a local clone (or the GitHub mirror), asks for the cluster's
+   Infisical machine identity credentials, and:
    1. creates the Infisical credentials Secret, in the External Secrets namespace: the only
       secret the owner provides;
    2. installs External Secrets and the platform `ClusterSecretStore` with `helm install`, from
@@ -410,18 +447,19 @@ A first install, on a new cluster with no forge yet (**Proposed**, order **Decid
 3. **Argo CD** syncs everything else from the instance repository on the forge: from then on, a
    merged pull request is the deployment.
 
-The step-by-step procedure that `factory install` automates stays in
+The step-by-step procedure that `technocomplex install` automates stays in
 [bootstrap.md](bootstrap.md), as the reference and the fallback.
 
 ### Recovery
 
 When the cluster or the forge is lost (**Decided**, owner, 2026-12-23):
 
-1. **Cluster layer**: the cluster repository recreates the cluster (from a local clone, or from
-   its GitHub mirror).
-2. **`factory install`** runs the [install](#install) sequence: the store credentials, External
-   Secrets, Argo CD, then the forge, and **restores the forge from its latest dump**
-   (`factory restore-forge`, called by `install` when a dump exists).
+1. **Cluster layer**: the cluster is recreated outside the factory (for the owner's
+   installation, by the justfile recipes of the cluster repository, from a local clone or from
+   its GitHub mirror). No factory command is involved.
+2. **`technocomplex install`** runs the [install](#install) sequence: the store credentials,
+   External Secrets, Argo CD, then the forge, and **restores the forge from its latest dump**
+   (`technocomplex restore-forge`, called by `install` when a dump exists).
 3. **Reconcile with the mirror** (**Proposed**): the dump is up to a day old, while the GitHub
    mirror may hold newer commits pushed before the loss. Before mirroring is turned back
    on, `restore-forge` fetches each repository from its mirror and fast-forwards every branch and
@@ -437,7 +475,7 @@ When the cluster or the forge is lost (**Decided**, owner, 2026-12-23):
    self-heal has nothing to undo, and Argo CD syncs the rest.
 
 **Fallback when the dump is unusable** (**Decided**, owner, 2026-12-23):
-`factory restore-forge --from-mirror` recreates every repository from its GitHub mirror (the
+`technocomplex restore-forge --from-mirror` recreates every repository from its GitHub mirror (the
 reconcile and this fallback read the private mirrors with the read-only GitHub token of the
 secret store, like `forge-rescue`). The code
 and its full history are kept; the issues, pull requests, comments, wikis and forge settings
@@ -447,17 +485,17 @@ recreated by the Job of the forge package, from its defaults and `factory.yaml`
 
 **Forge down while the cluster runs** (**Proposed**): if a merged change breaks the forge (a
 chart upgrade that crashes it, for example), Argo CD can no longer read Git and no pull request
-can be opened to revert it. `factory forge-rescue` then follows the pattern of the Ops emergency
-mode: it turns off the automatic sync of the forge Application, points its sources at the GitHub
-mirrors, read with a read-only GitHub token kept in the secret store for this purpose
+can be opened to revert it. `technocomplex forge-rescue` then follows the pattern of the Ops
+emergency mode: it turns off the automatic sync of the forge Application, points its sources at the
+GitHub mirrors, read with a read-only GitHub token kept in the secret store for this purpose
 (**Proposed**; the private mirrors need one, and the mirror's push token is not used for reading),
-and syncs it at the last revision under which the forge was healthy. Once the forge
-answers, the revert goes through a pull request as usual, and the Application returns to the
-forge and to automatic sync.
+and syncs it at the last revision under which the forge was healthy. Once the forge answers, the
+revert goes through a pull request as usual, and the Application returns to the forge and to
+automatic sync.
 
 What a recovery needs from outside the cluster (**Decided**, owner, 2026-12-23, following the
 [secret rule](#secrets)): Infisical reachable, and the cluster's Infisical machine identity
-credentials, which the owner pastes from the password manager when `factory install` asks for
+credentials, which the owner pastes from the password manager when `technocomplex install` asks for
 them. Everything else comes from Infisical: the credentials of the off-site bucket, the restic
 repository password (without it, no snapshot can be read), the forge's secret key (it decrypts
 the credentials stored in its database, such as the push mirror tokens) and its admin
@@ -477,8 +515,8 @@ A backup counts only once a restore has worked (**Decided** on the principle, ow
   exposes the result and its date as a metric: Ops raises an alert when the last success is
   older than 35 days, or when the last backup is older than 36 hours.
 - **Full drill, twice a year, by the owner**: the [recovery](#recovery) sequence end to end on a
-  throwaway cluster (kind, or a test VM of the cluster layer), with `factory restore-test --full`;
-  its result is recorded in an issue of the instance repository.
+  throwaway cluster (kind, or a test VM of the cluster layer), with `technocomplex restore-test
+  --full`; its result is recorded in an issue of the instance repository.
 
 ## Forge
 
@@ -493,7 +531,7 @@ requests, CI (Actions), branch and tag protections and container registry.
 | Storage | One volume on the factory's storage class | **Proposed** |
 | GitHub | A mirror of every repository: public repositories stay public there, private ones stay private; GitHub is no longer the forge | **Decided** (owner, 2026-12-23); how each is mirrored **Proposed** (below) |
 | Backup | Daily `forgejo dump` to off-site object storage, Cloudflare R2 by default (free tier, 10 GB), encrypted with restic; retention 7 daily and 4 weekly snapshots | **Decided** (owner, 2026-12-23); restic and retention **Proposed** |
-| Restore | `factory restore-forge`; fallback from the GitHub mirror; monthly restore test | **Decided** (owner, 2026-12-23); details **Proposed** |
+| Restore | `technocomplex restore-forge`; fallback from the GitHub mirror; monthly restore test | **Decided** (owner, 2026-12-23); details **Proposed** |
 | CI | Forgejo Actions, one runner in the cluster in host mode, image builds on a rootless BuildKit service ([runner](#actions-runner)) | **Decided** (owner, 2026-12-25) |
 | Registry | Forgejo's built-in container registry for private images; public images copied to GHCR on a version tag | **Proposed** |
 | Exposure | Web and API behind the instance's access path; Git over SSH on the LAN or the VPN only | **Proposed** |
@@ -542,7 +580,7 @@ enforced by the forge on every repository, private included.
 | Ops | Through a team with per-unit access on every repository: code read, issues write, pull requests none (**Proposed**: Forgejo lets any reader comment on pull requests, so the pull request unit is turned off for Ops; to check at implementation) | Repository read, issue read and write | Cannot push any branch, see, comment on or approve a pull request: it has no write permission and no pull request unit; its account may create no repository (limit of 0), so it cannot open a pull request from a fork either |
 | Renovate | Write on every repository | Repository and issue read and write | Its branches `renovate/*` only |
 | Mirror | None on the forge; push on the GitHub mirrors only | GitHub token, contents write on the mirrors | Only identity allowed to push to GitHub |
-| Argo CD | Read on every repository of the organization, through a team with access to all repositories, which new repositories join on creation, so that the projects ApplicationSet finds them | Repository read | Reads only; created by `factory install`, which also generates its token ([install](#install)) |
+| Argo CD | Read on every repository of the organization, through a team with access to all repositories, which new repositories join on creation, so that the projects ApplicationSet finds them | Repository read | Reads only; created by `technocomplex install`, which also generates its token ([install](#install)) |
 | Release | Write on the repositories that release | Repository write, package write | With the owner, the only identity allowed to push tags `v*` and the release commit on `main`; used only by the release job of the forge's CI |
 
 Accounts, teams, branch and tag protections and push mirrors are described as code in the forge
@@ -670,20 +708,21 @@ external secret store, Infisical by default, and reaches the cluster through
 encrypted: no SOPS, no age key, no ksops.
 
 - **One bootstrap secret**: the credentials of the cluster's machine identity for the store,
-  which External Secrets uses to read it. `factory install` asks the owner for them (pasted from
-  the password manager) and creates their Secret, the only secret the owner provides; they are
+  which External Secrets uses to read it. `technocomplex install` asks the owner for them (pasted
+  from the password manager) and creates their Secret, the only secret the owner provides; they are
   never written to disk or to Git.
 - **Everything else**, the secrets that used to be bootstrap secrets included, is in the store:
   the forge's own secrets (secret key, admin credentials, off-site bucket credentials, restic
   password), the client secrets of single sign-on ([Dex](#single-sign-on)) and the local admin
   credentials of the tools, the agents' and Renovate's forge tokens,
-  the mirror token, image pull secrets and the projects' secrets. `factory install` installs
+  the mirror token, image pull secrets and the projects' secrets. `technocomplex install` installs
   External Secrets first, so that each of them is synced before the component that needs it.
-  Argo CD's forge token is the one exception: `factory install` generates it and applies it
+  Argo CD's forge token is the one exception: `technocomplex install` generates it and applies it
   directly, and can generate it again at any time ([install](#install)).
 - **The cluster layer's credentials** (node OS secrets, kubeconfig) are in the store too, in a
   project of their own that the cluster's machine identity cannot read; the cluster
-  repository's entry point reads them with the owner's own login to the store (**Proposed**).
+  repository's justfile recipes read them with the owner's own login to the store
+  (**Proposed**).
 - **Repairing without the store**: the rule that kept the single sign-on of Argo CD in SOPS, so
   that the owner could repair External Secrets, is superseded. If the store or External Secrets
   is down, the Secrets already synced stay in the cluster, single sign-on included; if single
@@ -1126,7 +1165,7 @@ later phases build on the forge.
 
 1. **Foundation**: repositories `ai-factory` (public), instance and cluster (private), a
    one-node Kubernetes cluster created by the cluster layer, Argo CD installed by
-   `factory install`, root application rendered from `factory.yaml`, External Secrets with the
+   `technocomplex install`, root application rendered from `factory.yaml`, External Secrets with the
    instance's secret store for every secret, single sign-on through Dex.
 2. **Forge and publication**: Forgejo in the cluster with its runner, the agents' forge
    accounts, branch and tag protections, mirrors to GitHub, daily dump to off-site object
@@ -1166,17 +1205,22 @@ kept: nothing here rebuilds it.
 Before a resource leaves the instance repository, it gets the sync option `Prune=false` (through
 a kustomize patch, never by editing a SOPS file, whose MAC covers its metadata), the Application
 that held it is deleted without cascade, and its new owner (a package, the projects
-ApplicationSet, `factory install`) adopts it.
+ApplicationSet, `technocomplex install`) adopts it.
 
 1. **Cluster repository**: the owner creates it (private, on GitHub for now). The hypervisor and
    node OS code of the instance repository moves there as is: the Ansible playbooks, their
    toolbox, the node OS configuration and the cluster runbooks. Its credentials (node OS secrets,
    kubeconfig) move from SOPS to their own project in the secret store
-   ([Secrets](#secrets)). It gets its own entry point for `vm` and `cluster` commands. The
-   instance repository keeps a pointer to it.
-2. **`factory` command in `ai-factory`**: the command moves from the instance repository,
-   without its `vm`, `cluster` and `secret set` commands, and gains `--config`; the installer
-   clones `ai-factory` instead of the instance repository. `install` first covers today's
+   ([Secrets](#secrets)). It has no command of its own: a justfile whose recipes run the
+   playbooks in the pinned toolbox container (prerequisites Docker and just) replaces the `vm`
+   and `cluster` commands of `factory` (**Decided**, owner, 2026-12-26). The instance
+   repository keeps a pointer to it.
+2. **`technocomplex` in `ai-factory`**: the `factory` command moves from the instance
+   repository, renamed `technocomplex` and made generic, without its `vm`, `cluster` and
+   `secret set` commands; it gains its config file, `--config` and an argument for every
+   parameter ([configuration](#the-factory-command)), and no longer assumes it runs from the
+   instance repository; the installer installs `technocomplex` from `ai-factory` instead of
+   cloning the instance repository. `install` first covers today's
    bootstrap (Argo CD, root application), still reading from GitHub.
 3. **`factory.yaml`**: `ai-factory` ships the schema, the size presets and the root
    ApplicationSet that reads `factory.yaml`; the instance's values files shrink to the fields of
@@ -1185,17 +1229,17 @@ ApplicationSet, `factory install`) adopts it.
    application overlay (the old root Applications are deleted without cascade) and reads
    `factory.yaml` from GitHub until Argo CD switches to the forge. The Application of the
    instance's remaining manifests (its SOPS Secrets and project Applications) stays, applied by
-   `factory install`, until steps 5 and 12 empty it.
+   `technocomplex install`, until steps 5 and 12 empty it.
 4. **Single sign-on**: the Dex package, its upstream application at the provider, and each tool
    switched to Dex, with its local admin account kept off for break-glass.
 5. **Secrets out of SOPS**: every SOPS-encrypted secret of the instance repository is created
    in the secret store, and each SOPS file is removed only once its replacement is live (an
    `ExternalSecret`, or nothing when its user is gone, such as the single sign-on secrets after
    step 4), since Argo CD prunes what leaves Git; the store credentials are kept from being
-   pruned and from then on are owned by `factory install`, and Argo CD's GitHub deploy key moves
-   to the store until step 11. Then `.sops.yaml`, ksops in Argo CD
-   and the `sops-age` Secret are removed, and the age key is retired from the password manager
-   once no SOPS file is in use, the cluster repository's included.
+   pruned and from then on are owned by `technocomplex install`, and Argo CD's GitHub deploy key
+   moves to the store until step 11. Then `.sops.yaml`, ksops in Argo CD and the `sops-age` Secret
+   are removed, and the age key is retired from the password manager once no SOPS file is in use,
+   the cluster repository's included.
 6. **Forge package**: `ai-factory` ships the Forgejo Application (off by default), the runner
    and its tools image, the BuildKit service, the backup CronJob (dump, restic, off-site
    upload), the restore test, and the `backup`, `restore-forge` and `restore-test` commands;
@@ -1217,10 +1261,10 @@ ApplicationSet, `factory install`) adopts it.
 10. **Agents switch**: Orca points at the forge (`ORCA_GITEA_API_BASE_URL`, Dev's forge token)
     and Ops at the forge's API; the wake of Dev moves to a forge webhook or a schedule
     ([Forge](#forge)).
-11. **Argo CD switches**: `factory install`, run again, points the root ApplicationSet and the
+11. **Argo CD switches**: `technocomplex install`, run again, points the root ApplicationSet and the
     repository credentials at the forge; the GitHub deploy key (in the secret store since step
     5) is deleted, and a read-only GitHub token stays in the secret store for
-    `factory forge-rescue`.
+    `technocomplex forge-rescue`.
 12. **Projects declare themselves**: `ai-factory` ships the projects ApplicationSet; each project
     repository gets its `chart/values-<environment>.yaml`, its production pin and its own
     `ExternalSecret` manifests; its old Application and namespace are handed over to the
@@ -1258,9 +1302,8 @@ Points still to decide.
   `main`, to validate with a test.
 - [ ] Three layers and forge: the points below have a **Proposed** default in this brief and
   wait for the owner's confirmation:
-  - entry point of the cluster repository: its own wrapper (`vm` and `cluster` commands, its own
-    toolbox), reading the cluster's credentials from the secret store with the owner's own login
-    (recommended), rather than a `factory` subcommand, which the owner ruled out;
+  - `technocomplex` configuration: the default location of its config file, its keys and the
+    names of the matching arguments ([The factory command](#the-factory-command));
   - `factory.yaml`: the field names and the escape hatch `packages.<name>.values`;
   - projects: the production pin in the project repository (`deploy/prod.yaml`), moved by a
     Renovate pull request the owner merges, now that the instance no longer lists projects;

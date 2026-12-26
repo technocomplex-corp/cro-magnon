@@ -5,9 +5,9 @@ never go into Git in plain text, and never into this repository at all.
 
 > **Superseded** (owner, 2026-12-23): every secret moves to the secret store, Infisical by
 > default; SOPS, age and ksops are removed, and the only bootstrap secret is the store
-> credentials, which `factory install` asks for. See [Secrets](product-spec.md#secrets) and the
-> [migration](product-spec.md#migration-to-the-three-layers). This page describes the SOPS setup
-> as it works until then.
+> credentials, which `technocomplex install` asks for. See [Secrets](product-spec.md#secrets)
+> and the [migration](product-spec.md#migration-to-the-three-layers). This page describes the
+> SOPS setup as it works until then.
 
 ## Two kinds of secrets
 

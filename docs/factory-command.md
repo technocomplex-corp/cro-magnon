@@ -7,7 +7,9 @@ one-line installer, [`install/factory.sh`](../install/factory.sh), because the i
 repository is private and cannot serve a script to `curl`.
 
 > **Superseded by the three layers** (owner, 2026-12-23): the `factory` command moves into this
-> repository and no longer creates the cluster, which becomes the job of the cluster repository.
+> repository, renamed `technocomplex` (owner, 2026-12-26), and no longer creates the cluster,
+> which is created outside the factory (for the owner's installation, by the justfile of the
+> cluster repository).
 > See [The factory command](product-spec.md#the-factory-command) and the
 > [migration](product-spec.md#migration-to-the-three-layers). This page describes the installer
 > as it works until that move.
