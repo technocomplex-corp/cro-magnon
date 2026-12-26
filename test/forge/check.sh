@@ -55,7 +55,7 @@ for cronjob in forge-backup forge-restore-test forge-restore; do
   yq -e "select(.kind == \"CronJob\" and .metadata.name == \"$cronjob\")" "$out/forge-backup.yaml" > /dev/null \
     || fail "forge-backup renders no CronJob $cronjob (technocomplex creates its Jobs from it)"
 done
-[[ "$(yq 'select(.metadata.name == "forge-restore") | .spec.suspend' "$out/forge-backup.yaml")" == "true" ]] \
+[[ "$(yq 'select(.kind == "CronJob" and .metadata.name == "forge-restore") | .spec.suspend' "$out/forge-backup.yaml")" == "true" ]] \
   || fail "the CronJob forge-restore must be suspended"
 [[ "$(yq 'select(.kind == "CronJob") | .spec.concurrencyPolicy' "$out/forgejo-runner.yaml")" == "Forbid" ]] \
   || fail "the runner must run one job at a time"

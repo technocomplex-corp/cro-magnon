@@ -2,7 +2,9 @@
 Restore of the live forge, for `technocomplex restore-forge` only: suspended, it never runs on a
 schedule. The command stops Forgejo, creates a Job from this CronJob with CONFIRM=restore-forge
 (and SNAPSHOT to pick a snapshot other than the latest), waits for it, then starts Forgejo again
-(docs/forge.md#restore). It replaces the whole content of Forgejo's volume with the dump.
+(docs/forge.md#restore). It replaces the whole content of Forgejo's volume with the dump, and
+refuses to run while a pod of Forgejo is live: Argo CD must not start it again meanwhile, so the
+command turns off the automatic sync of the forgejo Application first.
 */ -}}
 apiVersion: batch/v1
 kind: CronJob
@@ -27,7 +29,9 @@ spec:
             app.kubernetes.io/component: restore
         spec:
           restartPolicy: Never
-          automountServiceAccountToken: false
+          # Reads the list of Forgejo's pods: the restore refuses to run while one is live.
+          serviceAccountName: forge-restore
+          automountServiceAccountToken: true
           enableServiceLinks: false
           securityContext: {{- include "forge-backup.podSecurityContext" . | nindent 12 }}
           initContainers:
@@ -45,6 +49,8 @@ spec:
                 # `raw` keeps the SQLite file of the dump when its SQL export does not import.
                 - name: DB_SOURCE
                   value: sql
+                - name: FORGEJO_POD_SELECTOR
+                  value: {{ include "forge-backup.selector" .Values.forgejo.podLabels | quote }}
               securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
               resources: {{- toYaml .Values.resources | nindent 16 }}
               volumeMounts:
@@ -81,3 +87,37 @@ spec:
             - name: tmp
               emptyDir:
                 sizeLimit: 1Gi
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: forge-restore
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forge-backup.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: forge-restore
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forge-backup.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: forge-restore
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forge-backup.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: forge-restore
+subjects:
+  - kind: ServiceAccount
+    name: forge-restore
+    namespace: {{ .Release.Namespace }}

@@ -66,8 +66,9 @@ def repositories(base):
 
 
 def count(base, repo, kind):
-    _, headers = get(base, f"/repos/{repo}/issues?state=all&type={kind}&limit=1")
-    return int(headers.get("X-Total-Count", "0"))
+    # 404 when the repository has its issues or pull requests unit turned off.
+    _, headers = get(base, f"/repos/{repo}/issues?state=all&type={kind}&limit=1", allow_404=True)
+    return int(headers.get("X-Total-Count", "0")) if headers else 0
 
 
 def main_head(base, repo):

@@ -30,6 +30,8 @@ def make_dump(path, extra=None):
     members.update(extra or {})
     with tarfile.open(path, "w") as tar:
         for name, content in members.items():
+            if content is None:
+                continue
             data = content.encode()
             info = tarfile.TarInfo(name)
             info.size = len(data)
@@ -86,7 +88,8 @@ def main():
             raw_content = f.read()
         with tarfile.open(dump, "w") as tar:
             for name, content in (("app.ini", APP_INI.encode()), ("forgejo-db.sql", SQL.encode()),
-                                  ("data/forgejo.db", raw_content)):
+                                  ("data/forgejo.db", raw_content),
+                                  ("repos/org/cro-magnon.git/HEAD", b"ref: refs/heads/main\n")):
                 info = tarfile.TarInfo(name)
                 info.size = len(content)
                 tar.addfile(info, io.BytesIO(content))
@@ -95,6 +98,31 @@ def main():
         names = sqlite3.connect(os.path.join(data, "forgejo.db")).execute(
             "SELECT name FROM repository").fetchall()
         check(names == [("raw",)], f"DB_SOURCE=raw did not keep the dump's database: {names}")
+
+        # A dump without its database export changes nothing, even with --replace.
+        incomplete = os.path.join(tmp, "incomplete.tar")
+        with tarfile.open(incomplete, "w") as tar:
+            for name in ("data/gitea/conf/app.ini", "repos/org/cro-magnon.git/HEAD"):
+                info = tarfile.TarInfo(name)
+                tar.addfile(info, io.BytesIO(b""))
+        result = run(incomplete, data, "--replace", env={"CONFIRM": "restore-forge"})
+        check(result.returncode != 0 and "forgejo-db.sql" in result.stderr,
+              f"a dump without forgejo-db.sql was accepted: {result.stderr}")
+        check(os.path.exists(os.path.join(data, "forgejo.db")), "the volume was emptied anyway")
+        check(os.path.exists(incomplete), "the dump was deleted after a failure")
+
+        # An export without any table fails the restore, before the volume changes.
+        make_dump(dump, {"forgejo-db.sql": "-- empty\n"})
+        result = run(dump, data, "--replace", env={"CONFIRM": "restore-forge"})
+        check(result.returncode != 0 and "no table" in result.stderr,
+              f"an empty database was accepted: {result.stderr}")
+        check(os.path.exists(os.path.join(data, "forgejo.db")), "the volume was emptied anyway")
+
+        # DB_SOURCE=raw without the database file fails instead of creating an empty one.
+        make_dump(dump, {"data/forgejo.db": None})
+        result = run(dump, data, "--replace", env={"CONFIRM": "restore-forge", "DB_SOURCE": "raw"})
+        check(result.returncode != 0 and "no database file" in result.stderr,
+              f"DB_SOURCE=raw without a database file was accepted: {result.stderr}")
 
         # A member escaping the data directory is refused.
         evil = os.path.join(tmp, "evil")

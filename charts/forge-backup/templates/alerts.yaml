@@ -1,6 +1,7 @@
 {{- /*
 Alerts on the backup and the restore test, evaluated by the factory's VMAlert from the Job
-metrics of kube-state-metrics: a Job's completion time is set only when it succeeds. Rendered only
+metrics of kube-state-metrics: a Job's completion time is set only when it succeeds, and
+kube_job_failed only when the Job itself failed (not one of its retried pods). Rendered only
 where the VictoriaMetrics operator is installed (Argo CD passes the cluster's API versions).
 */ -}}
 {{- if and .Values.alerts.enabled (.Capabilities.APIVersions.Has "operator.victoriametrics.com/v1beta1/VMRule") }}
@@ -34,14 +35,16 @@ spec:
               forge-backup, then run `technocomplex backup` (docs/forge.md#backup).
         - alert: ForgeBackupFailed
           expr: >-
-            max by (job_name) (kube_job_status_failed{namespace="{{ $ns }}", job_name=~"forge-backup-.+"}) > 0
+            max by (job_name) (kube_job_failed{namespace="{{ $ns }}", job_name=~"forge-backup-.+", condition="true"}) > 0
           labels:
             severity: warning
           annotations:
             summary: {{ `A forge backup failed: {{ $labels.job_name }}` | quote }}
             description: >-
-              Read the logs of the Job's pod (containers dump and restic). The alert clears when
-              the failed Job is deleted or leaves the CronJob's history.
+              The Job failed after its retries: read the logs of its pods (containers dump and
+              restic). The alert clears when the failed Job is deleted or leaves the CronJob's
+              history.
+        {{- if .Values.restoreTest.enabled }}
         - alert: ForgeRestoreTestMissing
           expr: >-
             (time() - max({{ $test }}) > {{ mul .Values.alerts.restoreTestMaxAgeDays 86400 }})
@@ -56,11 +59,12 @@ spec:
               and read its logs (docs/forge.md#restore-test).
         - alert: ForgeRestoreTestFailed
           expr: >-
-            max by (job_name) (kube_job_status_failed{namespace="{{ $ns }}", job_name=~"forge-restore-test-.+"}) > 0
+            max by (job_name) (kube_job_failed{namespace="{{ $ns }}", job_name=~"forge-restore-test-.+", condition="true"}) > 0
           labels:
             severity: warning
           annotations:
             summary: {{ `A forge restore test failed: {{ $labels.job_name }}` | quote }}
             description: >-
               Read the logs of the Job's pod (containers fetch, layout, forgejo and check).
+        {{- end }}
 {{- end }}

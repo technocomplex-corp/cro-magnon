@@ -46,6 +46,8 @@ spec:
                 - -ec
                 - |
                   mkdir -p /work/tmp /tmp/gitea
+                  # The snapshot's time is the dump's start (restic --time, UTC).
+                  date -u '+%Y-%m-%d %H:%M:%S' > /work/dump-started
                   # Uncompressed, so that restic deduplicates from one day to the next; the index
                   # and the archive cache are rebuilt by Forgejo.
                   gitea dump --type tar --file /work/forgejo-dump.tar --tempdir /work/tmp \
@@ -67,6 +69,8 @@ spec:
               command: [/bin/sh, /scripts/backup.sh]
               env:
                 {{- include "forge-backup.resticEnv" . | nindent 16 }}
+                - name: TZ
+                  value: UTC
                 - name: KEEP_DAILY
                   value: {{ .Values.backup.keepDaily | quote }}
                 - name: KEEP_WEEKLY

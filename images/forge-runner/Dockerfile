@@ -40,7 +40,7 @@ RUN fetch() { curl -fsSLo "$2" "$1" && echo "$3  $2" | sha256sum -c -; } \
   && fetch "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" gitleaks.tgz "$GITLEAKS_SHA256" \
   && tar -xzf gitleaks.tgz -C /usr/local/bin gitleaks \
   && fetch "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE_VERSION}/lychee-x86_64-unknown-linux-musl.tar.gz" lychee.tgz "$LYCHEE_SHA256" \
-  && tar -xzf lychee.tgz -C /usr/local/bin lychee \
+  && tar -xzf lychee.tgz --strip-components=1 -C /usr/local/bin lychee-x86_64-unknown-linux-musl/lychee \
   && fetch "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz" docker.tgz "$DOCKER_SHA256" \
   && tar -xzf docker.tgz --strip-components=1 -C /usr/local/bin docker/docker \
   && mkdir -p /usr/local/lib/docker/cli-plugins \

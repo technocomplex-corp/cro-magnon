@@ -69,3 +69,12 @@ capabilities:
     - name: work
       mountPath: /work
 {{- end -}}
+
+{{/* A label selector ("k=v,k=v") from a map of labels. */}}
+{{- define "forge-backup.selector" -}}
+{{- $pairs := list -}}
+{{- range $key, $value := . -}}
+{{- $pairs = append $pairs (printf "%s=%s" $key $value) -}}
+{{- end -}}
+{{- join "," $pairs -}}
+{{- end -}}

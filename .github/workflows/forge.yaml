@@ -101,10 +101,17 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           changed="$(git diff --name-only "$BASE_SHA"...HEAD -- images/forge-runner)"
-          if [[ -n "$changed" ]] && ! grep -qx 'images/forge-runner/VERSION' <<<"$changed" \
-            && git cat-file -e "$BASE_SHA:images/forge-runner/VERSION" 2>/dev/null; then
+          version_changed="$(git diff --name-only "$BASE_SHA"...HEAD -- images/forge-runner/VERSION)"
+          published_before="$(git cat-file -e "$BASE_SHA:images/forge-runner/VERSION" 2>/dev/null && echo yes || true)"
+          if [[ -n "$changed" && -z "$version_changed" && -n "$published_before" ]]; then
             echo "::error::images/forge-runner changed without a new VERSION: a published version is never rebuilt."
             exit 1
+          fi
+          # The presets' lock files are copied into the image too, but they change every week with
+          # Renovate: the image keeps the previous versions until its next VERSION.
+          presets="$(git diff --name-only "$BASE_SHA"...HEAD -- presets/commitlint presets/semantic-release)"
+          if [[ -n "$presets" && -z "$version_changed" && -n "$published_before" ]]; then
+            echo "::warning::The commitlint or semantic-release preset changed: the published tools image keeps its versions until images/forge-runner/VERSION changes."
           fi
       - name: Build the tools image
         run: |

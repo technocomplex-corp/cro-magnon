@@ -16,7 +16,8 @@ if ! restic cat config >/dev/null 2>&1; then
   restic init
 fi
 
-restic backup --host forge --tag forgejo-dump "$dump"
+# Dated at the dump's start: what the forge held then is what the snapshot holds.
+restic backup --host forge --tag forgejo-dump --time "$(cat /work/dump-started)" "$dump"
 restic forget --host forge --tag forgejo-dump \
   --keep-daily "$KEEP_DAILY" --keep-weekly "$KEEP_WEEKLY" --prune
 restic check
