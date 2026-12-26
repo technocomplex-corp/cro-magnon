@@ -20,6 +20,8 @@ done
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+# The defaults of HOME, not those of the machine running the test (CI runners set some).
+unset XDG_CONFIG_HOME KUBECONFIG
 REAL_KUBECTL=$(command -v kubectl) REAL_HELM=$(command -v helm)
 export REAL_KUBECTL REAL_HELM
 

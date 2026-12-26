@@ -11,6 +11,8 @@ trap 'rm -rf "$work"' EXIT
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 export GIT_CONFIG_NOSYSTEM=1
+# The defaults of HOME, not those of the machine running the test (CI runners set some).
+unset XDG_CONFIG_HOME
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
