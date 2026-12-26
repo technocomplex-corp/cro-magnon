@@ -163,6 +163,18 @@ HOME="$home" XDG_CONFIG_HOME="$work/xdg" PATH="$work/docker-ok:$tools" TECHNOCOM
 }
 grep -qxF '  # file: ~/src/<instance-repo>/factory.yaml' "$work/xdg/technocomplex/config.yaml" || fail "XDG config file"
 
+echo "==> relative paths are written absolute"
+mkdir -p "$work/rel"
+# shellcheck disable=SC2088 # A literal ~, which the installer must keep.
+(cd "$work/rel" && HOME="$home" XDG_CONFIG_HOME="$work/xdg-rel" PATH="$work/docker-ok:$tools" \
+  TECHNOCOMPLEX_REPO="$upstream" /bin/bash "$installer" --instance-file instance/factory.yaml \
+  --kubeconfig '~/kube' >"$out" 2>&1) || {
+  cat "$out" >&2
+  fail "the installer failed"
+}
+grep -qxF "  file: \"$work/rel/instance/factory.yaml\"" "$work/xdg-rel/technocomplex/config.yaml" || fail "relative instance.file"
+grep -qxF 'kubeconfig: "~/kube"' "$work/xdg-rel/technocomplex/config.yaml" || fail "~ not kept"
+
 echo "==> local changes are kept"
 echo local >"$clone/VERSION"
 push_version 3

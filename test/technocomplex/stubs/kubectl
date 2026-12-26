@@ -21,6 +21,7 @@ kind_dir() { # kind[.group] -> directory name: the lower-case kind
   kind=$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')
   case $kind in
     secrets) kind=secret ;;
+    configmaps) kind=configmap ;;
     applications) kind=application ;;
     namespaces) kind=namespace ;;
   esac
@@ -39,7 +40,9 @@ case $1 in
           [ -f "$f" ] || continue
           url=$(yq eval '.stringData.url // ""' "$f")
           [ -n "$url" ] || continue
-          printf '%s{"data": {"url": "%s"}}' "$sep" "$(printf '%s' "$url" | base64 | tr -d '\n')"
+          type=$(yq eval '.metadata.labels["argocd.argoproj.io/secret-type"] // ""' "$f")
+          printf '%s{"metadata": {"labels": {"argocd.argoproj.io/secret-type": "%s"}}, "data": {"url": "%s"}}' \
+            "$sep" "$type" "$(printf '%s' "$url" | base64 | tr -d '\n')"
           sep=,
         done
         printf ']}\n' ;;

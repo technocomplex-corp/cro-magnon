@@ -68,12 +68,25 @@ spec:
   destination: {server: https://kubernetes.default.svc, namespace: argocd}
   source: {repoURL: git@example.com:org/instance.git, targetRevision: main, path: bootstrap}
 EOF
+# A resource of the core group (no group in its apiVersion), in two namespaces.
+cat >"$instance/bootstrap/configmaps.yaml" <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: bootstrap-test, namespace: argocd}
+data: {in: argocd}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: bootstrap-test, namespace: other}
+data: {in: other}
+EOF
 cat >"$instance/bootstrap/kustomization.yaml" <<'EOF'
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - root-app.yaml
   - instance-root.yaml
+  - configmaps.yaml
 EOF
 cat >"$instance/bootstrap/repo-credentials/infra-repo.sops.yaml" <<'EOF'
 apiVersion: v1
@@ -178,6 +191,14 @@ expect "unknown key or wrong type: kubecontext"
 printf 'instance:\n  repositories: one\n' >"$work/bad.yaml"
 if tc --config "$work/bad.yaml" install >"$out" 2>&1; then fail "a wrong type was accepted"; fi
 expect "unknown key or wrong type: instance.repositories"
+printf 'instance:\n  repositories:\n    - url: x\n' >"$work/bad.yaml"
+if tc --config "$work/bad.yaml" install >"$out" 2>&1; then fail "a map in the repositories was accepted"; fi
+expect "unknown key or wrong type: instance.repositories.0.url"
+# The instance repository is the root of the clone that holds instance.file.
+mkdir -p "$instance/sub"
+tc doctor --instance-file "$instance/sub/factory.yaml" --kubeconfig "$work/kubeconfig" >"$out" 2>&1 \
+  || { cat "$out"; fail "doctor with instance.file in a subdirectory"; }
+expect "instance clone $instance"
 # Only options, no config file at all.
 rm "$config_dir/config.yaml"
 tc doctor --instance-repository "$work/missing.git" --instance-repository "$work/instance.git" \
@@ -199,6 +220,8 @@ expect "would restore the repository credentials argocd/infra-repo"
 expect "would helm install argocd argo-cd"
 expect "would apply Application argocd/root"
 expect "would apply Application argocd/instance-root"
+expect "would apply ConfigMap argocd/bootstrap-test"
+expect "would apply ConfigMap other/bootstrap-test"
 expect "Nothing was changed."
 [ -z "$(ls -A "$STUB_CLUSTER")" ] || fail "the dry run changed the cluster: $(ls -R "$STUB_CLUSTER")"
 ! grep -qE '^(-n [^ ]+ )?(create|apply)' "$STUB_STATE/kubectl.log" || fail "the dry run wrote with kubectl"
@@ -227,6 +250,8 @@ grep -qE -- "--values [^ ]*/ai-factory/values/argocd/values.yaml --values $insta
 [ "$(yq eval '.spec.source.repoURL' "$STUB_CLUSTER/application/argocd/root")" = "file://$work/ai-factory.git" ] \
   || fail "root application not applied"
 [ -e "$STUB_CLUSTER/application/argocd/instance-root" ] || fail "instance-root not applied"
+[ "$(yq eval '.data.in' "$STUB_CLUSTER/configmap/argocd/bootstrap-test")" = argocd ] || fail "ConfigMap argocd/bootstrap-test"
+[ "$(yq eval '.data.in' "$STUB_CLUSTER/configmap/other/bootstrap-test")" = other ] || fail "ConfigMap other/bootstrap-test"
 
 echo "==> install again: nothing to change"
 : >"$STUB_STATE/kubectl.log"
@@ -255,6 +280,13 @@ git -C "$instance" commit --quiet -m "no backup"
 if tc install >"$out" 2>&1 </dev/null; then fail "install succeeded without repository credentials"; fi
 expect "Argo CD has no credentials for the instance repository git@example.com:org/instance.git"
 
+echo "==> a credential template (repo-creds) whose URL is a prefix of the instance repository"
+printf '%s\n' 'metadata:' '  labels: {argocd.argoproj.io/secret-type: repo-creds}' \
+  'stringData: {url: "git@example.com:org"}' >"$STUB_CLUSTER/secret/argocd/org-creds"
+tc install >"$out" 2>&1 </dev/null || { cat "$out"; fail "install with a repo-creds Secret"; }
+expect "Argo CD has credentials for git@example.com:org/instance.git"
+expect "Nothing changed"
+
 echo "==> install from a cloned instance repository, the cluster unreachable"
 touch "$STUB_CLUSTER/down"
 : >"$work/empty.yaml"
@@ -268,6 +300,11 @@ echo "==> update"
 tc update >"$out" 2>&1 || { cat "$out"; fail "update"; }
 expect "Already up to date"
 expect "toolbox image is unchanged"
+expect_not "commits that are not in"
+git -C "$clone" commit --quiet --allow-empty -m local
+tc update >"$out" 2>&1 || { cat "$out"; fail "update with a local commit"; }
+expect "commits that are not in origin/main"
+git -C "$clone" reset --quiet --hard origin/main
 echo change >>"$src/README.md"
 git -C "$src" commit --quiet -am readme
 git -C "$src" push --quiet origin main

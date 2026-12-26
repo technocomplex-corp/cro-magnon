@@ -53,7 +53,7 @@ Commands:
                        every Argo CD Application is Synced and Healthy (default 900 seconds;
                        --wait-timeout 0 does not wait).
   update               Update this command (git pull --ff-only of its ai-factory clone; refuses
-                       on local changes or local commits), then rebuild the toolbox if it changed.
+                       on local changes or a divergence), then rebuild the toolbox if it changed.
   shell [CMD...]       Open a shell in the toolbox, or run CMD in it (debugging). The current
                        directory is mounted read-write, the kubeconfig read-only.
 
@@ -145,7 +145,9 @@ run_toolbox() {
   done
   shift
   image=$(ensure_toolbox)
-  if [ -t 0 ] && [ -t 1 ]; then
+  # A terminal on standard input, even when the output goes to a pipe, so that a prompt in the
+  # toolbox can turn off the echo of what is typed (the age key of install).
+  if [ -t 0 ]; then
     opts+=(--interactive --tty)
   fi
   docker run --rm --init \
@@ -191,6 +193,8 @@ load_config_file() {
   dir=$(CDPATH='' cd -P "$(dirname "$file")" && pwd)
   file=$dir/$(basename "$file")
   require_docker
+  # Built first, so that its build log is not read as yq's output.
+  ensure_toolbox >/dev/null
   out=$(run_toolbox --mount "$(mount_ro "$file")" -- yq eval \
     'tag, (.. | select(tag != "!!map" and tag != "!!seq") | [(path | join(".")), tag, .] | @tsv)' \
     "$file" 2>&1 </dev/null) || fail "invalid config file $file: $out"
@@ -204,7 +208,10 @@ load_config_file() {
   while IFS=$'\t' read -r path tag value; do
     [ "$tag" != '!!null' ] || continue
     case $path in
-      instance.file | instance.repositories.[0-9]* | kubeconfig | context) ;;
+      instance.file | kubeconfig | context) ;;
+      instance.repositories.*)
+        [[ $path =~ ^instance\.repositories\.[0-9]+$ ]] \
+          || fail "invalid config file $file: unknown key or wrong type: $path (instance.repositories is a list of strings)" ;;
       *) fail "invalid config file $file: unknown key or wrong type: $path (keys: instance.file, instance.repositories, kubeconfig, context)" ;;
     esac
     [ "$tag" = '!!str' ] || fail "invalid config file $file: $path must be a string"
@@ -261,9 +268,9 @@ find_instance() {
   if [ -n "$instance_file" ]; then
     dir=$(dirname "$instance_file")
     [ -d "$dir" ] || fail "the directory of instance.file does not exist: $dir"
-    git -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1 \
+    # The instance repository is the root of the clone that holds instance.file.
+    instance_dir=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) \
       || fail "instance.file is not in a Git clone: $instance_file"
-    instance_dir=$(CDPATH='' cd -P "$dir" && pwd)
     echo "Instance: $instance_dir ($(git -C "$instance_dir" rev-parse --abbrev-ref HEAD 2>/dev/null) at $(git -C "$instance_dir" rev-parse --short HEAD 2>/dev/null || echo 'no commit'))"
     if [ -n "$(git -C "$instance_dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
       echo "warning: the instance clone has uncommitted changes; they are read as they are." >&2
@@ -409,8 +416,8 @@ docker group. technocomplex never installs anything on the host."
 
   if [ "$config_ok" = 1 ]; then
     if [ -n "$instance_file" ]; then
-      if git -C "$(dirname "$instance_file")" rev-parse --show-toplevel >/dev/null 2>&1; then
-        report ok "instance clone $(dirname "$instance_file")" "install"
+      if repo=$(git -C "$(dirname "$instance_file")" rev-parse --show-toplevel 2>/dev/null); then
+        report ok "instance clone $repo" "install"
       else
         report FAIL "instance.file is not in a Git clone: $instance_file" "install" \
           "Clone the instance repository, or set instance.repositories instead."
@@ -464,8 +471,8 @@ Check the context, and that this machine is on the LAN or the VPN of the cluster
 # --- update ---------------------------------------------------------------------------------
 
 # Fast-forward the ai-factory clone to its upstream branch, then rebuild the toolbox image if its
-# tag changed. Never discards anything: refuses on local changes, and on local commits not
-# upstream.
+# tag changed. Never discards anything: refuses on local changes, and on a divergence from
+# upstream; warns about local commits not upstream.
 cmd_update() {
   [ "$#" -eq 0 ] || usage_error "update takes no arguments"
   local git=(git -C "$repo_root") old_tag new_tag branch upstream changes
@@ -488,6 +495,9 @@ Clone: $repo_root"
   "${git[@]}" fetch --quiet || fail "git fetch failed: is the remote reachable?"
   if "${git[@]}" merge-base --is-ancestor '@{upstream}' HEAD; then
     echo "Already up to date ($branch at $("${git[@]}" rev-parse --short HEAD))."
+    if [ "$("${git[@]}" rev-parse HEAD)" != "$("${git[@]}" rev-parse '@{upstream}')" ]; then
+      echo "warning: $branch has commits that are not in $upstream: the command runs them." >&2
+    fi
   elif "${git[@]}" merge-base --is-ancestor HEAD '@{upstream}'; then
     # What `git pull --ff-only` does, once the remote branch is fetched.
     "${git[@]}" merge --ff-only --quiet '@{upstream}' || fail "the fast-forward failed: nothing was changed"

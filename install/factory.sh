@@ -216,6 +216,15 @@ check_old_launcher() {
   fi
 }
 
+# A path given to the installer, made absolute: technocomplex resolves a relative path of its
+# config file against the config file's directory, not against the current one. `~` is kept.
+absolute_path() {
+  case $1 in
+    '' | /* | \~ | \~/*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$PWD" "$1" ;;
+  esac
+}
+
 # A YAML double-quoted string.
 yaml_string() {
   local value=$1
@@ -316,10 +325,10 @@ main() {
           die "$1 needs a value."
         fi
         case $1 in
-          --instance-file) instance_file=$2 ;;
+          --instance-file) instance_file=$(absolute_path "$2") ;;
           --instance-repository) repositories="${repositories:+$repositories
 }$2" ;;
-          --kubeconfig) kubeconfig=$2 ;;
+          --kubeconfig) kubeconfig=$(absolute_path "$2") ;;
           --context) context=$2 ;;
         esac
         shift 2

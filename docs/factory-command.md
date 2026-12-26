@@ -100,7 +100,7 @@ its `bootstrap/` and `values/`.
 | --- | --- |
 | `technocomplex doctor` | Checks bash, git, Docker and the toolbox image (built when missing), the configuration, the instance repository (local clone, or a readable repository) and whether the Kubernetes API answers. Changes nothing else. Exits non-zero when a required item is missing |
 | `technocomplex install [--dry-run] [--wait-timeout SECONDS]` | Installs the factory on the cluster, or completes an existing installation: see below |
-| `technocomplex update` | Updates the command: `git pull --ff-only` of its ai-factory clone (refuses on local changes or local commits), then rebuilds the toolbox image if it changed |
+| `technocomplex update` | Updates the command: `git pull --ff-only` of its ai-factory clone (refuses on local changes or a divergence, warns about local commits), then rebuilds the toolbox image if it changed |
 | `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write, the kubeconfig read-only |
 | `technocomplex help` | The usage |
 
@@ -126,7 +126,8 @@ the root ApplicationSet) replaces it step by step. It:
    `argocd.argoproj.io/secret-type: repository`), with the age key asked at a prompt that does not
    echo it, used in memory and never written to disk; the Argo CD release (`helm install`); then
    each resource of the rendered bootstrap (`kubectl apply`). It stops when Argo CD has no
-   credentials for a private (SSH) instance repository and the instance keeps none;
+   credentials for a private (SSH) instance repository (a `repository` Secret with its URL, or a
+   `repo-creds` template whose URL is a prefix of it) and the instance keeps none;
 4. waits until every Argo CD Application is Synced and Healthy (900 seconds by default,
    `--wait-timeout 0` does not wait).
 

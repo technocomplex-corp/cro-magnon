@@ -111,7 +111,8 @@ keep "fetched ai-factory $root_revision ($(git -C "$factory" rev-parse --short H
 
 # The root application's Helm parameters, with the build environment Argo CD substitutes.
 helm_args=()
-while IFS=$'\t' read -r name value force; do
+# The value last: it may be empty, and read merges empty fields separated by tabs.
+while IFS=$'\t' read -r name force value; do
   [ -n "$name" ] || continue
   value=${value//'$ARGOCD_APP_SOURCE_REPO_URL'/$root_repo}
   value=${value//'$ARGOCD_APP_SOURCE_TARGET_REVISION'/$root_revision}
@@ -125,7 +126,7 @@ while IFS=$'\t' read -r name value force; do
   else
     helm_args+=(--set "$name=$value")
   fi
-done < <(yq eval '.spec.source.helm.parameters // [] | .[] | [.name, .value // "", .forceString // false] | @tsv' "$root")
+done < <(yq eval '.spec.source.helm.parameters // [] | .[] | [.name, .forceString // false, .value // ""] | @tsv' "$root")
 if [ "$(yq eval '.spec.source.helm.valuesObject // "" | tag' "$root")" = '!!map' ]; then
   yq eval '.spec.source.helm.valuesObject' "$root" >"$scratch/root-values-object.yaml"
   helm_args+=(--values "$scratch/root-values-object.yaml")
@@ -216,14 +217,26 @@ if [ -f "$instance/.sops.yaml" ]; then
   done < <(find "$instance/bootstrap" -name '*.sops.yaml' -type f -print0 2>/dev/null | LC_ALL=C sort -z)
 fi
 
-# Argo CD must be able to read a private instance repository: a repository Secret with its URL.
+# A repository URL without a trailing slash or `.git`, to compare two spellings.
+normalize_url() {
+  local url=${1%/}
+  printf '%s' "${url%.git}"
+}
+
+# Argo CD must be able to read a private instance repository: a repository Secret with its URL,
+# or a credential template (repo-creds) whose URL is a prefix of it, as Argo CD matches them.
 if [ -n "$infra_repo" ] && [[ $infra_repo != https://* ]]; then
   found=0
   if exists namespace "$namespace" ''; then
-    while IFS= read -r url; do
-      [ "$url" != "$infra_repo" ] || found=1
-    done < <(k --namespace "$namespace" get secrets -l argocd.argoproj.io/secret-type=repository -o json \
-      | yq eval -p json '.items[] | select(.data.url) | .data.url | @base64d')
+    while IFS=$'\t' read -r type url; do
+      case $type in
+        repository) [ "$(normalize_url "$url")" != "$(normalize_url "$infra_repo")" ] || found=1 ;;
+        repo-creds) [[ $infra_repo != "$url"* ]] || found=1 ;;
+      esac
+    done < <(k --namespace "$namespace" get secrets -o json \
+      -l 'argocd.argoproj.io/secret-type in (repository,repo-creds)' \
+      | yq eval -p json '.items[] | select(.data.url)
+        | [.metadata.labels["argocd.argoproj.io/secret-type"], (.data.url | @base64d)] | @tsv')
   fi
   if [ "$found" = 1 ]; then
     keep "Argo CD has credentials for $infra_repo"
@@ -249,19 +262,23 @@ else
 fi
 
 step "Bootstrap resources"
+# An empty group or namespace is written `-`, which no group or namespace can be: read merges
+# empty fields separated by tabs.
 while IFS=$'\t' read -r kind group name ns; do
   [ -n "$kind" ] || continue
+  [ "$group" != - ] || group=''
+  [ "$ns" != - ] || ns=''
   if exists "$kind${group:+.$group}" "$name" "$ns"; then
     keep "$kind ${ns:+$ns/}$name exists: Argo CD manages it, it is left as it is"
   else
     act "apply $kind ${ns:+$ns/}$name"
     if [ -z "$dry_run" ]; then
-      yq eval "select(.kind == \"$kind\" and .metadata.name == \"$name\")" "$bootstrap" \
+      yq eval "select(.kind == \"$kind\" and .metadata.name == \"$name\" and (.metadata.namespace // \"\") == \"$ns\")" "$bootstrap" \
         | k apply -f - >/dev/null
     fi
   fi
 done < <(yq eval 'select(.kind != null)
-  | [.kind, (.apiVersion | select(test("/")) | sub("/.*$"; "")) // "", .metadata.name, .metadata.namespace // ""]
+  | [.kind, (.apiVersion | select(test("/")) | sub("/.*$"; "")) // "-", .metadata.name, .metadata.namespace // "-"]
   | @tsv' "$bootstrap")
 
 # --- 4. Wait ----------------------------------------------------------------------------------
