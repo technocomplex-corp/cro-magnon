@@ -133,11 +133,28 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
         run: |
-          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-          if docker manifest inspect "$TOOLS_IMAGE:$VERSION" > /dev/null 2>&1; then
-            echo "$TOOLS_IMAGE:$VERSION exists: nothing to publish."
-          else
-            docker push "$TOOLS_IMAGE:$VERSION"
+          # Pushed only when GHCR answers that the tag does not exist; any other answer stops
+          # here, so that a published version is never replaced.
+          repository="${TOOLS_IMAGE#ghcr.io/}"
+          status="$(curl -sS -o /dev/null -w '%{http_code}' --head \
+            -H "Authorization: Bearer $(printf '%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://ghcr.io/v2/$repository/manifests/$VERSION")"
+          if [[ "$status" == 401 || "$status" == 403 ]]; then
+            # GHCR refuses to read a package that does not exist yet: the first publication.
+            if GH_TOKEN="$GITHUB_TOKEN" gh api "/orgs/$OWNER/packages/container/${repository#*/}" 2>&1 \
+              | grep -q 'HTTP 404'; then
+              status=404
+            fi
           fi
-          docker logout ghcr.io
+          case "$status" in
+            200) echo "$TOOLS_IMAGE:$VERSION exists: nothing to publish." ;;
+            404)
+              printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+              docker push "$TOOLS_IMAGE:$VERSION"
+              docker logout ghcr.io
+              ;;
+            *) echo "::error::GHCR answered $status for $TOOLS_IMAGE:$VERSION"; exit 1 ;;
+          esac

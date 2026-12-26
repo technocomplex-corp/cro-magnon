@@ -104,16 +104,18 @@ def check_forgejo_stopped(when):
 
 
 def check_dump(dump):
-    """The dump holds a database export and repositories: checked before anything is deleted."""
+    """The dump holds a database export and Forgejo's data: checked before anything is deleted.
+    A forge without any repository has no `repos/` in its dump."""
     with tarfile.open(dump) as tar:
         names = {name.removeprefix("./").split("/", 1)[0] for name in tar.getnames()}
-    missing = {"forgejo-db.sql", "data", "repos"} - names
+    missing = {"forgejo-db.sql", "data"} - names
     if missing:
         sys.exit(f"error: the dump has no {', '.join(sorted(missing))}: nothing was changed")
 
 
 def empty(directory):
-    for entry in os.listdir(directory):
+    # lost+found belongs to the filesystem (root-owned on ext4 volumes), not to Forgejo.
+    for entry in (e for e in os.listdir(directory) if e != "lost+found"):
         full = os.path.join(directory, entry)
         if os.path.isdir(full) and not os.path.islink(full):
             shutil.rmtree(full)
@@ -132,8 +134,23 @@ def import_sql(dump, work_dir):
     sql, db = os.path.join(work_dir, "forgejo-db.sql"), os.path.join(work_dir, "forgejo.db")
     print("Importing forgejo-db.sql")
     con = sqlite3.connect(db)
+    # In batches of complete statements, so that a large export never sits in memory at once.
+    batch, size = [], 0
     with open(sql, encoding="utf-8") as f:
-        con.executescript(f.read())
+        statement = ""
+        for line in f:
+            statement += line
+            if sqlite3.complete_statement(statement):
+                batch.append(statement)
+                size += len(statement)
+                statement = ""
+                if size > 8 << 20:
+                    con.executescript("".join(batch))
+                    batch, size = [], 0
+        if statement.strip():
+            batch.append(statement)
+    if batch:
+        con.executescript("".join(batch))
     con.commit()
     con.close()
     os.remove(sql)

@@ -38,8 +38,9 @@ toolsImage:
 # and exits, so nothing a job writes reaches the next one. A new pod starts within a minute
 # of the previous job's end.
 schedule: "* * * * *"
-# Longest life of a runner pod, waiting included. A job still running then is killed.
-activeDeadlineSeconds: 86400
+# Longest life of a runner pod, waiting included: none by default, since a pod may wait days for
+# a job and a job started late must not be killed. A job is bounded by `jobTimeout`.
+activeDeadlineSeconds: null
 # Longest run of one job (runner `timeout`).
 jobTimeout: 3h
 

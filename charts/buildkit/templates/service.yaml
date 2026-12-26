@@ -23,6 +23,8 @@ spec:
   podSelector:
     matchLabels: {{- include "buildkit.selectorLabels" . | nindent 6 }}
   policyTypes: [Ingress]
+  # No allowed namespace: no ingress at all (an empty `from` would allow every source).
+  {{- if .Values.allowedNamespaces }}
   ingress:
     - from:
         {{- range .Values.allowedNamespaces }}
@@ -32,3 +34,6 @@ spec:
         {{- end }}
       ports:
         - port: {{ .Values.port }}
+  {{- else }}
+  ingress: []
+  {{- end }}

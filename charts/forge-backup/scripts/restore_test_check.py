@@ -5,8 +5,8 @@ Compares the copy restored in this pod (Forgejo on 127.0.0.1:3000, started from 
 snapshot) with the live forge, both read with the admin account:
 
 1. every repository of the live forge created before the snapshot is in the copy;
-2. the head of `main` of the chosen repositories matches the live forge, or is at most
-   MAX_BEHIND older;
+2. the head of `main` of the chosen repositories matches the live forge, or is an ancestor of
+   it whose missing commits were committed at most MAX_BEHIND before the snapshot;
 3. the number of issues and pull requests of the copy is close to the live one.
 
 Exits non-zero on any failure, so that the Job fails and the alerts see it.
@@ -75,7 +75,7 @@ def main_head(base, repo):
     branch, _ = get(base, f"/repos/{repo}/branches/main", allow_404=True)
     if branch is None:
         return None
-    return branch["commit"]["id"], timestamp(branch["commit"]["timestamp"])
+    return branch["commit"]["id"], branch["commit"]["timestamp"]
 
 
 def wait_for_copy():
@@ -119,12 +119,25 @@ def main():
         if copy_head is None:
             failures.append(f"{name}: no main branch in the copy")
         elif copy_head[0] != live_head[0]:
-            behind = live_head[1] - copy_head[1]
+            # The copy's head must be in the live history, and the commits the copy lacks must
+            # be recent: committed at most MAX_BEHIND before the snapshot (a squash merge on the
+            # forge is committed when it is merged).
+            compare, _ = get(LIVE, f"/repos/{name}/compare/{copy_head[0]}...{live_head[0]}",
+                             allow_404=True)
+            if compare is None:
+                failures.append(f"{name}: main of the copy ({copy_head[0][:12]}) is not in the "
+                                "live history")
+                continue
+            dates = [timestamp(c["commit"]["committer"]["date"]) for c in compare["commits"]]
+            oldest = min(dates, default=snapshot_time)
+            behind = max(0.0, snapshot_time - oldest)
             state = "FAIL" if behind > max_behind else "ok"
-            print(f"  {name}: main {copy_head[0][:12]} vs live {live_head[0][:12]}, "
-                  f"{behind / 3600:.1f} h behind ({state})")
+            print(f"  {name}: main {copy_head[0][:12]}, {compare.get('total_commits', len(dates))} "
+                  f"commits behind live {live_head[0][:12]}, the oldest committed "
+                  f"{behind / 3600:.1f} h before the snapshot ({state})")
             if behind > max_behind:
-                failures.append(f"{name}: main is {behind / 3600:.1f} h behind the live forge")
+                failures.append(f"{name}: main of the copy lacks commits made "
+                                f"{behind / 3600:.1f} h before the snapshot")
 
     live_issues = copy_issues = 0
     for name in sorted(set(live) & set(copy)):

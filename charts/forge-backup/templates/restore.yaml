@@ -42,6 +42,9 @@ spec:
               env:
                 - name: PYTHONDONTWRITEBYTECODE
                   value: "1"
+                # SQLite's temporary files (large imports), off the read-only root filesystem.
+                - name: SQLITE_TMPDIR
+                  value: /work
                 # Set by `technocomplex restore-forge` on the Job it creates; the script refuses
                 # to empty the volume without it.
                 - name: CONFIRM

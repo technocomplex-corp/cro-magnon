@@ -115,8 +115,8 @@ runner:
 
 - a new pod starts within a minute after the previous job ends, so a workflow of several jobs
   waits up to a minute between them;
-- a pod lives at most a day (`activeDeadlineSeconds`), waiting included; one job at most three
-  hours (`jobTimeout`).
+- a job runs at most three hours (`jobTimeout`); a pod may wait for a job as long as needed (no
+  `activeDeadlineSeconds` by default, so a job picked up late is never cut short).
 
 The runner binary comes from its official image, copied into the pod by an init container, which
 also writes the runner's registration file from the shared secret; the tools image does not pin
@@ -281,7 +281,8 @@ live forge:
   federation off, so the copy never pushes to GitHub or wakes an agent;
 - the check reads both forges with the admin account: every live repository created before the
   snapshot must be in the copy; the head of `main` of each repository (or of
-  `restoreTest.repositories`) must match the live one or be at most `maxBehind` (24 h) older;
+  `restoreTest.repositories`) must match the live one, or be an ancestor of it whose missing
+  commits were committed at most `maxBehind` (24 h) before the snapshot;
   the number of issues and pull requests must be within 10 % (at least 5) of the live one;
 - the Job fails when a check fails, and the pod, with the copy, is deleted with the Job.
 

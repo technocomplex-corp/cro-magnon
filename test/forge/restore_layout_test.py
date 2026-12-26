@@ -124,6 +124,12 @@ def main():
         check(result.returncode != 0 and "no database file" in result.stderr,
               f"DB_SOURCE=raw without a database file was accepted: {result.stderr}")
 
+        # A forge without any repository has no repos/ in its dump.
+        make_dump(dump, {"repos/org/cro-magnon.git/HEAD": None})
+        result = run(dump, data, "--replace", env={"CONFIRM": "restore-forge"})
+        check(result.returncode == 0, f"a dump without repositories was refused: {result.stderr}")
+        check("0 repositories" in result.stdout, f"unexpected output: {result.stdout}")
+
         # A member escaping the data directory is refused.
         evil = os.path.join(tmp, "evil")
         os.mkdir(evil)

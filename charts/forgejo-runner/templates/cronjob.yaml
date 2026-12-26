@@ -24,7 +24,9 @@ spec:
     spec:
       # A failed CI job is reported by Forgejo; the pod is never retried.
       backoffLimit: 0
-      activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds }}
+      {{- with .Values.activeDeadlineSeconds }}
+      activeDeadlineSeconds: {{ . }}
+      {{- end }}
       ttlSecondsAfterFinished: 3600
       template:
         metadata:

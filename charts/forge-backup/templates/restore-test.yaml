@@ -41,6 +41,9 @@ spec:
               env:
                 - name: PYTHONDONTWRITEBYTECODE
                   value: "1"
+                # SQLite's temporary files (large imports), off the read-only root filesystem.
+                - name: SQLITE_TMPDIR
+                  value: /work
               securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
               resources: {{- toYaml .Values.resources | nindent 16 }}
               volumeMounts:
