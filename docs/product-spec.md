@@ -164,8 +164,8 @@ hypervisor to the Helm values.
 
 ```mermaid
 flowchart TB
-    subgraph cluster_layer["1. Cluster layer: cluster repository (private)"]
-        ansible["Ansible, run through a justfile in a pinned toolbox container"]
+    subgraph cluster_layer["1. Cluster layer: outside the factory, each user's own"]
+        ansible["Owner's installation: cluster repository (private), Ansible through a justfile"]
         k8s["A Kubernetes API that answers, and its kubeconfig"]
     end
     subgraph factory_layer["2. Factory layer: ai-factory (public)"]
@@ -189,8 +189,8 @@ flowchart TB
 | Layer | What it does | Where | Tool | Status |
 | --- | --- | --- | --- | --- |
 | 1. Cluster | Creates the machines and the Kubernetes cluster, up to a Kubernetes API that answers; upgrades the node OS and Kubernetes | Outside the factory: each user brings their own cluster, created however they like. For the owner's installation, a private **cluster repository**, specific to the owner's infrastructure | For the owner's installation: Ansible, stateless, run from the owner's desktop or laptop on the LAN or the VPN through a justfile, whose recipes run the playbooks in a pinned toolbox container; Docker and just as the only prerequisites; no command of its own | **Decided** (owner, 2026-12-23; justfile and no command, owner, 2026-12-26) |
-| 2. Factory | An aggregation of Helm packages (Argo CD, the forge, monitoring, secret stores, Ops, Dev, ...) plus the cluster configuration the factory manages (namespaces, policies, storage class, ingress); installs on any existing Kubernetes cluster | `ai-factory` (public): charts, Argo CD applications, default values, the `technocomplex` command | The `technocomplex` command for what must exist before Argo CD; Argo CD for everything else | **Decided** (owner, 2026-12-23) |
-| 3. Instance | The configuration of one installation, in a single file, `factory.yaml`: what is the installation's own, everything else from the factory's defaults | A private **instance repository** per installation | Git, read and validated by the `technocomplex` command, read by Argo CD | **Decided** (owner, 2026-12-23) |
+| 2. Factory | An aggregation of Helm packages (Argo CD, the forge, monitoring, secret stores, Ops, Dev, ...) plus the cluster configuration the factory manages (namespaces, policies, storage class, ingress); installs on any existing Kubernetes cluster | `ai-factory` (public): charts, Argo CD applications, default values, the `technocomplex` command | The `technocomplex` command for what must exist before Argo CD; Argo CD for everything else | **Decided** (owner, 2026-12-23; name `technocomplex`, owner, 2026-12-26) |
+| 3. Instance | The configuration of one installation, in a single file, `factory.yaml`: what is the installation's own, everything else from the factory's defaults | A private **instance repository** per installation | Git, read and validated by the `technocomplex` command, read by Argo CD | **Decided** (owner, 2026-12-23; name `technocomplex`, owner, 2026-12-26) |
 
 **Contract between the cluster and the factory** (**Proposed**): the cluster layer hands over a
 kubeconfig with cluster-admin rights and a cluster whose nodes are Ready with a working network
@@ -305,7 +305,7 @@ Details (**Proposed**):
 
 | Repository | Role | Visibility | Hosted on | Status |
 | --- | --- | --- | --- | --- |
-| `ai-factory` (`cro-magnon`) | Factory layer: charts, Argo CD applications (`apps/`), root application (`bootstrap/`), default values (`values/`), Kyverno policies (`policies/`), shared presets (`presets/`), Copier template (`template/`), the `technocomplex` command, docs | Public | The forge, mirrored to GitHub, where it stays publicly visible | **Decided** (owner, 2026-12-23) |
+| `ai-factory` (`cro-magnon`) | Factory layer: charts, Argo CD applications (`apps/`), root application (`bootstrap/`), default values (`values/`), Kyverno policies (`policies/`), shared presets (`presets/`), Copier template (`template/`), the `technocomplex` command, docs | Public | The forge, mirrored to GitHub, where it stays publicly visible | **Decided** (owner, 2026-12-23; name `technocomplex`, owner, 2026-12-26) |
 | Instance repository | Instance layer: `factory.yaml`, its docs (instance specification, runbooks) and its issues (incidents, Ops findings) | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
 | Cluster repository | Cluster layer of the owner's installation: hypervisor and node OS automation (for example Proxmox and Talos), specific to the owner's infrastructure and never generic, run through a justfile; its credentials (node OS secrets, kubeconfig) live in the secret store, not in Git | Private | The forge, mirrored to a private GitHub repository | **Decided** (owner, 2026-12-23) |
 | Projects | One repository per project, from the template | Private or public | The forge, mirrored to GitHub (public once published) | **Decided** (owner, 2026-12-23) |
@@ -356,12 +356,12 @@ There are no user-defined custom commands, and no extension point for them (**De
 **Configuration** (**Decided**, owner, 2026-12-26: a config file, `--config`, every parameter
 overridable as an argument; location, keys and argument names **Proposed**): the command reads
 a config file of its own, `${XDG_CONFIG_HOME:-$HOME/.config}/technocomplex/config.yaml` by
-default, or the file given with `--config <path>`. The file points at the instance's
-`factory.yaml` and holds nothing secret:
+default, or the file given with `--config <path>`. `--config` names this file, not
+`factory.yaml`, which the file points at. It holds nothing secret:
 
 ```yaml
 instance:
-  path: ~/src/instance/factory.yaml           # local clone of the instance repository
+  file: ~/src/instance/factory.yaml           # in a local clone of the instance repository
   repositories:                               # when there is no local clone
     - https://forge.example.com/org/instance.git
     - https://github.com/example/instance.git  # GitHub mirror, when the forge is down
@@ -370,12 +370,13 @@ context: example
 ```
 
 Every parameter of the file can be overridden by a matching argument
-(`--instance-path`, `--kubeconfig`, `--context`, ...); an argument wins over the file, and the
+(`--instance-file`, `--kubeconfig`, `--context`, ...); an argument wins over the file, and the
 file over the command's defaults. So the command runs with no config file at all when every
 parameter it needs is given as an argument. The one-line installer writes a first config file
 when none exists.
 
-Inputs (**Proposed**, except the Infisical credentials, **Decided**, owner, 2026-12-23): a
+Inputs (**Proposed**, except the Infisical credentials, **Decided**, owner, 2026-12-23, and the
+configuration above): a
 kubeconfig (from the cluster layer, whatever created it); the instance's `factory.yaml`, from
 the local clone the configuration names, or cloned on the fly from the forge or, when the forge
 is down, from its GitHub mirror; and, for `install` and `restore-forge` only, the credentials of
@@ -1304,6 +1305,8 @@ Points still to decide.
   wait for the owner's confirmation:
   - `technocomplex` configuration: the default location of its config file, its keys and the
     names of the matching arguments ([The factory command](#the-factory-command));
+  - cluster credentials: the cluster repository's justfile recipes read the cluster layer's
+    credentials from the secret store with the owner's own login ([Secrets](#secrets));
   - `factory.yaml`: the field names and the escape hatch `packages.<name>.values`;
   - projects: the production pin in the project repository (`deploy/prod.yaml`), moved by a
     Renovate pull request the owner merges, now that the instance no longer lists projects;
