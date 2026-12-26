@@ -25,9 +25,9 @@ The factory is split into three layers, each in its own repository
 
 | Repository | Layer and role | Visibility |
 | --- | --- | --- |
-| `cro-magnon` (this one) | **ai-factory**, the factory layer: Helm packages, Argo CD applications, default values, policies, shared presets, project template, the `factory` command, docs | Public |
+| `cro-magnon` (this one) | **ai-factory**, the factory layer: Helm packages, Argo CD applications, default values, policies, shared presets, project template, the factory command (`technocomplex`), docs | Public |
 | `prehistoric-automated-code-factory` | **instance**, the instance layer: one file, `factory.yaml`, with what is that installation's own (domain, version, enabled packages, sizes, secret store, mirror and backup targets); projects are not listed there, they declare themselves | Private |
-| `lascaux-hq` | **cluster**, the cluster layer: creates the VM and the Kubernetes cluster with Ansible, up to a Kubernetes API that answers | Private |
+| `lascaux-hq` | **cluster**, the cluster layer of the owner's installation: creates the VM and the Kubernetes cluster with Ansible, run through a justfile, up to a Kubernetes API that answers; specific to the owner's infrastructure, with no command of its own (every user brings their own cluster) | Private |
 
 Nothing instance-specific ever goes into this repository. The instance repository pins this one
 by version tag. Until the migration is done, the instance repository is still the former
@@ -44,14 +44,15 @@ A new factory instance installs on an existing Kubernetes cluster in two steps:
    including itself.
 
 See [docs/bootstrap.md](docs/bootstrap.md) for the full procedure and the local test.
-Once the `factory` command has moved here, `factory install` will automate these steps: it
-asks for the secret store credentials, installs External Secrets, Argo CD and then the forge,
-before Argo CD deploys the rest
+Once the factory command has moved here as `technocomplex`, `technocomplex install` will
+automate these steps: it asks for the secret store credentials, installs External Secrets,
+Argo CD and then the forge, before Argo CD deploys the rest
 ([install and recovery](docs/product-spec.md#install-and-recovery)).
 
 ## The factory command
 
-The owner operates an instance with the `factory` command, which moves into this repository
+The owner operates an instance with the `factory` command, which moves into this repository,
+renamed `technocomplex`: generic, managing the factory only, on any Kubernetes cluster
 ([scope and subcommands](docs/product-spec.md#the-factory-command)); until then it lives in the
 instance repository. Install it
 on your machine (bash, git and Docker needed) with the one-line installer, giving your infra
