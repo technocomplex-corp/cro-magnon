@@ -104,9 +104,8 @@ def main(argv):
                 raise Fail(f"{username} is an admin of the forge: no token is issued for it")
         for role, username in wanted:
             user_path = f"/users/{urllib.parse.quote(username)}/tokens"
-            tokens = call(base, auth, "GET", f"{user_path}?limit=50") or []
-            if any(t.get("name") == TOKEN_NAME for t in tokens):
-                call(base, auth, "DELETE", f"{user_path}/{TOKEN_NAME}")
+            # Deleted by name, whether it exists or not (a missing one answers 404).
+            call(base, auth, "DELETE", f"{user_path}/{TOKEN_NAME}")
             token = call(base, auth, "POST", user_path, {"name": TOKEN_NAME, "scopes": SCOPES[role]})
             value = (token or {}).get("sha1", "")
             if not re.fullmatch(r"[0-9a-f]{40}", value):

@@ -41,11 +41,12 @@ for _ in $(seq 60); do
   sleep 2
 done
 curl -fsS -o /dev/null "$url/api/healthz" || { docker logs "$name" >&2; echo "FAIL: Forgejo did not start" >&2; exit 1; }
-grep -q ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT <(docker exec "$name" cat /etc/gitea/app.ini) \
+# shellcheck disable=SC2016 # expanded in the container
+grep -q ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT <(docker exec "$name" sh -c 'cat "$GITEA_APP_INI"') \
   || { echo "FAIL: the settings of values/forgejo/values.yaml did not reach app.ini" >&2; exit 1; }
 
 admin_password="$(openssl rand -hex 16)"
-docker exec "$name" forgejo admin user create --admin --username forge-admin \
+docker exec "$name" gitea admin user create --admin --username forge-admin \
   --password "$admin_password" --email forge-admin@example.com --must-change-password=false > /dev/null
 
 echo "==> Permission tests"

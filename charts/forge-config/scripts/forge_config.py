@@ -4,11 +4,11 @@
 Reads the desired state from a JSON file (rendered by the chart from its values) and makes the
 forge match it, changing only what differs, so that every run after the first changes nothing:
 
-1. the organization, and the owners in its Owners team;
+1. the organization; its Owners team holds the owners and the admin, nobody else;
 2. one account per entry of `accounts`: created when missing (with a random password that is
    never stored: the accounts work with tokens), then kept a non-admin, restricted account that
-   may create no repository;
-3. one team per account, with its permission and units, and the account as its only member;
+   may create no repository. An account the owner blocks (prohibit login) stays blocked;
+3. one team per account, named after it, with its units, and the account as its only member;
    an account is in no other team of the organization;
 4. on every repository of the organization, branch and tag protections:
    - the default branch: pushes by the owners (and the accounts with `pushDefaultBranch`),
@@ -19,7 +19,7 @@ forge match it, changing only what differs, so that every run after the first ch
      pushes, so the agents' prefixes are left unprotected and everything else is covered by the
      globs of `complement_globs`;
    - tags: `*` for the owners only, plus the patterns of the accounts with `tags`;
-   any other protection rule is deleted;
+   any other protection rule is deleted; an archived repository is left as it is;
 5. then each account's team gets the repositories it matches: a read-only team that matches
    every repository includes all of them, new ones on creation; a team that can write gets a
    repository only once that repository is protected, so that a new repository is never
@@ -146,8 +146,11 @@ def load_config(path):
 # --- Forgejo API ------------------------------------------------------------------------------
 
 
-SESSION_TOKEN = "forge-config"
+SESSION_PREFIX = "forge-config-"
 SESSION_SCOPES = ["write:admin", "write:organization", "write:repository", "write:user"]
+# A run lasts at most 30 minutes (activeDeadlineSeconds): an older session token was left by a run
+# that was killed.
+SESSION_MAX_AGE = 3600
 
 
 class Forge:
@@ -161,18 +164,25 @@ class Forge:
 
     def login(self):
         """Use a token of the admin for this run: Forgejo hashes the password of each request
-        made with it, about a second each. Not in a dry run, which writes nothing."""
+        made with it, about a second each. Each run has its own token, named after its start, so
+        that two runs at once (a manual Job during a scheduled one) do not revoke each other's;
+        the tokens of runs that were killed are deleted. Not in a dry run, which writes nothing."""
         if self.dry_run:
             return
         path = f"/users/{q(self.username)}/tokens"
-        self.call("DELETE", f"{path}/{SESSION_TOKEN}", ok=(204, 404))
-        token = self.call("POST", path, {"name": SESSION_TOKEN, "scopes": SESSION_SCOPES})
+        now = int(time.time())
+        for token in self.call("GET", f"{path}?limit=50") or []:
+            match = re.fullmatch(re.escape(SESSION_PREFIX) + r"(\d+)-[0-9a-f]+", token.get("name", ""))
+            if match and now - int(match.group(1)) > SESSION_MAX_AGE:
+                self.call("DELETE", f"{path}/{q(token['name'])}", ok=(204, 404))
+        self.session = f"{SESSION_PREFIX}{now}-{secrets.token_hex(4)}"
+        token = self.call("POST", path, {"name": self.session, "scopes": SESSION_SCOPES})
         self.auth = f"token {token['sha1']}"
 
     def logout(self):
         if self.auth != self.basic:
             self.auth = self.basic
-            self.call("DELETE", f"/users/{q(self.username)}/tokens/{SESSION_TOKEN}", ok=(204, 404))
+            self.call("DELETE", f"/users/{q(self.username)}/tokens/{q(self.session)}", ok=(204, 404))
 
     def call(self, method, path, body=None, ok=(200, 201, 204), write=False):
         if write:
@@ -193,13 +203,14 @@ class Forge:
             except urllib.error.HTTPError as e:
                 if e.code in ok:
                     return None
-                if e.code >= 500 and attempt < 4:
+                # A POST is not retried: it may have been applied before its answer was lost.
+                if e.code >= 500 and attempt < 4 and method != "POST":
                     time.sleep(2 * (attempt + 1))
                     continue
                 detail = e.read().decode(errors="replace")[:300]
                 raise Fail(f"{method} {path}: HTTP {e.code}: {detail}") from None
             except urllib.error.URLError as e:
-                if attempt < 4:
+                if attempt < 4 and method != "POST":
                     time.sleep(2 * (attempt + 1))
                     continue
                 raise Fail(f"{method} {path}: {e.reason}") from None
@@ -280,15 +291,19 @@ def teams_by_name(forge, org):
     return {t["name"]: t for t in forge.pages(f"/orgs/{q(org)}/teams")}
 
 
-def ensure_owners_team(forge, org, owners, teams):
+def ensure_owners_team(forge, owners, admin, teams):
+    """The organization's owners are the owners and the admin that runs this, nobody else."""
     team = teams.get("Owners")
-    if team is None:
+    if team is None or team.get("id") is None:
         return
     members = {m["login"] for m in forge.pages(f"/teams/{team['id']}/members")}
     for owner in owners:
         if owner not in members:
             log(f"team Owners: add {owner}")
             forge.call("PUT", f"/teams/{team['id']}/members/{q(owner)}", write=True)
+    for member in sorted(members - set(owners) - {admin}):
+        log(f"team Owners: remove {member}")
+        forge.call("DELETE", f"/teams/{team['id']}/members/{q(member)}", write=True)
 
 
 def ensure_account(forge, key, account, email_domain):
@@ -308,10 +323,9 @@ def ensure_account(forge, key, account, email_domain):
             "send_notify": False,
         }, write=True)
         user = {}
-    wanted = {
-        "is_admin": False, "restricted": True, "prohibit_login": False, "active": True,
-        "full_name": account.get("fullName", name),
-    }
+    # Never `prohibit_login` nor `active`: the owner may block an account in Forgejo (a leaked
+    # token, the circuit breaker of the agents), and a run must not unblock it.
+    wanted = {"is_admin": False, "restricted": True, "full_name": account.get("fullName", name)}
     drift = sorted(k for k, v in wanted.items() if user and user.get(k) != v)
     if drift:
         log(f"account {name}: reset {', '.join(drift)}")
@@ -322,8 +336,7 @@ def ensure_account(forge, key, account, email_domain):
     # idempotent. It counts as a change only when something it shows differed.
     forge.call("PATCH", f"/admin/users/{q(name)}", {
         "login_name": name, "source_id": 0, "full_name": account.get("fullName", name),
-        "admin": False, "restricted": True, "prohibit_login": False, "active": True,
-        "max_repo_creation": 0, "allow_create_organization": False, "allow_git_hook": False,
+        "admin": False, "restricted": True, "max_repo_creation": 0, "allow_create_organization": False, "allow_git_hook": False,
         "allow_import_local": False, "visibility": "private",
     }, write=changed)
 
@@ -335,7 +348,7 @@ def team_wants_all(account):
 
 def ensure_team(forge, org, key, account, teams):
     team_def = account["team"]
-    name = account.get("teamName", account["username"])
+    name = account["username"]
     body = {
         "name": name,
         "description": account.get("description", f"Account {account['username']} ({key})"),
@@ -503,16 +516,18 @@ def ensure_protections(forge, config, repo, owners, writers):
 
 
 def ensure_team_repositories(forge, org, account, team, repos):
-    """Explicit repositories of a team that does not include them all."""
+    """Explicit repositories of a team that does not include them all. An archived repository
+    is left as it is: it keeps its teams, and gets none."""
     if team_wants_all(account) or team.get("id") is None:
         return
     patterns = account.get("repositories", ["*"])
     current = {r["name"] for r in forge.pages(f"/teams/{team['id']}/repos")}
+    archived = {r["name"] for r in repos if r.get("archived")}
     wanted = {r["name"] for r in repos if any(fnmatch.fnmatchcase(r["name"], p) for p in patterns)}
-    for name in sorted(current - wanted):
+    for name in sorted(current - wanted - archived):
         log(f"team {team['name']}: remove {org}/{name}")
         forge.call("DELETE", f"/teams/{team['id']}/repos/{q(org)}/{q(name)}", write=True)
-    for name in sorted(wanted - current):
+    for name in sorted(wanted - current - archived):
         log(f"team {team['name']}: add {org}/{name}")
         forge.call("PUT", f"/teams/{team['id']}/repos/{q(org)}/{q(name)}", write=True)
 
@@ -521,7 +536,7 @@ def writers_of(forge, config, repo, teams):
     """Accounts whose team can write to the repository now."""
     out = set()
     for account in config["accounts"].values():
-        team = teams.get(account.get("teamName", account["username"]))
+        team = teams.get(account["username"])
         if not team or team.get("id") is None or account["team"]["permission"] != "write":
             continue
         if forge.exists(f"/teams/{team['id']}/repos/{q(repo['owner']['login'])}/{q(repo['name'])}"):
@@ -535,11 +550,15 @@ def writers_of(forge, config, repo, teams):
 def run(config, forge, admin):
     org = config["organization"]["name"]
     accounts = config["accounts"]
+    for account in accounts.values():
+        if account["username"] in {admin, *config.get("owners", [])}:
+            # It would be made a restricted non-admin account: the forge would lose its admin.
+            raise Fail(f"the account {account['username']} is the forge's admin or an owner")
     owners = ensure_organization(forge, config, admin)
     for key, account in accounts.items():
         ensure_account(forge, key, account, config.get("emailDomain", "noreply.invalid"))
     teams = teams_by_name(forge, org)
-    ensure_owners_team(forge, org, owners, teams)
+    ensure_owners_team(forge, owners, admin, teams)
     own = {}
     for key, account in accounts.items():
         team = ensure_team(forge, org, key, account, teams)
@@ -560,8 +579,7 @@ def run(config, forge, admin):
         active.append(repo)
         ensure_protections(forge, config, repo, owners, writers_of(forge, config, repo, teams))
     for account in accounts.values():
-        team = teams[account.get("teamName", account["username"])]
-        ensure_team_repositories(forge, org, account, team, active)
+        ensure_team_repositories(forge, org, account, teams[account["username"]], repos)
     for repo in active:
         ensure_protections(forge, config, repo, owners, writers_of(forge, config, repo, teams))
     return len(repos)

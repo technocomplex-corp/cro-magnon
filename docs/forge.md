@@ -112,7 +112,10 @@ ConfigMap, and its CronJob `forge-config` applies them through Forgejo's API eve
 with the local admin ([`forge_config.py`](../charts/forge-config/scripts/forge_config.py)). A run
 changes only what differs, so the runs after the first change nothing, a new repository gets its
 protections within minutes, and a change made by hand (an agent made admin, a protection
-loosened or deleted, an agent added to another team) is undone. Nothing is clicked in Forgejo.
+loosened or deleted, an agent or anyone else added to the organization's Owners team) is undone.
+Nothing is clicked in Forgejo, with one exception: the owner may block an account (*Site
+administration > User accounts > Disable sign-in*), for a leaked token or to stop an agent at
+once, and a run leaves it blocked.
 Every instance gets the same accounts and rights; it sets only the organization's name, the
 owners, and the repositories whose checks are required yet.
 
@@ -129,11 +132,12 @@ The mirror identity has no forge account: it is a GitHub token
 (`FORGE_MIRROR_GITHUB_TOKEN`, [secrets](#secrets)). Every account is a restricted, non-admin
 account with a repository limit of 0 (forks included), so only the owners create repositories in
 the organization, and an agent sees only the repositories of its team. Its password is random and
-never stored: it works with its token only.
+never stored: it works with its token only. No account may have the name of an owner or of the
+local admin: the run would make it a restricted account, so it refuses.
 
 ### How the protections work
 
-On every repository of the organization (archived ones are left as they are):
+On every repository of the organization (an archived one is left as it is, its teams included):
 
 - **The default branch**: a plain rule. Pushes by the owners and `release` only; merges by the
   owners only, after one approval by an owner (`requiredApprovals`), which a new push dismisses;

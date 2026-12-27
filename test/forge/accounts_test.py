@@ -25,6 +25,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -255,20 +256,42 @@ def main(config_path):
 
     print("==> Merging: the owner's approval and the required checks")
 
+    def merge(number):
+        """Forgejo checks whether a pull request can merge after each push, in the background, and
+        answers "Please try again later" meanwhile."""
+        for _ in range(60):
+            status, out = owner.api("POST", f"/repos/{app}/pulls/{number}/merge", {"Do": "squash"})
+            if "try again later" not in str(out):
+                return status, out
+            time.sleep(1)
+        return status, out
+
+    def wait_for(number, head, stale_approval):
+        """Until the pull request has its new head, and the owner's approval is marked stale."""
+        for _ in range(60):
+            _, pull = owner.api("GET", f"/repos/{app}/pulls/{number}")
+            _, reviews = owner.api("GET", f"/repos/{app}/pulls/{number}/reviews")
+            stale = any(r.get("state") == "APPROVED" and (r.get("stale") or r.get("dismissed"))
+                        for r in reviews or [])
+            if pull["head"]["sha"] == head and stale == stale_approval:
+                return True
+            time.sleep(1)
+        return False
+
     def pass_checks(sha):
         for context in config["requiredChecks"]["contexts"]:
             name = context.replace("*", "") or "check"
             owner.api("POST", f"/repos/{app}/statuses/{sha}", {"state": "success", "context": f"ci / {name} (pull_request)"})
 
-    status, out = owner.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash"})
-    check("owner", "merge without approval nor checks refused", status >= 400, str(status))
+    status, out = merge(pr_number)
+    check("owner", "merge without approval nor checks refused", status >= 400, f"{status} {out}")
     pass_checks(rpr["head"]["sha"])
     status, _ = dev.api("POST", f"/repos/{app}/pulls/{rpr['number']}/reviews", {"event": "APPROVED", "body": "ok"})
     check("dev", "approve a Renovate pull request", status == 200, str(status))
-    status, out = owner.api("POST", f"/repos/{app}/pulls/{rpr['number']}/merge", {"Do": "squash"})
+    status, out = merge(rpr["number"])
     check("dev", "its approval does not count for the merge", status >= 400 and "approv" in str(out).lower(), f"{status} {out}")
     owner.api("POST", f"/repos/{app}/pulls/{pr_number}/reviews", {"event": "APPROVED", "body": "ok"})
-    status, out = owner.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash"})
+    status, out = merge(pr_number)
     check("owner", "merge with approval, without checks refused", status >= 400 and "status check" in str(out), f"{status} {out}")
     git(work, "fetch", "-q", owner.remote(app), "feat/1-a")
     git(work, "reset", "-q", "--hard", "FETCH_HEAD")
@@ -277,12 +300,23 @@ def main(config_path):
     git(work, "add", "change.txt")
     git(work, "commit", "-q", "-m", "feat: a change after the approval")
     push(dev, work, app, "HEAD:refs/heads/feat/1-a")
-    pass_checks(git(work, "rev-parse", "HEAD")[1])
-    status, out = owner.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash"})
-    check("owner", "a push after the approval dismisses it", status >= 400 and "approv" in str(out).lower(), f"{status} {out}")
+    head = git(work, "rev-parse", "HEAD")[1]
+    pass_checks(head)
+    check("owner", "a push after the approval makes it stale", wait_for(pr_number, head, True))
+    status, out = merge(pr_number)
+    check("owner", "a stale approval does not count", status >= 400 and "approv" in str(out).lower(), f"{status} {out}")
     owner.api("POST", f"/repos/{app}/pulls/{pr_number}/reviews", {"event": "APPROVED", "body": "ok"})
-    status, out = owner.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash", "delete_branch_after_merge": True})
+    wait_for(pr_number, head, True)
+    status, out = merge(pr_number)
     check("owner", "merge with approval and checks", status == 200, f"{status} {out}")
+
+    def on_top_of(repo, branch="main"):
+        """A new commit on top of the branch, so that a refused push is refused by a protection or
+        a permission, never because it is not a fast-forward."""
+        code, out = git(work, "fetch", "-q", owner.remote(repo), branch)
+        assert code == 0, out
+        git(work, "reset", "-q", "--hard", "FETCH_HEAD")
+        return commit(f"on top of {repo} {branch}")
 
     print("==> A change by hand is undone")
     owner.api("PATCH", f"/admin/users/{names['dev']}", {"login_name": names["dev"], "source_id": 0, "admin": True})
@@ -291,32 +325,69 @@ def main(config_path):
     _, teams = owner.api("GET", f"/orgs/{org}/teams")
     owners_team = next(t for t in teams if t["name"] == "Owners")
     owner.api("PUT", f"/teams/{owners_team['id']}/members/{names['dev']}")
+    owner.api("POST", "/admin/users", {"username": "someone", "email": "someone@example.com",
+                                       "password": "Someone-0123456789", "must_change_password": False})
+    owner.api("PUT", f"/teams/{owners_team['id']}/members/someone")
     _, tags = owner.api("GET", f"/repos/{app}/tag_protections")
     for tag in tags:
         owner.api("DELETE", f"/repos/{app}/tag_protections/{tag['id']}")
     check("forge-config", "a run repairs what was changed by hand", reconcile(config_path) > 0)
     _, user = owner.api("GET", f"/users/{names['dev']}")
     check("forge-config", "dev is no admin again", user.get("is_admin") is False)
-    git(work, "reset", "-q", "--hard", base)
-    commit("dev again")
+    _, members = owner.api("GET", f"/teams/{owners_team['id']}/members")
+    logins = sorted(m["login"] for m in members)
+    check("forge-config", "the Owners team holds the owners only", logins == [ADMIN], str(logins))
+    on_top_of(app)
     ok, out = push(dev, work, app, "HEAD:refs/heads/main")
     check("dev", "push main refused after the repair", not ok, out)
     git(work, "tag", "-f", "v6.0.0")
     ok, out = push(dev, work, app, "refs/tags/v6.0.0")
     check("dev", "push a tag refused after the repair", not ok, out)
+    check("owner", "the same push of main is a fast-forward", push(owner, work, app, "HEAD:refs/heads/main")[0])
     check("forge-config", "the next run changes nothing", reconcile(config_path) == 0)
+
+    print("==> The owner blocks an account")
+    owner.api("PATCH", f"/admin/users/{names['ops']}", {"login_name": names["ops"], "source_id": 0, "prohibit_login": True})
+    reconcile(config_path)
+    status, _ = ops.api("GET", f"/repos/{app}")
+    check("ops", "stays blocked after a run", status in (401, 403), str(status))
+    owner.api("PATCH", f"/admin/users/{names['ops']}", {"login_name": names["ops"], "source_id": 0, "prohibit_login": False})
+
+    print("==> An archived repository")
+    owner.api("PATCH", f"/repos/{other}", {"archived": True})
+    reconcile(config_path)
+    code, _ = git(tempfile.mkdtemp(), "clone", "-q", dev.remote(other), ".")
+    check("dev", "still reads an archived repository", code == 0)
+    owner.api("PATCH", f"/repos/{other}", {"archived": False})
+    reconcile(config_path)
 
     print("==> A new repository")
     status, _ = owner.api("POST", f"/orgs/{org}/repos", {"name": "new", "private": True, "auto_init": True, "default_branch": "main"})
     assert status == 201
-    ok, out = push(dev, work, f"{org}/new", "HEAD:refs/heads/main")
+    new_repo = f"{org}/new"
+    on_top_of(new_repo)
+    ok, out = push(dev, work, new_repo, "HEAD:refs/heads/feat/1-n")
     check("dev", "no access to a new repository before the run", not ok, out)
     reconcile(config_path)
-    ok, out = push(dev, work, f"{org}/new", "HEAD:refs/heads/main")
+    ok, out = push(dev, work, new_repo, "HEAD:refs/heads/main")
     check("dev", "push main of the new repository refused", not ok, out)
-    check("dev", "push feat/ of the new repository", push(dev, work, f"{org}/new", "HEAD:refs/heads/feat/1-n")[0])
-    status, _ = argocd.api("GET", f"/repos/{org}/new")
+    check("dev", "push feat/ of the new repository", push(dev, work, new_repo, "HEAD:refs/heads/feat/1-n")[0])
+    check("owner", "push main of the new repository", push(owner, work, new_repo, "HEAD:refs/heads/main")[0])
+    status, _ = argocd.api("GET", f"/repos/{new_repo}")
     check("argocd", "reads the new repository", status == 200, str(status))
+
+    print("==> An account named like the admin is refused")
+    with open(config_path, encoding="utf-8") as f:
+        bad = json.load(f)
+    bad["accounts"]["release"]["username"] = ADMIN
+    bad_path = os.path.join(tempfile.mkdtemp(), "bad.json")
+    with open(bad_path, "w", encoding="utf-8") as f:
+        json.dump(bad, f)
+    result = subprocess.run([sys.executable, RECONCILER, bad_path], capture_output=True, text=True,
+                            env=dict(os.environ, FORGEJO_URL=URL))
+    _, user = owner.api("GET", f"/users/{ADMIN}")
+    check("forge-config", "refuses to manage the admin as an account",
+          result.returncode != 0 and user.get("is_admin") is True, result.stderr.strip())
 
     print("==> Tokens again")
     result = subprocess.run([sys.executable, TOKENS, "--url", URL, "--out", tokens_dir, f"dev={names['dev']}"],
