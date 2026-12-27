@@ -389,7 +389,7 @@ grep '^run ' "$STUB_STATE/docker.log" | tail -n 1 \
   | grep -qF "/run/technocomplex/ai-factory/technocomplex/scripts/forge-init.sh /run/technocomplex/instance /run/technocomplex/ai-factory" \
   || fail "forge init: not the forge-init script"
 if tc forge bogus </dev/null >"$out" 2>&1; then fail "forge bogus accepted"; fi
-expect "forge takes init, secrets or accounts"
+expect "forge takes init, migrate, secrets or accounts"
 
 echo "==> logout"
 tc logout >"$out" 2>&1 || { cat "$out"; fail "logout"; }

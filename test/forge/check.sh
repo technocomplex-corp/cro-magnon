@@ -83,7 +83,7 @@ cat "$out"/*.yaml > "$out/all.yaml"
 echo "==> Kubernetes API rules"
 # shellcheck source=test/lib/kubeconform-args.sh
 source "$root/test/lib/kubeconform-args.sh"
-kubeconform "${kubeconform_args[@]}" "$out/all.yaml"
+kubeconform_check "$out/all.yaml"
 # kubeconform validates schemas only: the API server also refuses a name used twice in a pod.
 python3 "$root/test/lib/pod_rules.py" --self-test
 yq -o=json -I=0 '.' "$out/all.yaml" > "$out/all.json"

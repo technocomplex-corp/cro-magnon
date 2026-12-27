@@ -158,14 +158,16 @@ no_value_printed() { # OUTPUT FILE
 }
 mirror=github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789
 renovate_github=github_pat_11ZYXWVUT0123456789_zyxwvutsrqponmlkjihgfedcba9876543210
+read_github=github_pat_11READREAD0123456789_readonlyreadonlyreadonlyreadonly012345
 
-# 1. First run: the three forge tokens, each in its project, and the two GitHub tokens.
-printf '%s\n' "$mirror" "$renovate_github" | run >"$work/out1" 2>&1 || { cat "$work/out1"; fail "first run failed"; }
+# 1. First run: the three forge tokens, each in its project, and the three GitHub tokens.
+printf '%s\n' "$mirror" "$read_github" "$renovate_github" | run >"$work/out1" 2>&1 || { cat "$work/out1"; fail "first run failed"; }
 [ "$(value id-dev FORGE_DEV_TOKEN)" = "$(cat "$work/issued/dev")" ] || fail "Dev's token is not the one issued"
 [ "$(value id-ops FORGE_OPS_TOKEN)" = "$(cat "$work/issued/ops")" ] || fail "Ops's token is not the one issued"
 [ "$(value id-platform RENOVATE_FORGE_TOKEN)" = "$(cat "$work/issued/renovate")" ] || fail "Renovate's token"
 [ "$(value id-platform FORGE_MIRROR_GITHUB_TOKEN)" = "$mirror" ] || fail "mirror token"
 [ "$(value id-platform RENOVATE_GITHUB_COM_TOKEN)" = "$renovate_github" ] || fail "Renovate's GitHub token"
+[ "$(value id-platform FORGE_GITHUB_READ_TOKEN)" = "$read_github" ] || fail "read-only GitHub token"
 for f in id-dev/FORGE_OPS_TOKEN id-ops/FORGE_DEV_TOKEN id-platform/FORGE_DEV_TOKEN; do
   [ ! -e "$store/$f" ] || fail "a token went to another agent's project: $f"
 done
@@ -241,6 +243,17 @@ if [ "$(value id-dev FORGE_DEV_TOKEN)" = "$old" ] || [ "$(value id-dev FORGE_DEV
   fail "the issued forge token was not written"
 fi
 
+# 6c. --github-only: only the missing GitHub token is asked; no forge token, no cluster.
+rm -f "$store/id-platform/FORGE_GITHUB_READ_TOKEN" "$store/id-ops/FORGE_OPS_TOKEN" "$work/kubectl.log"
+printf '%s\n' "$read_github" | run --github-only >"$work/out6c" 2>&1 || { cat "$work/out6c"; fail "--github-only failed"; }
+[ "$(value id-platform FORGE_GITHUB_READ_TOKEN)" = "$read_github" ] || fail "--github-only did not write the read token"
+[ ! -e "$store/id-ops/FORGE_OPS_TOKEN" ] || fail "--github-only issued a forge token"
+[ ! -e "$work/kubectl.log" ] || fail "--github-only reached the cluster"
+run --github-only </dev/null >"$work/out6d" 2>&1 || { cat "$work/out6d"; fail "--github-only again failed"; }
+grep -q 'Nothing to write: the GitHub tokens are already in Infisical' "$work/out6d" || fail "--github-only again: $(cat "$work/out6d")"
+no_value_printed "$work/out6c"
+run </dev/null >/dev/null 2>&1 || fail "the run that issues Ops's token again failed"
+
 # 7. Options are checked.
 if run --replace FORGE_DEV_TOKEN </dev/null >/dev/null 2>&1; then fail "unknown --replace accepted"; fi
 if HOME=$work/home FORGE_ACCOUNTS_TEST=1 KUBECONFIG=$work/kubeconfig TECHNOCOMPLEX_CONTEXT='a b' PATH="$work/bin:$PATH" \
@@ -253,6 +266,8 @@ cp -r "$store" "$work/before8"
 if run </dev/null >"$work/out8" 2>&1; then fail "ran with the placeholder slugs"; fi
 grep -q 'no Infisical project slug for agents-dev yet' "$work/out8" || fail "placeholders: $(cat "$work/out8")"
 diff -r "$work/before8" "$store" >/dev/null || fail "the refused run changed the store"
+# --github-only reads the platform project only: the agents' slugs do not matter to it.
+run --github-only </dev/null >"$work/out8b" 2>&1 || { cat "$work/out8b"; fail "--github-only needed the agents' projects"; }
 
 # 9. An instance without the token projects is refused.
 rm "$instance/values/forge-config/tokens.yaml"

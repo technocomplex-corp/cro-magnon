@@ -468,7 +468,7 @@ When the cluster or the forge is lost (**Decided**, owner, 2026-12-23):
    nothing on it. Mirroring stays off until this step is done: turned on earlier, it would push
    the older refs of the dump over the newer ones on GitHub. Since the dump brings its push
    mirrors back already configured, `restore-forge` starts the restored forge with mirroring
-   and Actions turned off (so that no publication job runs either) through a Helm override of
+   and Actions turned off through a Helm override of
    its own, while Argo CD does not manage the forge yet (the root ApplicationSet is applied only
    at step 2.6 of the install). After the reconcile, `install` upgrades the forge to exactly the
    values of its Argo CD Application, which keep both on, and only then applies the root
@@ -550,20 +550,22 @@ the Forgejo API or its CLI, and a Forgejo webhook calls the generic webhook of a
 automation to wake Dev on a new issue or a review; until then, a scheduled automation polls the
 forge.
 
-**Mirror to GitHub** (**Proposed** for the details), two ways depending on the visibility of
-the GitHub repository:
+**Mirror to GitHub** (**Proposed** for the details; public repositories **Decided**, owner,
+2026-12-28), two ways depending on the visibility of the GitHub repository:
 
 - **Private repositories**: Forgejo's built-in push mirror, synced on every push and at least
   hourly. It copies every branch and tag, which is harmless on a private repository.
-- **Public repositories** (`ai-factory` and the published projects): a publication job of the
-  forge's CI pushes `main` and the tags only, after the secret scan of that commit has passed.
-  The built-in push mirror stays ruled out there, because it copies every branch at once,
-  before any scan: a secret pushed by mistake to a branch would be public within seconds. So a
-  red scan still means that nothing leaves. A recovery from a public mirror gets `main` and the
-  tags back, not the short-lived branches.
+- **Public repositories** (`ai-factory` and the published projects): the same built-in push
+  mirror, restricted by Forgejo's branch filter to `main` (Forgejo's push mirror always pushes
+  every tag). Every other branch stays off GitHub, so a secret pushed by mistake to a branch is
+  never published; `main` takes only merged pull requests, whose secret scan is a required check,
+  and only the owner and the release job push tags. A recovery from a public mirror gets `main`
+  and the tags back, not the short-lived branches. Superseded (owner, 2026-12-28): a publication
+  job of the forge's CI pushing `main` and the tags after the scan, which would have needed the
+  GitHub token in the repository's Actions secrets, readable by any workflow of a branch.
 
-Both use a GitHub token limited to the mirror repositories, kept in the secret store (the Job of
-the forge package sets the mirrors up after External Secrets runs). Nobody pushes to the mirrors
+Both use a GitHub token limited to the mirror repositories, kept in the secret store (`technocomplex forge
+migrate` sets the mirrors up, [forge.md](forge.md#repositories-move)). Nobody pushes to the mirrors
 directly: a GitHub ruleset limits pushes to the mirror's identity on the public ones, and the
 mirror token is the only write access to the private ones. External pull requests on a public
 GitHub mirror are brought to the forge by the owner (see
@@ -1075,11 +1077,11 @@ Docker images, games, websites.
 Publication chain (**Proposed**, updated for the forge, owner, 2026-12-23):
 
 1. **Secret scan** (gitleaks): in the pre-commit hook, on every pull request of the forge and on
-   `main` before the publication job; if it is red, nothing leaves.
+   `main`, where it is a required check of the merge: what reaches `main`, and so the public
+   mirror, has passed it.
 2. **Code**: every repository is mirrored to GitHub ([Forge](#forge)); publishing a project means
-   making its GitHub mirror public, after a secret scan of its whole history, and switching it
-   from the built-in push mirror to the publication job, which pushes `main` and the tags only,
-   after the scan.
+   making its GitHub mirror public, after a secret scan of its whole history, and restricting its
+   push mirror to `main` and the tags (Forgejo's branch filter, see [Forge](#forge)).
 3. **Images**: on a version tag, build on the forge's runner with its Docker daemon
    ([runner](#actions-runner)) and push to the forge's registry;
    public images are then copied to GHCR. Target: cosign signature and SBOM.
@@ -1262,7 +1264,7 @@ ApplicationSet, `technocomplex install`) adopts it.
 9. **Repositories move**, one at a time, projects first, then `ai-factory`, the cluster
     repository, and the instance repository last: Forgejo's migration from GitHub imports the
     code, issues, pull requests, labels and milestones; the GitHub repository becomes its mirror
-    (push mirror, or publication job for a public one), with a ruleset that lets only the
+    (push mirror; `main` and the tags only for a public one), with a ruleset that lets only the
     mirror identity push. CI runs on the forge from then on (the workflows move to
     `.forgejo/workflows/`, or stay in `.github/workflows/`, which Forgejo reads too), once they
     run on the `docker` label (or `host`, for the tools image) and build images with the
@@ -1324,9 +1326,8 @@ Points still to decide.
   - Forgejo on SQLite in v1 (recommended), PostgreSQL with the target;
   - runner (Docker-in-Docker is decided): mutual TLS and per-repository caches for the optional
     BuildKit service, and its pod's security settings;
-  - mirrors: built-in push mirror for private repositories, a publication job pushing `main` and
-    the tags after the secret scan for public ones (recommended), rather than the built-in push
-    mirror everywhere, which would publish every branch before any scan;
+  - mirrors: built-in push mirror for private repositories (public ones: decided, owner,
+    2026-12-28, the push mirror restricted to `main` and the tags);
   - external pull requests: opened on the GitHub mirror, brought to the forge by the owner;
   - backup: restic encryption, 7 daily and 4 weekly snapshots; restore test monthly (automated)
     and full drill twice a year;

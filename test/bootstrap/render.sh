@@ -15,7 +15,7 @@ trap 'rm -rf "$out"' EXIT
 source "$root/test/lib/kubeconform-args.sh"
 
 echo "==> Root application"
-kubeconform "${kubeconform_args[@]}" "$root/bootstrap/root-app.yaml"
+kubeconform_check "$root/bootstrap/root-app.yaml"
 
 echo "==> App-of-apps chart"
 helm lint --strict "$root/apps"
@@ -30,7 +30,7 @@ helm template root "$root/apps" --namespace argocd --set infra.enabled=true \
   "${all_on[@]}" > "$out/apps-all.yaml"
 helm template root "$root/apps" --namespace argocd --set infra.enabled=true \
   --set externalSecrets.enabled=true "${all_on[@]}" > "$out/apps-external-secrets.yaml"
-kubeconform "${kubeconform_args[@]}" "$out/apps.yaml" "$out/apps-infra.yaml" \
+kubeconform_check "$out/apps.yaml" "$out/apps-infra.yaml" \
   "$out/apps-all.yaml" "$out/apps-external-secrets.yaml"
 for name in $(yq '.applications | to_entries | .[] | select(.value.externalSecrets) | .key' "$root/apps/values.yaml"); do
   yq -e "select(.metadata.name == \"$name\") | .spec.sources[] | select(.path == \"charts/component-secrets\")" \
@@ -111,7 +111,7 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
     helm template "$release" "$root/$path" --namespace "$namespace" --include-crds "${api_versions[@]}" \
       ${values[@]+"${values[@]}"} > "$out/$name.yaml"
   fi
-  kubeconform "${kubeconform_args[@]}" "$out/$name.yaml"
+  kubeconform_check "$out/$name.yaml"
 
   # An Application that prunes its resources when turned off must hold no data and nothing the
   # cluster shares: only namespaced kinds that keep no state. No volume claim, no StatefulSet, no
@@ -132,7 +132,7 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
       --values "$root/values/$name/external-secrets.yaml" > "$out/$name-secrets.yaml"
     [[ "$(yq -N 'select(.kind == "ExternalSecret") | .kind' "$out/$name-secrets.yaml" | wc -l)" -gt 0 ]] \
       || { echo "FAIL: values/$name/external-secrets.yaml renders no ExternalSecret" >&2; exit 1; }
-    kubeconform "${kubeconform_args[@]}" "$out/$name-secrets.yaml"
+    kubeconform_check "$out/$name-secrets.yaml"
   fi
 done
 

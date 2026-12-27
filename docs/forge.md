@@ -94,7 +94,8 @@ instance without a store can still provide them itself.
 | `FORGE_BACKUP_ACCESS_KEY_ID`, `FORGE_BACKUP_SECRET_ACCESS_KEY` | `forge-backup` (`forgejo`) | The bucket's API token | Yes |
 | `RENOVATE_FORGE_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | `renovate` (`renovate`) | Renovate's forge token ([tokens](#tokens)); a read-only GitHub token for release notes and the shared preset | No: the forge issues the token again |
 | `FORGE_DEV_TOKEN`, `FORGE_OPS_TOKEN` | None in the cluster while the agents run outside it | The agents' forge tokens ([tokens](#tokens)), each in the store of its agent's scope, which only that agent reads | No: the forge issues them again |
-| `FORGE_MIRROR_GITHUB_TOKEN` | Read by the mirrors' Job (step 9) | The GitHub token of the mirrors: contents write on the mirror repositories only. GitHub creates it; the owner types it | No: GitHub issues it again |
+| `FORGE_MIRROR_GITHUB_TOKEN` | None: `technocomplex forge migrate` gives it to each push mirror, which Forgejo keeps encrypted with `FORGEJO_SECRET_KEY` | The GitHub token of the mirrors: Contents and Workflows write on the mirror repositories only ([repositories move](#repositories-move)). GitHub creates it; the owner types it | No: GitHub issues it again |
+| `FORGE_GITHUB_READ_TOKEN` | None: read by `technocomplex forge migrate` (Forgejo's migration), later by `forge-rescue` | Read-only GitHub token on the same repositories: Contents, Issues and Pull requests read | No: GitHub issues it again |
 
 Forgejo's chart writes `SECRET_KEY` into `app.ini` on the first start only, and keeps the value
 of an existing `app.ini` after that (a restored one included). The value in the store must stay
@@ -109,7 +110,8 @@ and a restore from a dump brings the dump's own key back.
 - **Accounts**: registration is off and signing in is required to see anything. The admin
   account comes from `forgejo-admin`. The organization, the accounts, their teams and the
   protections come from `forge-config` ([accounts and protections](#accounts-and-protections));
-  the mirrors come at step 9, Argo CD's token at step 11 (`technocomplex install`).
+  the mirrors come at step 9 ([repositories move](#repositories-move)), Argo CD's token at step 11
+  (`technocomplex install`).
 - **Forks**: `ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT` is off, so that a fork counts in an account's
   repository limit: the accounts of `forge-config` (limit 0) cannot fork, and so cannot open a
   pull request from a fork.
@@ -230,6 +232,77 @@ does not have ([factory command](factory-command.md#technocomplex-forge-accounts
 | `renovate` | `RENOVATE_FORGE_TOKEN` | The platform's (`renovate` reads it) |
 | `release` | Not issued yet: the release job comes to the forge at step 9 | |
 | `argocd` | None: `technocomplex install` issues it and applies it directly (step 11) | |
+
+## Repositories move
+
+Step 9 of the migration, once the accounts and their tokens exist (step 8):
+`technocomplex forge migrate --all` moves the instance's repositories from GitHub to the forge, one
+at a time, and makes each GitHub repository the mirror of its forge copy
+([factory command](factory-command.md#technocomplex-forge-migrate)). The instance lists them, in
+the order they move, in its `values/forge-config/mirrors.yaml` (`factory.yaml` from step 3):
+
+```yaml
+github:
+  owner: example-org          # the GitHub organization (or user) of the mirrors
+  rulesetsOnPrivate: false    # true when its plan enforces rulesets on private repositories
+repositories:                 # in order: the projects first, the instance repository last
+  - project-a
+  - ai-factory
+  - instance
+```
+
+For each repository, the command, which stops at the first failure:
+
+1. **Imports it** with Forgejo's migration from GitHub ([`scripts/forge/forge-migrate.py`](../scripts/forge/forge-migrate.py)):
+   code, issues, pull requests with their comments and reviews, labels, milestones and releases, into
+   the forge's organization, as a private repository (the forge is not public, whatever the
+   mirror's visibility). It reads GitHub with the read-only token. A repository already on the forge
+   is left untouched; `--resync` imports it again only when the forge copy has nothing of its own (no
+   branch head that GitHub lacks, no issue or pull request changed since the import), else keeps it.
+2. **Sets up its push mirror** to GitHub, with the mirrors' token, on every push and every hour:
+   - a **private** GitHub repository gets every branch and tag;
+   - a **public** one gets the default branch and the tags only: Forgejo's branch filter keeps every
+     other branch off GitHub (Forgejo's push mirror always pushes every tag). The default branch takes
+     only merged pull requests, whose secret scan is a required check once the repository is in
+     `requiredChecks.repositories`, and only the owners and the release job push tags (owner,
+     2026-12-28: the built-in push mirror with its branch filter rather than a publication job).
+
+   A push mirror force-updates GitHub's refs, so it is set up only when GitHub has nothing the forge
+   lacks (a branch or a commit pushed to GitHub after the import): the command stops and says which.
+3. **Applies its protections now**: it runs the accounts' CronJob (`forge-config`), which protects
+   every repository of the organization, and checks that the default branch is protected.
+4. **Writes the GitHub ruleset** of a public mirror (of every mirror with `rulesetsOnPrivate`): two
+   rulesets, branches and tags, that forbid creating, updating, deleting and force-pushing any ref
+   except to the organization's admins, the owner whose fine-grained token is the mirror identity.
+   The rulesets of before the forge (the agents' branches, the required checks that only the forge
+   runs now) are deleted. Writing a ruleset needs a GitHub token with Administration write, which
+   the command asks for at the end, for this run only and never stored. GitHub Free has no
+   rulesets on private repositories: there the mirror token is the only write access, and the
+   agents' GitHub Apps go at step 14.
+
+It ends with a summary (import, mirror, protections, ruleset, CI of each repository) and the next
+actions.
+
+**CI on the forge**: each repository's workflows move to `.forgejo/workflows/` in a pull request
+of their own, merged on the forge once the repository is there; Forgejo then ignores
+`.github/workflows/`, and GitHub, which reads only `.github/workflows/`, runs nothing on the
+mirrors but what stays there (the installer test of `ai-factory` on macOS). Once a repository's
+checks are green on the forge, the instance adds it to `requiredChecks.repositories`
+(`values/forge-config/values.yaml`). Two limits of Forgejo 15 shape these workflows: a reusable
+workflow of another repository is found only when that repository is public, and an Actions secret
+reaches every workflow run of a branch of the same repository.
+
+**The agents switch at once** (step 10): a push to a private GitHub mirror is overwritten by the
+next mirror sync, and the rulesets refuse it on a public one.
+
+**External pull requests** on a public GitHub mirror (product-spec.md#public-publication-and-backup):
+the owner reviews it on GitHub, then brings its commits to a branch of the forge, keeping the
+author, and opens the pull request there; the GitHub pull request is closed with a link to it:
+
+```sh
+git fetch https://github.com/example-org/ai-factory.git pull/<n>/head:fix/<issue>-<topic>
+git push forge fix/<issue>-<topic>   # `forge`: the remote of the forge's copy
+```
 
 ## Actions runner
 
