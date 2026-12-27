@@ -168,10 +168,21 @@ if run --all </dev/null >"$work/out" 2>&1; then fail "ran without the accounts";
 grep -q 'turn on forge-config' "$work/out" || fail "no accounts: $(cat "$work/out")"
 rm "$work/no-accounts"
 
-# 4. --all: the three, in the file's order.
-run --all </dev/null >"$work/out1" 2>&1 || { cat "$work/out1"; fail "the first run failed"; }
-order=$(grep -o '^==> [a-z]* ([0-9]/3)' "$work/out1" | cut -d' ' -f2 | tr '\n' ' ')
+# 4. --all without the admin token: the private ones move, in the file's order; the public one stops
+# the run before its push mirror exists (its required-checks ruleset would refuse the mirror).
+run --all </dev/null >"$work/out0" 2>&1 && fail "the public repository moved without its ruleset"
+order=$(grep -o '^==> [a-z]* ([0-9]/3)' "$work/out0" | cut -d' ' -f2 | tr '\n' ' ')
 [ "$order" = "beta alpha factory " ] || fail "wrong order: $order"
+grep -q 'factory: FAILED: the GitHub rulesets of this repository must be replaced' "$work/out0" || fail "no ruleset: $(cat "$work/out0")"
+[ ! -s "$state/mirrors-factory.json" ] || [ "$(yq -p json -oy 'length' "$state/mirrors-factory.json")" = 0 ] \
+  || fail "a mirror was set up before the ruleset"
+# Again with the admin token (standard input, as at the prompt): the ruleset first, then the mirror.
+printf '%s\n' "$admin_token" | run --all --resync >"$work/out1" 2>&1 || { cat "$work/out1"; fail "the run with the admin token failed"; }
+[ "$(yq -p json -oy '[.[].name] | sort | join(",")' "$state/rulesets-factory.json")" = \
+  "Mirror: only the mirror identity pushes branches,Mirror: only the mirror identity pushes tags" ] \
+  || fail "rulesets: $(cat "$state/rulesets-factory.json")"
+[ "$(yq -p json -oy '.[0].bypass_actors[0].actor_type' "$state/rulesets-factory.json")" = OrganizationAdmin ] || fail "bypass"
+grep -q "deleting the ruleset \"main: required checks\"" "$work/out1" || fail "the old ruleset was not removed: $(cat "$work/out1")"
 for r in alpha beta factory; do
   [ -d "$state/forge/example/$r.git" ] || fail "$r was not imported"
   [ "$(yq -p json -oy '.issues and .pull_requests and .labels and .milestones and .private and (.mirror | not)' "$state/migrate-$r.json")" = true ] \
@@ -187,9 +198,6 @@ grep -q 'alpha: imported' "$work/out1" || fail "no summary line for alpha"
 grep -q 'push mirror of every branch and tag, synced' "$work/out1" || fail "summary: private mirror"
 grep -q 'push mirror of main and the tags' "$work/out1" || fail "summary: public mirror"
 grep -q 'none: the GitHub plan has no rulesets on private repositories' "$work/out1" || fail "summary: private ruleset"
-# No terminal: the public repository's ruleset is not written, and the next action says how.
-grep -q 'ruleset:     not written' "$work/out1" || fail "summary: ruleset not written: $(cat "$work/out1")"
-grep -q 'run technocomplex forge migrate --resync factory and give the admin token' "$work/out1" || fail "next: ruleset"
 grep -q "move the CI of alpha to .forgejo/workflows/" "$work/out1" || fail "next: CI"
 grep -q 'add it to requiredChecks.repositories' "$work/out1" || { cat "$work/out1"; fail "next: required checks of the public repository"; }
 no_token_printed "$work/out1"
@@ -200,20 +208,11 @@ run alpha </dev/null >"$work/out2" 2>&1 || { cat "$work/out2"; fail "the second 
 grep -q 'alpha: already on the forge, not touched' "$work/out2" || fail "second run: $(cat "$work/out2")"
 if diff "$work/calls-before" "$state/calls.log" | grep -E '^> (POST|PUT|DELETE)'; then fail "the second run changed something"; fi
 
-# 6. The ruleset, with the admin token: the mirror's two rulesets, the old one removed.
-FORGEJO_ADMIN_USERNAME=forge-admin FORGEJO_ADMIN_PASSWORD=Admin-Password-0123456789 GITHUB_READ_TOKEN=$read_token \
-  GITHUB_ADMIN_TOKEN=$admin_token python3 "$repo_root/scripts/forge/forge-migrate.py" --forge-url "http://127.0.0.1:$port" \
-  --org example --github-owner acme --github-api "http://127.0.0.1:$port/gh" apply-ruleset factory >"$work/out3" 2>&1 \
-  || { cat "$work/out3"; fail "apply-ruleset failed"; }
-[ "$(yq -p json -oy '[.[].name] | sort | join(",")' "$state/rulesets-factory.json")" = \
-  "Mirror: only the mirror identity pushes branches,Mirror: only the mirror identity pushes tags" ] \
-  || fail "rulesets: $(cat "$state/rulesets-factory.json")"
-[ "$(yq -p json -oy '.[0].bypass_actors[0].actor_type' "$state/rulesets-factory.json")" = OrganizationAdmin ] || fail "bypass"
+# 6. The ruleset in place: nothing more to write.
 FORGEJO_ADMIN_USERNAME=forge-admin FORGEJO_ADMIN_PASSWORD=Admin-Password-0123456789 GITHUB_READ_TOKEN=$read_token \
   python3 "$repo_root/scripts/forge/forge-migrate.py" --forge-url "http://127.0.0.1:$port" \
-  --org example --github-owner acme --github-api "http://127.0.0.1:$port/gh" check-ruleset factory >"$work/out4" 2>&1 \
+  --org example --github-owner acme --github-api "http://127.0.0.1:$port/gh" --resync check-ruleset factory >"$work/out4" 2>&1 \
   || { cat "$work/out4"; fail "the ruleset is not seen in place"; }
-no_token_printed "$work/out3"
 
 # 7. --resync with nothing of its own on the forge: imported again.
 old=$(yq -p json -oy '.created_at' "$state/forge-meta-beta.json")
@@ -250,7 +249,7 @@ no_token_printed "$work/out7"
 seed gamma public
 printf 'github:\n  owner: acme\nrepositories: [gamma]\n' >"$instance/values/forge-config/mirrors.yaml"
 touch "$state/drop-branch-filter"
-if run gamma </dev/null >"$work/out8" 2>&1; then fail "a public mirror without its branch filter was accepted"; fi
+if printf "%s\n" "$admin_token" | run gamma >"$work/out8" 2>&1; then fail "a public mirror without its branch filter was accepted"; fi
 grep -q 'created with the branch filter' "$work/out8" || fail "branch filter: $(cat "$work/out8")"
 [ "$(yq -p json -oy 'length' "$state/mirrors-gamma.json")" = 0 ] || fail "the unfiltered mirror was left"
 if grep -q 'POST /api/v1/repos/example/gamma/push_mirrors-sync' "$state/calls.log"; then

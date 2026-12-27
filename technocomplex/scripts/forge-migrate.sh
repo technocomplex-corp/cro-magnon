@@ -21,9 +21,10 @@
 #      whose secret scan passed, once the repository is in requiredChecks.repositories);
 #   3. its protections: runs the accounts' CronJob (forge-config) now and checks the default branch
 #      is protected;
-#   4. its GitHub ruleset (public repositories, or every one when the plan has them on private
-#      ones): only the mirror identity pushes. Written with a GitHub admin token asked at the end,
-#      for this run only, never stored.
+#   before 2, its GitHub ruleset (public repositories, or every one when the plan has them on
+#      private ones): only the mirror identity pushes; the rulesets of before the forge, whose
+#      required checks would refuse the mirror's pushes, are deleted. Written with a GitHub admin
+#      token asked before the first repository, for this run only, never stored.
 # Then a summary: one line per repository and step, and the next actions.
 #
 # The GitHub tokens come from the store (platform project): FORGE_MIRROR_GITHUB_TOKEN and
@@ -254,9 +255,44 @@ run_forge_config() {
   done
 }
 
+# --- The GitHub rulesets, asked first -------------------------------------------------------------
+
+# A public mirror's rulesets are replaced before its push mirror exists (the rulesets of before the
+# forge require checks that only the forge runs, and would refuse the mirror's pushes): the token
+# that writes them is asked now, for this run only, never stored.
+rulesets=()
+for repo in "${repos[@]}"; do
+  status=0
+  if [ -n "$resync" ]; then mover check-ruleset "$repo" --resync >/dev/null || status=$?
+  else mover check-ruleset "$repo" >/dev/null || status=$?; fi
+  [ "$status" != 3 ] || rulesets+=("$repo")
+done
+if [ "${#rulesets[@]}" -gt 0 ] && [ -z "$dry_run" ]; then
+  step "GitHub rulesets of ${rulesets[*]}: only the mirror identity pushes"
+  if [ -n "$tty" ]; then
+    printf '%s\n' "A GitHub token with the administration of ${rulesets[*]} replaces their rulesets before their" \
+      "push mirror exists. It is used for this run only, never stored. Create it at" \
+      "https://github.com/settings/personal-access-tokens/new" \
+      "  Token name:         forge rulesets" \
+      "  Resource owner:     $github_owner" \
+      "  Expiration:         1 day (delete it after this run)" \
+      "  Repository access:  Only select repositories: ${rulesets[*]}" \
+      "  Permissions:        Repository permissions: Administration: Read and write; nothing else" >&2
+    printf 'GitHub admin token (Enter: those repositories stop the run): ' >&2
+  fi
+  answer=''
+  IFS= read -r -s answer || true
+  [ -z "$tty" ] || echo >&2
+  if [ -n "$answer" ]; then
+    [[ $answer =~ ^(github_pat_[A-Za-z0-9_]{20,255}|ghp_[A-Za-z0-9]{36})$ ]] || fail "not a GitHub token: nothing was migrated"
+    printf '%s' "$answer" >"$work/admin-token"
+  fi
+  unset answer
+fi
+
 # --- Each repository, in order --------------------------------------------------------------------
 
-moved=() rulesets=() count=0 failed=''
+moved=() count=0 failed=''
 for repo in "${repos[@]}"; do
   count=$((count + 1))
   step "$repo ($count/${#repos[@]})"
@@ -295,43 +331,7 @@ for repo in "${repos[@]}"; do
     fi
   fi
   moved+=("$repo")
-  status=0
-  mover check-ruleset "$repo" || status=$?
-  [ "$status" != 3 ] || rulesets+=("$repo")
 done
-
-# --- The GitHub rulesets ---------------------------------------------------------------------------
-
-if [ "${#rulesets[@]}" -gt 0 ] && [ -z "$dry_run" ]; then
-  step "GitHub rulesets of ${rulesets[*]}: only the mirror identity pushes"
-  answer=''
-  if [ -n "$tty" ]; then
-    printf '%s\n' "A GitHub token with the administration of ${rulesets[*]} writes their ruleset. It is used for" \
-      "this run only, never stored. Create it at https://github.com/settings/personal-access-tokens/new" \
-      "  Token name:         forge rulesets" \
-      "  Resource owner:     $github_owner" \
-      "  Expiration:         1 day (delete it after this run)" \
-      "  Repository access:  Only select repositories: ${rulesets[*]}" \
-      "  Permissions:        Repository permissions: Administration: Read and write; nothing else" >&2
-    printf 'GitHub admin token (Enter skips the rulesets for now): ' >&2
-    IFS= read -r -s answer || true
-    echo >&2
-  fi
-  if [ -n "$answer" ]; then
-    [[ $answer =~ ^(github_pat_[A-Za-z0-9_]{20,255}|ghp_[A-Za-z0-9]{36})$ ]] || fail "not a GitHub token: no ruleset was written"
-    printf '%s' "$answer" >"$work/admin-token"
-    unset answer
-    for repo in "${rulesets[@]}"; do
-      mover apply-ruleset "$repo" || next_action "fix the ruleset error above, then run technocomplex forge migrate $repo --resync"
-    done
-    rm -f "$work/admin-token"
-  else
-    for repo in "${rulesets[@]}"; do
-      KEY=ruleset yq -i -p json -oj '.ruleset = "not written (no admin token given)"' "$work/result-$repo.json"
-    done
-    next_action "write the GitHub rulesets: run technocomplex forge migrate --resync ${rulesets[*]} and give the admin token"
-  fi
-fi
 
 # --- Summary ---------------------------------------------------------------------------------------
 

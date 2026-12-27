@@ -16,8 +16,10 @@ Commands:
                       --resync: then it is imported again when the forge copy has nothing of its
                       own (no branch head unknown to GitHub, no issue or pull request activity since
                       the import), else kept as it is; the mirror is set up again in both cases.
-  check-ruleset REPO  whether the GitHub ruleset of the mirror is in place: exit 0 when it is (or
-                      none applies), 3 when it must be written (with apply-ruleset).
+  check-ruleset REPO  whether migrate will have to write the GitHub ruleset of the mirror, which it
+                      does before the push mirror exists: exit 3 when it must be written (with the
+                      admin token), 0 when it is in place, none applies, or the repository has
+                      moved already (without --resync).
   apply-ruleset REPO  writes the ruleset with the admin token: only the mirror identity pushes.
   check REPO          reads the state on the forge: branch protections, CI workflows, mirror.
 
@@ -300,8 +302,36 @@ class Migration:
                 repo = None
         if repo is None:
             self.import_repo(github_repo)
+        self.ruleset_before_mirror()
         self.mirror(github_repo)
         return 0
+
+    def ruleset_before_mirror(self):
+        """The mirror's rulesets replace the GitHub repository's before its push mirror exists:
+        the rulesets of before the forge (required checks that only the forge runs now, branches
+        of the agents) would refuse the mirror's pushes to the default branch."""
+        plan = self.ruleset_plan()
+        if plan is None:
+            log(f"  {self.result['ruleset']}")
+            return
+        _, create, update, delete = plan
+        if create is not None and not (create or update or delete):
+            self.result["ruleset"] = "in place: only the mirror identity pushes"
+            log(f"  {self.result['ruleset']}")
+            return
+        if self.args.dry_run:
+            self.result["ruleset"] = "would be written (the admin token is asked first)"
+            log(f"  {self.result['ruleset']}")
+            return
+        if not os.environ.get("GITHUB_ADMIN_TOKEN"):
+            raise Fail("the GitHub rulesets of this repository must be replaced before its push mirror "
+                       "exists (its required checks would refuse the mirror's pushes): run again and give "
+                       "the admin token")
+        read = self.github
+        try:
+            self.apply_ruleset()
+        finally:
+            self.github = read
 
     # --- mirror ---------------------------------------------------------------------------------
 
@@ -430,6 +460,9 @@ class Migration:
         return wanted, create, update, delete
 
     def check_ruleset(self):
+        if not self.args.resync and self.forge_repo() is not None:
+            # Already moved: migrate leaves it untouched, so no ruleset is written for it now.
+            return 0
         plan = self.ruleset_plan()
         if plan is None:
             log(f"  {self.result['ruleset']}")

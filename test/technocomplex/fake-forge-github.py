@@ -116,7 +116,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not rest and m == "DELETE":
             subprocess.run(["rm", "-rf", path], check=True)
             for name in glob.glob(os.path.join(STATE, f"*-{repo}.json")) + [os.path.join(STATE, f"protected-{repo}")]:
-                if os.path.exists(name) and not name.endswith(f"migrate-{repo}.json"):
+                # The import's request and GitHub's rulesets are not the forge's.
+                if os.path.exists(name) and not os.path.basename(name).startswith(("migrate-", "rulesets-")):
                     os.remove(name)
             return self.answer(204)
         if rest == ["push_mirrors"] and m == "GET":
@@ -140,6 +141,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             mirrors = load(f"mirrors-{repo}.json", [])
             for mirror in mirrors:
                 target = mirror["remote_address"]
+                # GitHub refuses a push to a branch whose ruleset requires status checks.
+                gh_repo = target.rstrip("/").split("/")[-1].removesuffix(".git")
+                if any(r.get("type") == "required_status_checks"
+                       for rs in load(f"rulesets-{gh_repo}.json", []) for r in rs.get("rules", [])):
+                    mirror["last_error"] = "refused by a ruleset: required status checks"
+                    mirror["last_update"] = now()
+                    continue
                 if mirror["branch_filter"]:
                     specs = [f"+refs/heads/{b}:refs/heads/{b}" for b in mirror["branch_filter"].split(",")]
                 else:
