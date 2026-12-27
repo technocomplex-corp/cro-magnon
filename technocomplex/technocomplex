@@ -68,8 +68,9 @@ Commands:
                        Move the repositories of the instance's values/forge-config/mirrors.yaml from
                        GitHub to the forge, one at a time in that order: Forgejo's migration (code,
                        issues, pull requests, labels, milestones, releases), the GitHub repository
-                       made its push mirror (every branch and tag when private; the default branch
-                       and the tags when public) once its GitHub ruleset lets only the mirror
+                       made its push mirror (every branch and tag, public or private) once its
+                       GitHub ruleset (public repositories, or every one with rulesetsOnPrivate)
+                       lets only the mirror
                        identity push (an admin token asked first, for this run only), the forge's
                        protections applied now. Asks for
                        the missing GitHub tokens first, with the page and permissions to create

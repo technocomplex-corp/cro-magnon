@@ -4,9 +4,9 @@
 # stubs: the Infisical CLI and API (every token already in the store), kubectl (port-forward to
 # the fake APIs, the accounts' CronJob), and fake-forge-github.py, a fake Forgejo API and a fake
 # GitHub API whose Git repositories are local bare repositories. Checks the order, the import, the
-# push mirrors (every ref of a private repository, the default branch and the tags of a public
-# one), the protections, the rulesets, that a repository already moved is not touched, --resync,
-# the refusals, and that no token is printed. Needs bash, git, yq and python3.
+# push mirrors (every branch and tag, public or private, with no branch filter), the protections,
+# the rulesets, that a repository already moved is not touched, --resync, the refusals, and that
+# no token is printed. Needs bash, git, yq and python3.
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -189,23 +189,29 @@ for r in alpha beta factory; do
     || fail "$r: the import did not ask for everything: $(cat "$state/migrate-$r.json")"
   [ -e "$state/protected-$r" ] || fail "$r: protections not applied"
 done
-# Private: every branch and tag; public: the default branch and the tags only.
-[ "$(yq -p json -oy '.[0].branch_filter' "$state/mirrors-alpha.json")" = "" ] || fail "private mirror with a filter"
-[ "$(yq -p json -oy '.[0].branch_filter' "$state/mirrors-factory.json")" = main ] || fail "public mirror without the filter"
+# Every branch and tag, private or public: no branch filter.
+for r in alpha factory; do
+  [ "$(yq -p json -oy '.[0].branch_filter' "$state/mirrors-$r.json")" = "" ] || fail "$r: mirror with a branch filter"
+done
 [ "$(yq -p json -oy '.[0].sync_on_commit' "$state/mirrors-alpha.json")" = true ] || fail "mirror not synced on push"
 [ "$(refs "$state/forge/example/alpha.git")" = "$(refs "$state/github/acme/alpha.git")" ] || fail "alpha: GitHub differs"
 grep -q 'alpha: imported' "$work/out1" || fail "no summary line for alpha"
 grep -q 'push mirror of every branch and tag, synced' "$work/out1" || fail "summary: private mirror"
-grep -q 'push mirror of main and the tags' "$work/out1" || fail "summary: public mirror"
+[ "$(refs "$state/forge/example/factory.git")" = "$(refs "$state/github/acme/factory.git")" ] || fail "factory: GitHub differs"
+git --git-dir="$state/github/acme/factory.git" rev-parse --verify -q refs/heads/feat/1-thing >/dev/null \
+  || fail "the public mirror lacks a branch"
 grep -q 'none: the GitHub plan has no rulesets on private repositories' "$work/out1" || fail "summary: private ruleset"
 grep -q "move the CI of alpha to .forgejo/workflows/" "$work/out1" || fail "next: CI"
-grep -q 'add it to requiredChecks.repositories' "$work/out1" || { cat "$work/out1"; fail "next: required checks of the public repository"; }
 no_token_printed "$work/out1"
 
 # 5. Again: each repository is already on the forge and is not touched.
+# A push mirror with the branch filter of an earlier version: the next action is to resync it.
+yq -i -p json -oj '.[0].branch_filter = "main"' "$state/mirrors-alpha.json"
 cp "$state/calls.log" "$work/calls-before"
 run alpha </dev/null >"$work/out2" 2>&1 || { cat "$work/out2"; fail "the second run failed"; }
 grep -q 'alpha: already on the forge, not touched' "$work/out2" || fail "second run: $(cat "$work/out2")"
+grep -q 'branch filter main' "$work/out2" || fail "the branch filter is not reported: $(cat "$work/out2")"
+grep -q 'technocomplex forge migrate alpha --resync' "$work/out2" || fail "no next action for the branch filter"
 if diff "$work/calls-before" "$state/calls.log" | grep -E '^> (POST|PUT|DELETE)'; then fail "the second run changed something"; fi
 
 # 6. The ruleset in place: nothing more to write.
@@ -244,16 +250,35 @@ grep -q 'Not started: factory' "$work/out7" || fail "the run went on after a fai
 git --git-dir="$state/github/acme/alpha.git" rev-parse --verify -q refs/heads/fix/3-on-github >/dev/null || fail "GitHub's branch was erased"
 no_token_printed "$work/out7"
 
-# 10. A Forgejo that drops the branch filter of a public mirror: the mirror is deleted before any
-# push, and the run fails.
+# 10. A public repository imported on the forge whose run failed before its mirror, its mirror
+# rulesets written by hand since: --resync, without the admin token, imports
+# it again and mirrors every branch and tag.
 seed gamma public
 printf 'github:\n  owner: acme\nrepositories: [gamma]\n' >"$instance/values/forge-config/mirrors.yaml"
-touch "$state/drop-branch-filter"
-if printf "%s\n" "$admin_token" | run gamma >"$work/out8" 2>&1; then fail "a public mirror without its branch filter was accepted"; fi
-grep -q 'created with the branch filter' "$work/out8" || fail "branch filter: $(cat "$work/out8")"
-[ "$(yq -p json -oy 'length' "$state/mirrors-gamma.json")" = 0 ] || fail "the unfiltered mirror was left"
-if grep -q 'POST /api/v1/repos/example/gamma/push_mirrors-sync' "$state/calls.log"; then
-  fail "the unfiltered mirror pushed"
-fi
-grep -q 'gamma: FAILED: the push mirror was created with the branch filter' "$work/out8" || fail "summary: $(cat "$work/out8")"
+echo '[{"id": 7, "name": "main: required checks", "target": "branch", "enforcement": "active", "rules": [{"type": "required_status_checks"}]}]' \
+  >"$state/rulesets-gamma.json"
+if run gamma </dev/null >"$work/out8" 2>&1; then fail "gamma moved without its ruleset"; fi
+[ -d "$state/forge/example/gamma.git" ] || fail "gamma was not imported"
+[ ! -s "$state/mirrors-gamma.json" ] || [ "$(yq -p json -oy 'length' "$state/mirrors-gamma.json")" = 0 ] \
+  || fail "gamma: a mirror before its ruleset"
+# The mirror's rulesets, written by hand (GitHub answers no actor_id for OrganizationAdmin).
+cat >"$state/rulesets-gamma.json" <<'EOF'
+[{"id": 21, "name": "Mirror: only the mirror identity pushes branches", "target": "branch", "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}},
+  "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+  "bypass_actors": [{"actor_type": "OrganizationAdmin", "actor_id": null, "bypass_mode": "always"}]},
+ {"id": 22, "name": "Mirror: only the mirror identity pushes tags", "target": "tag", "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}},
+  "rules": [{"type": "creation"}, {"type": "update"}, {"type": "deletion"}, {"type": "non_fast_forward"}],
+  "bypass_actors": [{"actor_type": "OrganizationAdmin", "actor_id": null, "bypass_mode": "always"}]}]
+EOF
+cp "$state/calls.log" "$work/calls-before"
+run gamma --resync </dev/null >"$work/out9" 2>&1 || { cat "$work/out9"; fail "the resync of gamma failed"; }
+grep -q 'deleting it to import it again' "$work/out9" || fail "gamma was not imported again: $(cat "$work/out9")"
+grep -q 'in place: only the mirror identity pushes' "$work/out9" || fail "gamma: rulesets not seen in place: $(cat "$work/out9")"
+if diff "$work/calls-before" "$state/calls.log" | grep -E '^> (POST|PUT|DELETE) /gh/'; then fail "gamma: a ruleset was written"; fi
+[ "$(yq -p json -oy '.[0].branch_filter' "$state/mirrors-gamma.json")" = "" ] || fail "gamma: mirror with a branch filter"
+[ "$(refs "$state/forge/example/gamma.git")" = "$(refs "$state/github/acme/gamma.git")" ] || fail "gamma: GitHub differs"
+grep -q 'push mirror of every branch and tag, synced' "$work/out9" || fail "gamma summary: $(cat "$work/out9")"
+no_token_printed "$work/out9"
 echo "forge-migrate: all tests passed"

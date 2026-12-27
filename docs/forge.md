@@ -282,12 +282,10 @@ For each repository, the command, which stops at the first failure:
    private repositories: there the mirror token is the only write access, and the agents' GitHub
    Apps go at step 14.
 3. **Sets up its push mirror** to GitHub, with the mirrors' token, on every push and every hour:
-   - a **private** GitHub repository gets every branch and tag;
-   - a **public** one gets the default branch and the tags only: Forgejo's branch filter keeps every
-     other branch off GitHub (Forgejo's push mirror always pushes every tag). The default branch takes
-     only merged pull requests, whose secret scan is a required check once the repository is in
-     `requiredChecks.repositories`, and only the owners and the release job push tags (owner,
-     2026-12-28: the built-in push mirror with its branch filter rather than a publication job).
+   every branch and tag, whether the GitHub repository is public or private (owner, 2026-12-28: a
+   public repository is simply public, as it was on GitHub; no branch filter). A repository moved
+   by an earlier version, whose mirror has a branch filter, is reported with the next action
+   `--resync`, which replaces its mirror.
 
    A push mirror force-updates GitHub's refs, so it is set up only when GitHub has nothing the forge
    lacks (a branch or a commit pushed to GitHub after the import): the command stops and says which.
