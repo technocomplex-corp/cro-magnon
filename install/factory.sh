@@ -3,10 +3,14 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/main/install/factory.sh \
 #     | bash -s -- [--instance-file PATH] [--instance-repository URL]... [--kubeconfig PATH] [--context NAME]
+#                  [--kubeconfig-secret-domain URL --kubeconfig-secret-project ID
+#                   [--kubeconfig-secret-environment SLUG] [--kubeconfig-secret-key NAME]]
 #
-# The options only fill the config file the installer writes when there is none: they name the
-# instance (a local clone, or the repositories to clone) and the cluster. A lone argument is an
-# instance repository, as for the former `factory` installer.
+# The options fill the config file the installer writes when there is none: they name the
+# instance (a local clone, or the repositories to clone) and the cluster's kubeconfig (a file, or
+# the Infisical project that holds it). A lone argument is an instance repository, as for the
+# former `factory` installer. An existing config file is kept, except that the kubeconfig-secret
+# options add their kubeconfigSecret block to one that has none.
 #
 # It installs nothing on the host: it checks the prerequisites (git, Docker, access to
 # ai-factory) and stops with what to do when one is missing. Then it clones ai-factory, which
@@ -38,7 +42,10 @@ OLD_LAUNCHER_MARKER='# Launcher written by the factory installer (cro-magnon ins
 usage() {
   cat <<'EOF'
 Usage: install/factory.sh [--instance-file PATH] [--instance-repository URL]...
-                          [--kubeconfig PATH] [--context NAME] [INSTANCE_REPOSITORY]
+                          [--kubeconfig PATH] [--context NAME]
+                          [--kubeconfig-secret-domain URL --kubeconfig-secret-project ID
+                           [--kubeconfig-secret-environment SLUG] [--kubeconfig-secret-key NAME]]
+                          [INSTANCE_REPOSITORY]
 
 Installs or updates technocomplex, the factory command:
   - clones ai-factory into ~/.local/share/technocomplex/<repo name>, or updates it with
@@ -46,7 +53,9 @@ Installs or updates technocomplex, the factory command:
   - writes the launcher ~/.local/bin/technocomplex;
   - writes the config file ${XDG_CONFIG_HOME:-~/.config}/technocomplex/config.yaml when none
     exists, with the options given here (INSTANCE_REPOSITORY is one more
-    --instance-repository); an existing config file is kept as it is.
+    --instance-repository); an existing config file is kept as it is, except that the
+    --kubeconfig-secret-* options add the kubeconfigSecret block (the cluster's kubeconfig read
+    from that Infisical project) to one that has none.
 
 Example:
   curl -fsSL https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/main/install/factory.sh \
@@ -239,12 +248,40 @@ yaml_string() {
   printf '"%s"' "$value"
 }
 
-# Writes the config file when none exists; an existing one is kept as it is.
+# The kubeconfigSecret block of the config file, from the ks_* options.
+ks_domain='' ks_project='' ks_environment='' ks_key=''
+kubeconfig_secret_block() {
+  printf "# The cluster's kubeconfig, read from this Infisical project with your own login, kept on this\n"
+  printf '# machine between runs (technocomplex logout ends it). It replaces kubeconfig.\n'
+  printf 'kubeconfigSecret:\n'
+  printf '  domain: %s\n' "$(yaml_string "$ks_domain")"
+  printf '  projectId: %s\n' "$(yaml_string "$ks_project")"
+  if [ -n "$ks_environment" ]; then printf '  environment: %s\n' "$(yaml_string "$ks_environment")"; fi
+  if [ -n "$ks_key" ]; then printf '  key: %s\n' "$(yaml_string "$ks_key")"; fi
+}
+
+# Writes the config file when none exists. An existing one is kept as it is, except that the
+# kubeconfigSecret block is added to one that has none (its kubeconfig line, if any, commented out).
 write_config() {
   local file=$1 instance_file=$2 repositories=$3 kubeconfig=$4 context=$5 tmp repo
   if [ -e "$file" ]; then
     if [ -n "$instance_file$repositories$kubeconfig$context" ]; then
       warn "$file exists and is kept as it is: the options given here are not written to it. Edit it, or give the options to technocomplex itself."
+    fi
+    if [ -n "$ks_project" ]; then
+      if grep -q '^kubeconfigSecret:' "$file"; then
+        warn "$file already has a kubeconfigSecret block: it is kept as it is."
+      else
+        tmp=$(mktemp "$(dirname "$file")/.config.XXXXXX")
+        {
+          sed 's/^kubeconfig:/# kubeconfig (replaced by kubeconfigSecret below):/' "$file"
+          kubeconfig_secret_block
+        } >"$tmp"
+        chmod 644 "$tmp"
+        mv "$tmp" "$file"
+        info "Config file updated: $file (kubeconfigSecret added: the kubeconfig is read from Infisical)"
+        return 0
+      fi
     fi
     info "Config file kept: $file"
     return 0
@@ -277,8 +314,10 @@ EOF
       printf '  #   - https://forge.example.com/<org>/<instance-repo>.git\n'
     fi
     # shellcheck disable=SC2016 # Written as is.
-    printf '# The kubeconfig of the cluster (default: $KUBECONFIG, else ~/.kube/config).\n'
-    if [ -n "$kubeconfig" ]; then
+    printf '# The kubeconfig of the cluster (default: $KUBECONFIG, else ~/.kube/config), or kubeconfigSecret.\n'
+    if [ -n "$ks_project" ]; then
+      kubeconfig_secret_block
+    elif [ -n "$kubeconfig" ]; then
       printf 'kubeconfig: %s\n' "$(yaml_string "$kubeconfig")"
     else
       printf '# kubeconfig: ~/.kube/config\n'
@@ -325,7 +364,8 @@ main() {
         usage
         return 0
         ;;
-      --instance-file | --instance-repository | --kubeconfig | --context)
+      --instance-file | --instance-repository | --kubeconfig | --context | --kubeconfig-secret-domain | \
+        --kubeconfig-secret-project | --kubeconfig-secret-environment | --kubeconfig-secret-key)
         if [ "$#" -lt 2 ] || [ -z "$2" ]; then
           usage >&2
           die "$1 needs a value."
@@ -336,6 +376,10 @@ main() {
 }$2" ;;
           --kubeconfig) kubeconfig=$(absolute_path "$2") ;;
           --context) context=$2 ;;
+          --kubeconfig-secret-domain) ks_domain=$2 ;;
+          --kubeconfig-secret-project) ks_project=$2 ;;
+          --kubeconfig-secret-environment) ks_environment=$2 ;;
+          --kubeconfig-secret-key) ks_key=$2 ;;
         esac
         shift 2
         ;;
@@ -350,6 +394,13 @@ main() {
         ;;
     esac
   done
+  if [ -n "$ks_domain$ks_environment$ks_key" ] && [ -z "$ks_project" ]; then
+    die "the --kubeconfig-secret-* options need --kubeconfig-secret-project."
+  fi
+  if [ -n "$ks_project" ]; then
+    [ -n "$ks_domain" ] || die "--kubeconfig-secret-project needs --kubeconfig-secret-domain (the Infisical instance)."
+    [ -z "$kubeconfig" ] || die "give --kubeconfig or the --kubeconfig-secret-* options, not both."
+  fi
   [ -n "${HOME:-}" ] || die "HOME is not set."
   repo=${TECHNOCOMPLEX_REPO:-$DEFAULT_REPO}
   name=$(repo_name "$repo")

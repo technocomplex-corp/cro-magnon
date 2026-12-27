@@ -39,7 +39,12 @@ Step 7 of the migration. In this order:
    `s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>/forgejo`; the first backup creates
    it.
 3. **The secrets**, in the secret store (Infisical, project of the platform), under the keys of
-   [Secrets](#secrets). Copy each one marked so in the owner's password manager.
+   [Secrets](#secrets). `technocomplex forge init` does this step, waits for the forge and issues
+   its tokens ([factory command](factory-command.md#technocomplex-forge-init)); by itself,
+   `technocomplex forge-secrets` generates them and writes the missing ones
+   with the owner's own Infisical login, asking only for the bucket and its token
+   ([factory command](factory-command.md#technocomplex-forge-secrets)). Copy each one marked so in
+   the owner's password manager (`technocomplex forge-secrets --show`).
 4. **The platform store**: its `conditions` (instance values of `secret-stores`) must list the
    namespaces `forgejo`, `forgejo-runner`, `buildkit` and `renovate`, or their ExternalSecrets
    cannot read it.
@@ -56,7 +61,9 @@ Step 7 of the migration. In this order:
    root application (see [values-contract.md](values-contract.md#root-application-patch)).
    `forge-config` and `renovate` wait for step 8 ([turn the accounts on](#turn-the-accounts-on)).
 8. **Check**: run a backup (`technocomplex backup`, or [by hand](#backup)), then a restore
-   test, before any repository moves. Both alerts clear once each has succeeded once.
+   test, before any repository moves. Both alerts clear once each has succeeded once. *Not for now
+   (owner, 2026-12-28): the forge has no backup until K8up comes, in a transformation of its own;
+   `forge-backup` stays off and `technocomplex forge init` neither needs nor checks it.*
 
 ## Secrets
 
@@ -183,7 +190,7 @@ Step 8 of the migration, once the forge runs (step 7):
    repository's CI runs on the forge (each repository is added once its CI runs there).
 2. **Turn it on**: the Helm parameter `applications.forge-config.enabled=true` on the root
    application. The first run creates the organization, the accounts and the teams.
-3. **The tokens**, with the instance's own command ([tokens](#tokens)), then `renovate` can be
+3. **The tokens**, with `technocomplex forge-accounts` ([tokens](#tokens)), then `renovate` can be
    turned on.
 
 A run now (what `technocomplex` will do):
@@ -201,10 +208,10 @@ when no run succeeded for an hour.
 The cluster's identity only reads the secret store, so the tokens are issued from the owner's
 machine: [`scripts/forge/forge-tokens.py`](../scripts/forge/forge-tokens.py) issues the token
 of each role it is given, with the scopes of the table above, through Forgejo's API with the local
-admin, and writes each one to a file of a directory the caller gives, never to its output. The
-instance's command runs it, with Forgejo's API reached through `kubectl port-forward`, and stores
-each token in the store with the owner's own login, asking only for the tokens the store does not
-have. Each account has one token, named `factory`: issuing it again replaces it.
+admin, and writes each one to a file of a directory the caller gives, never to its output.
+`technocomplex forge-accounts` runs it, with Forgejo's API reached through `kubectl port-forward`,
+and stores each token in the store with the owner's own login, asking only for the tokens the store
+does not have ([factory command](factory-command.md#technocomplex-forge-accounts)). Each account has one token, named `factory`: issuing it again replaces it.
 
 | Role | Store key | Store |
 | --- | --- | --- |
@@ -271,9 +278,9 @@ driver:
 
 [`scripts/forge/buildkit-certs.sh`](../scripts/forge/buildkit-certs.sh) generates a CA, the
 server certificate (for `buildkit.buildkit.svc`) and the runner's client certificate, valid five
-years. The owner runs it once, on their machine, puts the files in the store under the keys it
-prints, keeps `ca-key.pem` in the password manager, and deletes the directory. To renew: run it
-again, replace the five values, restart BuildKit's pod.
+years. `technocomplex forge-secrets` runs it and puts the five files in the store under their keys;
+`ca-key.pem` is not kept, since it only signs new certificates. To renew: generate the five again
+(`technocomplex forge-secrets --replace BUILDKIT`), then restart BuildKit's pod.
 
 ### BuildKit on Talos
 
@@ -442,8 +449,9 @@ these subcommands drive what this package ships:
   `forge-config`.
 - `forge-config`: create a Job `forge-config-manual-<timestamp>` from the CronJob `forge-config`
   and follow its logs ([accounts and protections](#accounts-and-protections)).
-- `install`: issue Argo CD's token with `scripts/forge/forge-tokens.py argocd` (step 11); and the
-  owner's command that stores the other tokens ([tokens](#tokens)) moves here from the instance.
+- `install`: issue Argo CD's token with `scripts/forge/forge-tokens.py argocd` (step 11). The
+  owner's commands that store the forge's secrets and the other tokens are already here:
+  `forge-secrets` and `forge-accounts` ([tokens](#tokens)).
 
 ## Tests
 

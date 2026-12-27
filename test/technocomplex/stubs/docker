@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stub of docker for the technocomplex tests: `run` runs the command on the host instead of in
-# the toolbox (technocomplex mounts host paths at the same path, so they mean the same thing),
-# with the --env and --workdir options applied. Images are names in $STUB_STATE/images.
+# the toolbox, with the --env and --workdir options applied, and the destination of each --mount
+# mapped back to its host path. Images are names in $STUB_STATE/images.
 # Every call is logged to $STUB_STATE/docker.log.
 set -euo pipefail
 printf '%s\n' "$*" >>"$STUB_STATE/docker.log"
@@ -26,12 +26,19 @@ case $1 in
     esac ;;
   run)
     shift
-    envs=() workdir=''
+    envs=() workdir='' srcs=() dsts=()
     while [ "$#" -gt 0 ]; do
       case $1 in
         --env) envs+=("$2"); shift 2 ;;
         --workdir) workdir=$2; shift 2 ;;
-        --user | --network | --cap-drop | --security-opt | --mount | --tmpfs) shift 2 ;;
+        --mount)
+          # A mount at another path than its source: its destination is mapped back to the
+          # source in the command and the environment below.
+          src=${2#*src=}; src=${src%%,*}
+          dst=${2#*dst=}; dst=${dst%%,*}
+          if [ "$src" != "$dst" ]; then srcs+=("$src"); dsts+=("$dst"); fi
+          shift 2 ;;
+        --user | --network | --cap-drop | --security-opt | --tmpfs) shift 2 ;;
         --rm | --init | --interactive | --tty) shift ;;
         -*) echo "docker stub: unknown option $1" >&2; exit 125 ;;
         *) break ;;
@@ -39,7 +46,20 @@ case $1 in
     done
     grep -qxF "$1" "$images" || { echo "docker stub: no image $1" >&2; exit 125; }
     shift
-    [ -z "$workdir" ] || cd "$workdir"
-    exec env "${envs[@]}" "$@" ;;
+    map() { # a path of the container -> the host path
+      local value=$1 i
+      for i in "${!dsts[@]}"; do
+        case $value in
+          "${dsts[i]}" | "${dsts[i]}"/*) value=${srcs[i]}${value#"${dsts[i]}"} ;;
+          *="${dsts[i]}" | *="${dsts[i]}"/*) value=${value%%=*}=${srcs[i]}${value#*="${dsts[i]}"} ;;
+        esac
+      done
+      printf '%s' "$value"
+    }
+    args=()
+    for arg in "$@"; do args+=("$(map "$arg")"); done
+    for i in "${!envs[@]}"; do envs[i]=$(map "${envs[i]}"); done
+    [ -z "$workdir" ] || cd "$(map "$workdir")"
+    exec env "${envs[@]}" "${args[@]}" ;;
   *) echo "docker stub: unknown command $1" >&2; exit 1 ;;
 esac

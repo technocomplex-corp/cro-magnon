@@ -18,11 +18,13 @@ On a machine with bash, git and Docker:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/main/install/factory.sh \
-  | bash -s -- --instance-file ~/src/<instance-repo>/factory.yaml --context <context>
+  | bash -s -- --instance-file ~/src/<instance-repo>/factory.yaml \
+      --kubeconfig-secret-domain https://infisical.example.com --kubeconfig-secret-project <project ID>
 ```
 
-The options are optional: they only fill the config file the installer writes when there is none
-(see [Configuration](#configuration)). Then, from any directory:
+The options are optional: they fill the config file the installer writes when there is none (see
+[Configuration](#configuration)); on an existing config file, only the `--kubeconfig-secret-*`
+options act, adding their `kubeconfigSecret` block when it has none. Then, from any directory:
 
 ```sh
 technocomplex doctor
@@ -76,11 +78,26 @@ kubeconfig: ~/.kube/config
 context: example
 ```
 
+Or, instead of `kubeconfig`, the Infisical project that holds the cluster's kubeconfig (for the
+owner's installation, the project of the cluster credentials that the cluster repository writes):
+
+```yaml
+kubeconfigSecret:
+  domain: https://infisical.example.com
+  projectId: <project ID>                   # Project Settings > Project ID in Infisical
+  environment: prod                          # the default
+  key: KUBECONFIG                            # the default
+```
+
 | Key | Option | Default |
 | --- | --- | --- |
 | `instance.file` | `--instance-file PATH` | none: `instance.repositories` is used |
 | `instance.repositories` | `--instance-repository URL`, repeated; replaces the whole list | none |
 | `kubeconfig` | `--kubeconfig PATH` | the first file of `$KUBECONFIG`, else `~/.kube/config` |
+| `kubeconfigSecret.projectId` | `--kubeconfig-secret-project ID` | none: the kubeconfig is a file |
+| `kubeconfigSecret.domain` | `--kubeconfig-secret-domain URL` | none (required with the project) |
+| `kubeconfigSecret.environment` | `--kubeconfig-secret-environment SLUG` | `prod` |
+| `kubeconfigSecret.key` | `--kubeconfig-secret-key NAME` | `KUBECONFIG` |
 | `context` | `--context NAME` | the kubeconfig's current context |
 | (the file itself) | `--config PATH` | `${XDG_CONFIG_HOME:-~/.config}/technocomplex/config.yaml`, when it exists |
 
@@ -90,6 +107,19 @@ home directory and a relative path is relative to the config file's directory; i
 relative path is relative to the current directory. Unknown keys and wrong types are errors. The
 kubeconfig must embed its certificates and keys (the usual case): only the kubeconfig file itself
 is mounted in the toolbox.
+
+**The kubeconfig from Infisical**: with `kubeconfigSecret`, the command reads the kubeconfig in
+the toolbox with your own Infisical login, into the toolbox's `/tmp`, a tmpfs: no file on the host,
+nothing to decrypt. `--kubeconfig` still wins over it, and a config file may not set both
+`kubeconfig` and `kubeconfigSecret`.
+
+**The Infisical session** is kept on this machine, as the cluster repository's recipes keep theirs:
+the login (browser or not, asked in the terminal) is stored in
+`${XDG_STATE_HOME:-~/.local/state}/technocomplex/infisical` (mode 0700, never in a repository or
+the image) and reused while it is valid, by every command that reads Infisical (the kubeconfig,
+`forge init`, `forge-secrets`, `forge-accounts`). Only the session is kept there: the CLI's
+encrypted backup of what it read stays on the tmpfs. `technocomplex logout` revokes it on the
+server and removes the directory.
 
 `instance.file` takes precedence over `instance.repositories`: the instance repository is the
 root of the Git clone that holds it. Until the instance has a `factory.yaml` (step 3 of the
@@ -103,6 +133,11 @@ its `bootstrap/` and `values/`.
 | `technocomplex doctor` | Checks bash, git, Docker and the toolbox image (built when missing), the configuration, the instance repository (local clone, or a readable repository) and whether the Kubernetes API answers. Changes nothing else. Exits non-zero when a required item is missing |
 | `technocomplex install [--dry-run] [--wait-timeout SECONDS]` | Installs the factory on the cluster, or completes an existing installation: see below |
 | `technocomplex update` | Updates the command: `git pull --ff-only` of its ai-factory clone (refuses on local changes or a divergence, warns about local commits), then rebuilds the toolbox image if it changed |
+| `technocomplex status` | The state of the factory and of its forge in a few lines: see below |
+| `technocomplex forge init [--timeout SECONDS]` | Brings the forge from turned on to running with its secrets and tokens, in one guided run: see below |
+| `technocomplex logout` | Ends the Infisical session kept on this machine |
+| `technocomplex forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]`, `--show` | Generates the forge's secrets and writes the missing ones to the secret store, with the owner's own Infisical login: see below |
+| `technocomplex forge-accounts [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate and stores them, with the GitHub tokens the owner types: see below |
 | `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write, the kubeconfig read-only |
 | `technocomplex help` | The usage |
 
@@ -140,13 +175,105 @@ nothing; it never asks for the age key.
 
 `factory.yaml` is not validated yet: ai-factory ships its schema in step 3 of the migration.
 
+### technocomplex status
+
+Reads only, and prints a few lines: whether the Kubernetes API answers; the Argo CD Applications
+(how many, and those not Synced and Healthy); and when the forge is on, the health of its
+Applications, its runner (a pod waiting for a job or running one, and when its last job ended),
+when the accounts were last applied (`forge-config`), and `Backup: not set up` (no forge backup for
+now, owner, 2026-12-28). It exits non-zero when an Application is not Synced and Healthy.
+
+```text
+Cluster:      the Kubernetes API answers (context example)
+Applications: 24, all Synced and Healthy
+Forge:        forgejo Healthy, runner Healthy, buildkit Healthy
+Runner:       connected, a pod is waiting for a job or running one (last job ended 30m ago)
+Accounts:     last applied 5m ago
+Backup:       not set up
+```
+
+### technocomplex forge init
+
+The one command of the owner for the forge, once it is turned on in the instance repository. In
+order, each step skipped when it is already done, so running it again only does what is left:
+
+1. **Secrets**: `forge-secrets --without-backup`, which generates and writes the forge's secrets
+   that are missing from the store; it asks nothing but the Infisical login when no session is
+   kept. The backup's keys are left out: the forge has no backup for now (owner, 2026-12-28; K8up
+   comes later, in a transformation of its own).
+2. **The forge running**: the ExternalSecrets of the forge's namespaces are refreshed, so that new
+   secrets are read now rather than at their next refresh; then it waits (`--timeout`, 1800 seconds
+   by default) until the Applications `forgejo`, `buildkit` and `forgejo-runner` are Synced and
+   Healthy.
+3. **Tokens**: `forge-accounts`, which issues the forge tokens that are missing, once the accounts
+   are turned on (the Application `forge-config`); skipped before that. It asks for the GitHub
+   tokens of the mirrors and of Renovate when they are missing (Enter skips them).
+
+It ends with a short summary: what is done, what was skipped, what failed, and the one next action
+(for example: turn the forge on in the instance repository, then run it again).
+
+### technocomplex forge-secrets
+
+Generates the forge's secrets ([forge](forge.md#secrets)) and writes them to the Infisical project
+of the platform store, with the owner's own Infisical login (a browser login that answers on
+`127.0.0.1` of this machine; the session stays in the container). The Infisical instance, project
+and environment come from the instance repository's `values/secret-stores/values.yaml` (store
+`platform`; `factory.yaml` from step 3 of the migration).
+
+- **Generated**: `FORGEJO_ADMIN_USERNAME` (`forge-admin` by default, `--admin-username` otherwise;
+  Forgejo reserves `admin`), `FORGEJO_ADMIN_PASSWORD`, `FORGEJO_SECRET_KEY`,
+  `FORGEJO_RUNNER_SECRET` (40 hexadecimal characters), `FORGE_BACKUP_RESTIC_PASSWORD`, and the five
+  `BUILDKIT_*` certificates and keys from
+  [`scripts/forge/buildkit-certs.sh`](../scripts/forge/buildkit-certs.sh) of the same clone
+  (`ca-key.pem` is not kept).
+- **Asked** (not shown): the S3 API URL of the R2 bucket and its token, written as
+  `FORGE_BACKUP_RESTIC_REPOSITORY` (`s3:<URL>/forgejo`), `FORGE_BACKUP_ACCESS_KEY_ID` and
+  `FORGE_BACKUP_SECRET_ACCESS_KEY`. An empty answer skips them for now. `--without-backup` leaves
+  out every backup key (these three and `FORGE_BACKUP_RESTIC_PASSWORD`): neither generated nor
+  asked; `forge init` passes it.
+
+It writes **only the keys that are missing**: `--replace NAME` writes one again (a key above,
+`BUILDKIT` for the five certificates, `R2` for the three bucket values); replacing
+`FORGEJO_SECRET_KEY` or `FORGE_BACKUP_RESTIC_PASSWORD` asks for a typed confirmation, since the
+running forge or the existing snapshots depend on them. A group present in part (some `BUILDKIT_*`
+or R2 keys) stops it. It never prints a value: it lists the keys to copy into the password manager
+and shows them once if asked (`--show` shows them later, then clears the screen).
+
+### technocomplex forge-accounts
+
+Issues the forge tokens of the accounts that the `forge-config` package creates
+([tokens](forge.md#tokens)), with
+[`scripts/forge/forge-tokens.py`](../scripts/forge/forge-tokens.py) of the same clone, through
+Forgejo's API reached with `kubectl port-forward` (the kubeconfig and context of the
+[configuration](#configuration)) as the forge's admin, whose login it reads from the platform
+project (written by `forge-secrets`). It writes, with the owner's own Infisical login:
+
+| Key | Infisical project |
+| --- | --- |
+| `FORGE_DEV_TOKEN` | `agents-dev` of the instance's `values/forge-config/tokens.yaml` |
+| `FORGE_OPS_TOKEN` | `agents-ops` of the same file |
+| `RENOVATE_FORGE_TOKEN`, `FORGE_MIRROR_GITHUB_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | the platform store's |
+
+The two GitHub tokens are created by the owner on GitHub and typed here (not shown; an empty answer
+skips them), before any forge token is issued. Account names come from the instance's
+`values/forge-config/values.yaml` (`accounts.<role>.username`), the package's defaults otherwise.
+It writes **only what is missing**: `--replace NAME` issues or asks one again (`dev`, `ops`,
+`renovate`, `MIRROR`, `RENOVATE_GITHUB`); issuing a forge token again revokes the previous one at
+once. Without a readable kubeconfig, only the GitHub tokens are written. It never prints a value.
+
+Both commands run in the toolbox with `/tmp` (its `HOME`) on a tmpfs, so the session and every
+value stay in memory; the instance repository, the ai-factory clone and the kubeconfig are mounted
+read-only under `/run/technocomplex/`.
+
 ## Toolbox
 
-Every tool (kubectl, helm, yq, git, sops, age) runs in the toolbox image,
+Every tool (kubectl, helm, yq, git, sops, age, the Infisical CLI, openssl, python3) runs in the
+toolbox image,
 [`technocomplex/toolbox/Dockerfile`](../technocomplex/toolbox/Dockerfile), built locally on first
 use and never pushed to a registry. Its tag is a hash of `technocomplex/toolbox/`, so a change
 there rebuilds it. It runs as your user, with the host network (LAN and VPN routes), no
-capabilities, and only the paths a command needs mounted, at the same path as on the host.
+capabilities, and only the paths a command needs mounted, at the same path as on the host (under
+`/run/technocomplex/` for `forge-secrets` and `forge-accounts`).
 Renovate updates the pinned versions.
 
 ## Test
@@ -160,10 +287,21 @@ Renovate updates the pinned versions.
   and the launcher. It needs git, yq, kubectl and helm on the host (for `kustomize` and `template`
   only). The `technocomplex` workflow runs it, with shellcheck, hadolint and a build of the toolbox
   image; no job reaches a cluster.
+- [`test/technocomplex/forge-init.sh`](../test/technocomplex/forge-init.sh) runs `forge init` and
+  `status` against a fake cluster (a kubectl stub answering from JSON files), with stubs of the two
+  scripts below: the steps, what is skipped, the summary and the lines of `status`.
+- [`test/technocomplex/forge-secrets.sh`](../test/technocomplex/forge-secrets.sh) and
+  [`test/technocomplex/forge-accounts.sh`](../test/technocomplex/forge-accounts.sh) run the two
+  scripts against a stubbed Infisical CLI and API (and, for the tokens, a fake Forgejo API behind a
+  stubbed `kubectl port-forward`), with a test instance: what is written where, only what is
+  missing, and no value printed. They need yq, openssl and python3.
 
 ```sh
 test/install/factory.sh
 test/technocomplex/command.sh
+test/technocomplex/forge-init.sh
+test/technocomplex/forge-secrets.sh
+test/technocomplex/forge-accounts.sh
 ```
 
 To try `install` on a real cluster, start with `technocomplex install --dry-run`.

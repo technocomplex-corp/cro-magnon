@@ -63,6 +63,8 @@ curl -fsSL https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/main/
   | bash -s -- --instance-file ~/src/<instance-repo>/factory.yaml --context <context>
 technocomplex doctor
 technocomplex install --dry-run
+technocomplex status        # the factory and its forge in a few lines
+technocomplex forge init    # the forge's secrets and tokens, once the forge is turned on
 ```
 
 Run the installer again, or `technocomplex update`, to update it. See

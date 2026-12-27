@@ -21,7 +21,9 @@ export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 # The defaults of HOME, not those of the machine running the test (CI runners set some).
-unset XDG_CONFIG_HOME KUBECONFIG
+unset XDG_CONFIG_HOME KUBECONFIG XDG_STATE_HOME
+# The docker stub runs the toolbox scripts on the host, whose /tmp is no tmpfs.
+export TECHNOCOMPLEX_TEST=1
 REAL_KUBECTL=$(command -v kubectl) REAL_HELM=$(command -v helm)
 export REAL_KUBECTL REAL_HELM
 
@@ -297,6 +299,95 @@ if tc install --config "$work/empty.yaml" --instance-repository "$work/instance.
 expect "Instance: $work/instance.git"
 expect "the Kubernetes API does not answer"
 rm "$STUB_CLUSTER/down"
+
+echo "==> forge-secrets and forge-accounts run their script with the instance and this clone"
+# The scripts themselves are tested by forge-secrets.sh and forge-accounts.sh; here, only how
+# technocomplex runs them: fixed paths in the toolbox, mapped back by the docker stub.
+if tc forge-secrets </dev/null >"$out" 2>&1; then fail "forge-secrets ran without the store settings"; fi
+expect "the instance repository has no values/secret-stores/values.yaml"
+mkdir -p "$instance/values/secret-stores"
+printf 'infisical:\n  hostAPI: https://infisical.example.com\n' >"$instance/values/secret-stores/values.yaml"
+if tc forge-secrets --bogus </dev/null >"$out" 2>&1; then fail "forge-secrets accepted --bogus"; fi
+expect "usage: technocomplex forge-secrets"
+if tc forge-accounts </dev/null >"$out" 2>&1; then fail "forge-accounts ran without tokens.yaml"; fi
+expect "the instance repository has no values/forge-config/tokens.yaml"
+run_line=$(grep '^run ' "$STUB_STATE/docker.log" | tail -n 1)
+for part in "dst=/run/technocomplex/instance,readonly" "dst=/run/technocomplex/ai-factory,readonly" \
+  "src=$work/kubeconfig,dst=/run/technocomplex/kubeconfig,readonly" "KUBECONFIG=/run/technocomplex/kubeconfig" \
+  "TECHNOCOMPLEX_CONTEXT=test" "--tmpfs /tmp:" \
+  "/run/technocomplex/ai-factory/technocomplex/scripts/forge-accounts.sh /run/technocomplex/instance /run/technocomplex/ai-factory"; do
+  grep -qF -- "$part" <<<"$run_line" || fail "forge-accounts: docker run lacks $part: $run_line"
+done
+tc forge-accounts --kubeconfig "$work/missing" </dev/null >"$out" 2>&1 || true
+expect "No readable kubeconfig at $work/missing"
+rm -rf "$instance/values/secret-stores"
+
+echo "==> the kubeconfig read from Infisical, with the session kept on this machine"
+session=$home/.local/state/technocomplex/infisical
+printf '# from-infisical\napiVersion: v1\nkind: Config\n' >"$STUB_STATE/kubeconfig-from-infisical"
+cat >"$work/infisical-config.yaml" <<EOF
+instance:
+  file: $instance/factory.yaml
+kubeconfigSecret:
+  domain: https://infisical.example.com
+  projectId: test-project
+context: test
+EOF
+: >"$STUB_STATE/kubeconfig.log"
+if tc --config "$work/infisical-config.yaml" doctor </dev/null >"$out" 2>&1; then fail "doctor succeeded without an Infisical login"; fi
+expect "Kubernetes API does not answer (kubeconfig Infisical project test-project (prod, KUBECONFIG), context test)"
+expect "not logged in to Infisical (https://infisical.example.com)"
+[ "$(stat -c %a "$session")" = 700 ] || fail "the session directory is not 0700"
+# Logged in once (what `infisical login` leaves in the session directory): no login asked again.
+echo '{"loggedInUser": "owner"}' >"$session/infisical-config.json"
+tc --config "$work/infisical-config.yaml" doctor </dev/null >"$out" 2>&1 || { cat "$out"; fail "doctor with the Infisical kubeconfig"; }
+expect "Kubernetes API answers (kubeconfig Infisical project test-project (prod, KUBECONFIG), context test)"
+grep -qx '# from-infisical' "$STUB_STATE/kubeconfig.log" || fail "kubectl did not get the kubeconfig of Infisical"
+grep -q '^secrets get KUBECONFIG --plain --silent --domain https://infisical.example.com --projectId test-project --env prod --path /$' \
+  "$STUB_STATE/infisical.log" || fail "the kubeconfig was not read from the project: $(cat "$STUB_STATE/infisical.log")"
+! grep -q '^login --domain' "$STUB_STATE/infisical.log" || fail "a login was asked although the session is kept"
+run_line=$(grep '^run ' "$STUB_STATE/docker.log" | tail -n 1)
+for part in "src=$session,dst=/run/technocomplex/infisical-session" "INFISICAL_SESSION_DIR=/run/technocomplex/infisical-session" \
+  "TECHNOCOMPLEX_KUBECONFIG_PROJECT=test-project" "--tmpfs /tmp:"; do
+  grep -qF -- "$part" <<<"$run_line" || fail "docker run lacks $part: $run_line"
+done
+# --kubeconfig wins over kubeconfigSecret.
+tc --config "$work/infisical-config.yaml" --kubeconfig "$work/kubeconfig" doctor </dev/null >"$out" 2>&1 \
+  || { cat "$out"; fail "doctor with --kubeconfig over kubeconfigSecret"; }
+expect "Kubernetes API answers (kubeconfig $work/kubeconfig, context test)"
+! grep '^run ' "$STUB_STATE/docker.log" | tail -n 1 | grep -q TECHNOCOMPLEX_KUBECONFIG_PROJECT || fail "--kubeconfig did not win"
+# The options, without a config file.
+tc --config "$work/empty.yaml" --instance-file "$instance/factory.yaml" --kubeconfig-secret-project other-project \
+  --kubeconfig-secret-domain https://infisical.example.com --kubeconfig-secret-environment dev \
+  --kubeconfig-secret-key ADMIN_KUBECONFIG doctor </dev/null >"$out" 2>&1 || { cat "$out"; fail "doctor with the options"; }
+grep -q -- '--projectId other-project --env dev' "$STUB_STATE/infisical.log" || fail "the options were not used"
+grep -q '^secrets get ADMIN_KUBECONFIG ' "$STUB_STATE/infisical.log" || fail "--kubeconfig-secret-key not used"
+printf 'kubeconfig: x\nkubeconfigSecret: {projectId: p, domain: https://infisical.example.com}\n' >"$work/bad.yaml"
+if tc --config "$work/bad.yaml" install </dev/null >"$out" 2>&1; then fail "kubeconfig and kubeconfigSecret both accepted"; fi
+expect "set kubeconfig (a file) or kubeconfigSecret (Infisical), not both"
+printf 'kubeconfigSecret: {projectId: p}\n' >"$work/bad.yaml"
+if tc --config "$work/bad.yaml" install </dev/null >"$out" 2>&1; then fail "kubeconfigSecret without its domain accepted"; fi
+expect "without kubeconfigSecret.domain"
+
+echo "==> status and forge init run their script"
+tc --config "$work/infisical-config.yaml" status </dev/null >"$out" 2>&1 || { cat "$out"; fail "status"; }
+expect "Applications: "
+expect "Forge:        off (no Application forgejo)"
+if tc --config "$work/infisical-config.yaml" forge init </dev/null >"$out" 2>&1; then fail "forge init succeeded without the store settings"; fi
+expect "FAILED   secrets"
+grep '^run ' "$STUB_STATE/docker.log" | tail -n 1 \
+  | grep -qF "/run/technocomplex/ai-factory/technocomplex/scripts/forge-init.sh /run/technocomplex/instance /run/technocomplex/ai-factory" \
+  || fail "forge init: not the forge-init script"
+if tc forge bogus </dev/null >"$out" 2>&1; then fail "forge bogus accepted"; fi
+expect "forge takes init, secrets or accounts"
+
+echo "==> logout"
+tc logout >"$out" 2>&1 || { cat "$out"; fail "logout"; }
+expect "Infisical session revoked on the server."
+expect "Removed the Infisical session of this machine ($session)"
+[ ! -e "$session" ] || fail "the session directory is still there"
+tc logout >"$out" 2>&1 || fail "logout without a session"
+expect "No Infisical session on this machine"
 
 echo "==> update"
 tc update >"$out" 2>&1 || { cat "$out"; fail "update"; }
