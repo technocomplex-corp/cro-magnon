@@ -259,7 +259,18 @@ For each repository, the command, which stops at the first failure:
    mirror's visibility). It reads GitHub with the read-only token. A repository already on the forge
    is left untouched; `--resync` imports it again only when the forge copy has nothing of its own (no
    branch head that GitHub lacks, no issue or pull request changed since the import), else keeps it.
-2. **Sets up its push mirror** to GitHub, with the mirrors' token, on every push and every hour:
+2. **Replaces its GitHub rulesets**, before any push mirror exists, on a public mirror (on every
+   mirror with `rulesetsOnPrivate`): two rulesets, branches and tags, that forbid creating,
+   updating, deleting and force-pushing any ref except to the organization's admins, the owner
+   whose fine-grained token is the mirror identity. The rulesets of before the forge are deleted:
+   their required checks (`gitleaks`, `commitlint`), which only the forge runs from then on, would
+   refuse every push of the mirror to the default branch, and the agents' branch rules would let
+   others push. Writing them needs a GitHub token with Administration write, which the command asks
+   for before the first repository, for this run only and never stored; without it, such a
+   repository stops the run after its import, before its mirror. GitHub Free has no rulesets on
+   private repositories: there the mirror token is the only write access, and the agents' GitHub
+   Apps go at step 14.
+3. **Sets up its push mirror** to GitHub, with the mirrors' token, on every push and every hour:
    - a **private** GitHub repository gets every branch and tag;
    - a **public** one gets the default branch and the tags only: Forgejo's branch filter keeps every
      other branch off GitHub (Forgejo's push mirror always pushes every tag). The default branch takes
@@ -269,16 +280,13 @@ For each repository, the command, which stops at the first failure:
 
    A push mirror force-updates GitHub's refs, so it is set up only when GitHub has nothing the forge
    lacks (a branch or a commit pushed to GitHub after the import): the command stops and says which.
-3. **Applies its protections now**: it runs the accounts' CronJob (`forge-config`), which protects
+4. **Applies its protections now**: it runs the accounts' CronJob (`forge-config`), which protects
    every repository of the organization, and checks that the default branch is protected.
-4. **Writes the GitHub ruleset** of a public mirror (of every mirror with `rulesetsOnPrivate`): two
-   rulesets, branches and tags, that forbid creating, updating, deleting and force-pushing any ref
-   except to the organization's admins, the owner whose fine-grained token is the mirror identity.
-   The rulesets of before the forge (the agents' branches, the required checks that only the forge
-   runs now) are deleted. Writing a ruleset needs a GitHub token with Administration write, which
-   the command asks for at the end, for this run only and never stored. GitHub Free has no
-   rulesets on private repositories: there the mirror token is the only write access, and the
-   agents' GitHub Apps go at step 14.
+
+**Until then, ai-factory keeps its `gitleaks` and `commitlint` workflows on GitHub**
+(`.github/workflows/secret-scan.yaml` and `pr-title.yaml`): its GitHub ruleset requires both checks
+on every pull request, with no bypass, so they run there until the command replaces that ruleset;
+they go afterwards.
 
 It ends with a summary (import, mirror, protections, ruleset, CI of each repository) and the next
 actions.

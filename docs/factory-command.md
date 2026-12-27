@@ -232,13 +232,14 @@ are taken in that order too, and each must be listed there. In order:
 
    Both are kept in the platform project: GitHub issues them again if lost, so they need no copy in
    the password manager. Renew one with `forge-accounts --replace MIRROR` (or `READ`).
-2. **Each repository**, one at a time, stopping at the first failure: the import, the push mirror,
-   the protections (a Job from the CronJob `forge-config`, then a check that the default branch is
-   protected) and whether the GitHub ruleset is in place; a repository already on the forge is
-   left untouched unless `--resync` ([details](forge.md#repositories-move)).
-3. **The GitHub rulesets** that must be written: it asks for one more token, for this run only and
-   never stored (fine-grained, the same owner, only those repositories, Administration: Read and
-   write, one day), or Enter to leave them for a later `--resync`.
+2. **The GitHub rulesets** that must be replaced (a public mirror's): it asks for one more token,
+   for this run only and never stored (fine-grained, the same owner, only those repositories,
+   Administration: Read and write, one day). Without it, such a repository stops the run after its
+   import: its old ruleset, which requires checks that only the forge runs, would refuse the mirror.
+3. **Each repository**, one at a time, stopping at the first failure: the import, its GitHub
+   rulesets, the push mirror, the protections (a Job from the CronJob `forge-config`, then a check
+   that the default branch is protected); a repository already on the forge is left untouched
+   unless `--resync` ([details](forge.md#repositories-move)).
 4. **A summary**: for each repository its import, mirror, protections, ruleset and CI, then the next
    actions (move the CI to `.forgejo/workflows/` where it is not yet, add the repository to
    `requiredChecks.repositories`, point the agents at the forge).

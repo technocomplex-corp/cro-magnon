@@ -69,9 +69,9 @@ Commands:
                        GitHub to the forge, one at a time in that order: Forgejo's migration (code,
                        issues, pull requests, labels, milestones, releases), the GitHub repository
                        made its push mirror (every branch and tag when private; the default branch
-                       and the tags when public), the forge's protections applied now, the GitHub
-                       ruleset that lets only the mirror identity push (with an admin token asked
-                       for this run only). Asks for
+                       and the tags when public) once its GitHub ruleset lets only the mirror
+                       identity push (an admin token asked first, for this run only), the forge's
+                       protections applied now. Asks for
                        the missing GitHub tokens first, with the page and permissions to create
                        them. A repository already on the forge is left untouched unless --resync.
                        Ends with a summary and the next actions.
