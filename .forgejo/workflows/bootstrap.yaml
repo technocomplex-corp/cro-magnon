@@ -11,7 +11,8 @@ on:
       - values/**
       - test/bootstrap/**
       - test/lib/**
-      - .github/workflows/bootstrap.yaml
+      - .forgejo/workflows/bootstrap.yaml
+      - scripts/ci/**
   push:
     branches: [main]
     paths:
@@ -21,7 +22,8 @@ on:
       - values/**
       - test/bootstrap/**
       - test/lib/**
-      - .github/workflows/bootstrap.yaml
+      - .forgejo/workflows/bootstrap.yaml
+      - scripts/ci/**
 
 permissions:
   contents: read
@@ -42,13 +44,15 @@ env:
 jobs:
   render:
     name: Render and validate manifests
-    runs-on: ubuntu-24.04
+    runs-on: docker
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # The tools of GitHub's runner image that the job image (label docker) lacks.
+      - run: scripts/ci/runner-tools.sh shellcheck python3 yq
+      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
       - name: Install kubeconform
@@ -56,6 +60,6 @@ jobs:
           curl -fsSLo /tmp/kubeconform.tar.gz \
             "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
           echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
-          sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
+          tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
       - name: Render and validate
         run: test/bootstrap/render.sh

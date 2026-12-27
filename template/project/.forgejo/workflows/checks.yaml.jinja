@@ -1,0 +1,28 @@
+name: checks
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+  # Status of main.
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-{% raw %}${{ github.event.pull_request.number || github.sha }}{% endraw %}
+  cancel-in-progress: true
+
+jobs:
+  # Pull request title, secret scan, template, chart{% if builds_image %} and image build{% endif %}: ai-factory's
+  # project-checks, read from its public GitHub mirror (the forge finds a reusable workflow of
+  # another repository only when it is public), at the commit given twice.
+  factory:
+    runs-on: docker
+    uses: https://github.com/technocomplex-corp/cro-magnon/.forgejo/workflows/project-checks.yaml@{{ _copier_conf.vcs_ref_hash }}
+    with:
+      image: {{ builds_image | lower }}
+      factory-ref: {{ _copier_conf.vcs_ref_hash }}
+
+  # Add the project's own tests here, as separate jobs (runs-on: docker).

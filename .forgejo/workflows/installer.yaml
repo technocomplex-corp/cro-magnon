@@ -1,0 +1,51 @@
+name: installer
+
+# Checks the one-line installer of technocomplex, the factory command (install/factory.sh):
+# shellcheck, then the test against a local bare repository, on Debian. The macOS run (bash 3.2)
+# stays on the GitHub mirror: .github/workflows/installer.yaml.
+
+on:
+  pull_request:
+    paths:
+      - install/**
+      - test/install/**
+      - .forgejo/workflows/installer.yaml
+      - scripts/ci/**
+  push:
+    branches: [main]
+    paths:
+      - install/**
+      - test/install/**
+      - .forgejo/workflows/installer.yaml
+      - scripts/ci/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  # Never cancel runs on main: every merged commit is validated.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shellcheck:
+    name: shellcheck
+    runs-on: docker
+    timeout-minutes: 5
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-tools.sh shellcheck
+      - run: shellcheck install/factory.sh test/install/factory.sh
+
+  test:
+    name: Test (Debian)
+    runs-on: docker
+    timeout-minutes: 5
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: /bin/bash --version
+      - run: /bin/bash test/install/factory.sh

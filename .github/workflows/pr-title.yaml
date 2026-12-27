@@ -1,5 +1,9 @@
 name: pr-title
 
+# Kept on GitHub until ai-factory moves to the forge (step 9): GitHub's ruleset "main: required
+# checks" asks for this check on every pull request until `technocomplex forge migrate` replaces
+# it with the mirror's ruleset. The forge runs .forgejo/workflows/pr-title.yaml. Then it goes.
+#
 # Pull requests are squash merged, so the title becomes the commit message on main.
 # This check makes sure the title follows Conventional Commits, using the shared commitlint
 # preset in presets/commitlint/.

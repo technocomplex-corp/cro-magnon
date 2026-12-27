@@ -39,7 +39,7 @@ deployed at `latest`.
 ## Prerequisites
 
 - A Kubernetes cluster and a `kubectl` context pointing at it.
-- `helm`: CI tests Helm v4 (`HELM_VERSION` in `.github/workflows/bootstrap.yaml`).
+- `helm`: CI tests Helm v4 (`HELM_VERSION` in `.forgejo/workflows/bootstrap.yaml`).
 - The private age key of the instance (see [Secrets](#secrets-sops-age-and-ksops)).
 - While this repository is private: a read-only token or deploy key for it.
 
@@ -135,7 +135,8 @@ kind delete cluster --name factory-bootstrap
 `test/bootstrap/render.sh` renders every manifest (`helm template`) and validates it with
 `kubeconform` and [`test/lib/pod_rules.py`](../test/lib/pod_rules.py) (rules of the API server
 that schemas do not carry, such as a container name used twice in a pod), without a cluster. CI runs it on every pull request that changes the
-bootstrap (`.github/workflows/bootstrap.yaml`). CI never runs the end-to-end test on pull
-requests: start it by hand from the Actions tab (`bootstrap-e2e` workflow, on the branch to
-test) when a change needs it. It only runs on branches of this repository: to test an
-external pull request, review it, then push its commit to a branch here.
+bootstrap (`.forgejo/workflows/bootstrap.yaml`, on the forge). CI never runs the end-to-end test
+on pull requests: start it by hand from the forge's Actions tab (`bootstrap-e2e` workflow) when a
+change needs it. Argo CD, in the kind cluster, reads the factory from its public GitHub mirror,
+which has `main` and the tags only: the test runs on a commit of `main` (or a tag), so a change is
+tested once merged, or by the owner on a commit pushed to the mirror by hand.

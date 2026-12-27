@@ -29,7 +29,7 @@ generate() { # name, then copier --data arguments
   if grep -rnE '\[\[|\{%|_copier' "$work/$name" --include='*' --exclude='.copier-answers.yml'; then
     echo "FAIL: unrendered template in $name" >&2; exit 1
   fi
-  grep -qE 'uses: .*/project-checks\.yaml@[0-9a-f]{40}$' "$work/$name/.github/workflows/checks.yaml" ||
+  grep -qE 'uses: .*/project-checks\.yaml@[0-9a-f]{40}$' "$work/$name/.forgejo/workflows/checks.yaml" ||
     { echo "FAIL: the shared workflow is not pinned to a commit" >&2; exit 1; }
 }
 
@@ -111,7 +111,8 @@ refuse() { # what, command run in a copy of the project
 refuse "missing file" 'rm factory.yaml'
 refuse "no template version" 'rm .copier-answers.yml'
 refuse "other chart name" 'sed -i "s/^name: .*/name: other/" chart/Chart.yaml'
-refuse "own workflow" 'echo "name: checks" > .github/workflows/checks.yaml'
+refuse "own workflow" 'echo "name: checks" > .forgejo/workflows/checks.yaml'
+refuse "two commits" 'sed -i "s/factory-ref: [0-9a-f]*/factory-ref: 0123456789012345678901234567890123456789/" .forgejo/workflows/checks.yaml'
 refuse "moving workflow" 'sed -i "s/@[0-9a-f]*$/@main/" .github/workflows/release.yaml'
 
 echo "OK: generated projects are valid"

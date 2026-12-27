@@ -1,14 +1,12 @@
 name: installer
 
 # Checks the one-line installer of technocomplex, the factory command (install/factory.sh):
-# shellcheck, then the test against a local bare repository, on Ubuntu and on macOS (bash 3.2).
+# the test against a local bare repository on macOS (bash 3.2), the only CI that stays on GitHub
+# Actions: the forge has no macOS runner. shellcheck and the Linux run are on the forge
+# (.forgejo/workflows/installer.yaml). It runs on the GitHub mirror, which receives main.
 
 on:
-  pull_request:
-    paths:
-      - install/**
-      - test/install/**
-      - .github/workflows/installer.yaml
+  workflow_dispatch:
   push:
     branches: [main]
     paths:
@@ -22,26 +20,15 @@ permissions:
 concurrency:
   group: installer-${{ github.ref }}
   # Never cancel runs on main: every merged commit is validated.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
-  shellcheck:
-    name: shellcheck
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # shellcheck is preinstalled on the Ubuntu runner image.
-      - run: shellcheck install/factory.sh test/install/factory.sh
-
   test:
     name: Test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15-intel]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
