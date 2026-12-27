@@ -122,7 +122,7 @@ on_tmpfs() {
 on_tmpfs "$HOME" || fail "HOME must be on a tmpfs /tmp: run it through technocomplex forge migrate"
 work=$(mktemp -d /tmp/forge-migrate.XXXXXX)
 forward=''
-# shellcheck disable=SC2329 # Called by the EXIT trap.
+# shellcheck disable=SC2317,SC2329 # Called by the EXIT trap.
 cleanup() {
   [ -z "$forward" ] || kill "$forward" 2>/dev/null || true
   rm -rf "$work"
@@ -157,8 +157,9 @@ domain=$(yq '.infisical.hostAPI // ""' "$stores")
 [[ $domain =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || fail "infisical.hostAPI of $stores is not an https URL"
 slug=$(yq '.stores.platform.infisical.projectSlug // ""' "$stores")
 environment=$(yq '.stores.platform.infisical.environmentSlug // ""' "$stores")
-[[ $slug =~ ^[a-z0-9-]+$ ]] && [[ $environment =~ ^[a-z0-9-]+$ ]] \
-  || fail "no Infisical project slug for the platform in $stores"
+if [[ ! $slug =~ ^[a-z0-9-]+$ ]] || [[ ! $environment =~ ^[a-z0-9-]+$ ]]; then
+  fail "no Infisical project slug for the platform in $stores"
+fi
 if ! infisical login status --domain "$domain" >/dev/null 2>&1; then
   [ -n "$tty" ] || fail "the Infisical login is asked in the terminal: run in a terminal"
   echo "Log in to Infisical ($domain) with your own account."
