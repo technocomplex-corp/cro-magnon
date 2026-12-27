@@ -41,6 +41,8 @@ sso:
   cloudflareAccess:
     # The instance's Cloudflare Zero Trust team domain, for example example.cloudflareaccess.com.
     teamDomain: ""
+  # The ClusterSecretStore that holds the tools' clients.
+  store: platform
 
 # pruneOnDisable (per application, default false): adds Argo CD's resources finalizer to the
 # Application, so that turning it off (`enabled: false`), which deletes the Application, also

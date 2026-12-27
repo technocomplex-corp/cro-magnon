@@ -51,7 +51,8 @@ server:
     annotations:
       cert-manager.io/cluster-issuer: letsencrypt-prod
 
-# SSO is an instance choice: Dex stays off until an instance enables it.
+# Argo CD's bundled Dex is never used: single sign-on goes to Cloudflare Access directly, from the
+# instance's `oidc.config` (docs/single-sign-on.md).
 dex:
   enabled: false
 

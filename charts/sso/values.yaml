@@ -9,7 +9,8 @@ tool: ""
 cloudflareAccess:
   teamDomain: ""
 
-# The ClusterSecretStore that holds the client IDs and secrets, and how often it is read again.
+# The ClusterSecretStore that holds the client IDs and secrets (set from the app of apps'
+# `sso.store`), and how often it is read again.
 # A changed value reaches the Secret within that delay; Forgejo reads it at start.
 store: platform
 refreshInterval: 1h

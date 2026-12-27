@@ -115,6 +115,7 @@ Set as Helm parameters on the root application, as above. See
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
 | `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, the forge's) | Optional, `false` to keep one component on its SOPS Secret |
 | `sso.cloudflareAccess.teamDomain` | Empty | With single sign-on: the Cloudflare Zero Trust team domain, `<team>.cloudflareaccess.com` ([single sign-on](single-sign-on.md)) |
+| `sso.store` | `platform` | Optional: the ClusterSecretStore of the tools' single sign-on clients |
 | `applications.<name>.sso` | `false` (only `forgejo` supports it) | Optional, `true` once the tool's client is in the store ([single sign-on](single-sign-on.md#forgejo)) |
 | `applications.<name>.pruneOnDisable` | `true` for the stateless and job-only components listed in [turn a component off](#turn-a-component-off) | Optional; `false` to keep a component's resources when it is turned off |
 | `project` | `default` | Optional |

@@ -46,7 +46,9 @@ it, at each start of the pod.
   Secret `forgejo-oidc` from [`charts/sso`](../charts/sso/), before Forgejo's pod (sync wave
   `-1` inside the Application). It needs `externalSecrets.enabled` and
   `sso.cloudflareAccess.teamDomain`, the instance's team domain (`<team>.cloudflareaccess.com`):
-  the app of apps refuses to render without them.
+  the app of apps refuses to render without them. Turn it on only once both keys are in the
+  store: until External Secrets creates `forgejo-oidc`, the Application stays Degraded and
+  Forgejo's pod cannot start, since its init container reads that Secret.
 - **Secret**: [`charts/sso`](../charts/sso/) renders one `ExternalSecret` that reads
   `FORGEJO_SSO_CLIENT_ID` and `FORGEJO_SSO_CLIENT_SECRET` from the store and builds, with External
   Secrets' template, the application's discovery URL:

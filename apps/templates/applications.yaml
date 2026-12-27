@@ -101,6 +101,8 @@ spec:
             value: {{ $name | quote }}
           - name: cloudflareAccess.teamDomain
             value: {{ $.Values.sso.cloudflareAccess.teamDomain | quote }}
+          - name: store
+            value: {{ $.Values.sso.store | default "platform" | quote }}
     {{- end }}
     {{- if and $.Values.externalSecrets.enabled $app.externalSecrets }}
     - repoURL: {{ $.Values.factory.repoURL }}

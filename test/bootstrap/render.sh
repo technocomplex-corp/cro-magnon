@@ -169,16 +169,19 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   fi
   kubeconform_check "$out/$name.yaml"
 
-  # With single sign-on on, on top of the same values.
+  # With single sign-on on: sso.yaml right after the factory's defaults, as in the Application.
   if [[ -f "$root/values/$name/sso.yaml" ]]; then
     echo "--> $name: with values/$name/sso.yaml"
+    sso_values=(--values "$root/values/$name/values.yaml" --values "$root/values/$name/sso.yaml")
+    if [[ -f "$root/test/bootstrap/values/$name.yaml" ]]; then
+      sso_values+=(--values "$root/test/bootstrap/values/$name.yaml")
+    fi
     if [[ "$(yq '.chart != null' <<<"$app")" == "true" ]]; then
       helm template "$release" "${chart_ref[@]}" --version "$version" "${api_versions[@]}" \
-        --namespace "$namespace" ${values[@]+"${values[@]}"} --values "$root/values/$name/sso.yaml" \
-        > "$out/$name-with-sso.yaml"
+        --namespace "$namespace" "${sso_values[@]}" > "$out/$name-with-sso.yaml"
     else
       helm template "$release" "$root/$path" --namespace "$namespace" "${api_versions[@]}" \
-        ${values[@]+"${values[@]}"} --values "$root/values/$name/sso.yaml" > "$out/$name-with-sso.yaml"
+        "${sso_values[@]}" > "$out/$name-with-sso.yaml"
     fi
     kubeconform_check "$out/$name-with-sso.yaml"
   fi

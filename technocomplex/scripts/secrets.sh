@@ -223,7 +223,7 @@ if [[ $forge_url =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]]; then
 else
   redirect='https://<forge host>/user/oauth2/cloudflare-access/callback'
 fi
-id_key=FORGEJO_SSO_CLIENT_ID secret_key=FORGEJO_SSO_CLIENT_SECRET
+id_key=FORGEJO_SSO_CLIENT_ID secret_key=FORGEJO_SSO_CLIENT_SECRET forgejo_note=''
 if in_list "$id_key" "${replace[@]}" || ! exists "$id_key" || ! exists "$secret_key"; then
   # Half a pair is replaced whole: the ID and the secret go together.
   if exists "$id_key" || exists "$secret_key"; then replace+=("$id_key" "$secret_key"); fi
@@ -236,17 +236,27 @@ if in_list "$id_key" "${replace[@]}" || ! exists "$id_key" || ! exists "$secret_
       "  Policies:         one Allow policy that includes you only (for example, Emails: your address)" \
       "Save, then copy the Client ID and the Client secret (shown once). Nothing typed is shown." >&2
   fi
-  ask "Forgejo's Cloudflare client ID (Enter skips): " "$work/values/$id_key"
+  # A wrong answer skips the pair, with what was wrong, and keeps what was typed before it.
+  forgejo_skip=''
+  ask "Forgejo's Cloudflare client ID (Enter skips, if the instance has no Forgejo single sign-on): " \
+    "$work/values/$id_key"
   if [ ! -s "$work/values/$id_key" ]; then
-    skipped+=("$id_key" "$secret_key")
+    forgejo_skip='skipped'
+  elif [[ ! $(cat "$work/values/$id_key") =~ ^[A-Za-z0-9._-]{16,}$ ]]; then
+    forgejo_skip="not written: this is not a Cloudflare Access client ID (letters, digits, '.', '_' or '-', at least 16)"
   else
-    [[ $(cat "$work/values/$id_key") =~ ^[A-Za-z0-9._-]{16,}$ ]] \
-      || fail "this is not a Cloudflare Access client ID (letters and digits, at least 16): nothing was written"
     ask "Forgejo's Cloudflare client secret: " "$work/values/$secret_key"
-    [ -s "$work/values/$secret_key" ] || fail "no client secret: nothing was written"
-    [ "$(cat "$work/values/$secret_key")" != "$(cat "$work/values/$id_key")" ] \
-      || fail "the client secret is the client ID: nothing was written"
-    new+=("$id_key" "$secret_key")
+    if [ ! -s "$work/values/$secret_key" ]; then
+      forgejo_skip='not written: no client secret'
+    elif [ "$(cat "$work/values/$secret_key")" = "$(cat "$work/values/$id_key")" ]; then
+      forgejo_skip='not written: the client secret is the client ID'
+    else
+      new+=("$id_key" "$secret_key")
+    fi
+  fi
+  if [ -n "$forgejo_skip" ]; then
+    rm -f "$work/values/$id_key" "$work/values/$secret_key"
+    forgejo_note="Forgejo's single sign-on client $forgejo_skip. Needed only with applications.forgejo.sso; to store it later: technocomplex secrets."
   fi
 fi
 
@@ -267,7 +277,7 @@ if [ "${#new[@]}" -gt 0 ]; then
     || fail "writing to Infisical failed; run technocomplex secrets again (it asks only what is missing)"
   echo "Written to the Infisical project $slug ($environment): ${new[*]}"
   echo "No copy in the password manager: the provider issues a new one. External Secrets reads it within the hour."
-elif [ "${#skipped[@]}" -eq 0 ]; then
+elif [ "${#skipped[@]}" -eq 0 ] && [ -z "$forgejo_note" ]; then
   echo "Nothing to write: every key is already in the Infisical project $slug ($environment)."
   echo "To type one again: technocomplex secrets --replace CLOUDFLARE (or FORGEJO_SSO)"
 fi
@@ -275,3 +285,4 @@ rm -rf "$work/values"
 if [ "${#skipped[@]}" -gt 0 ]; then
   echo "Skipped: ${skipped[*]}. Run technocomplex secrets again once it exists."
 fi
+[ -z "$forgejo_note" ] || echo "$forgejo_note"

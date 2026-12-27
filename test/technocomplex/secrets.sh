@@ -145,9 +145,14 @@ grep -qx 'https://api.cloudflare.com/client/v4/zones?name=example.com' "$work/cu
 printf 'cloudflare:\n  dnsZones: [example.com]\n' >"$work/instance/values/cluster-issuers/values.yaml"
 
 # 5c. Forgejo's client: a bad client ID, then the pair, written together, never printed.
-printf '%s\n' short-id | run >"$work/out" 2>&1 && fail "a bad client ID was written"
+printf '%s\n' short-id | run >"$work/out" 2>&1 || { cat "$work/out"; fail "a bad client ID stopped the run"; }
 grep -q 'not a Cloudflare Access client ID' "$work/out" || fail "bad client ID: $(cat "$work/out")"
 [ ! -e "$store/FORGEJO_SSO_CLIENT_ID" ] || fail "a bad client ID was written"
+# A bad client ID keeps the Cloudflare token typed before it.
+rm "$store/CLOUDFLARE_DNS_API_TOKEN"
+printf '%s\n' cf-good-token-0123 short-id | run >"$work/out" 2>&1 || { cat "$work/out"; fail "token then bad ID failed"; }
+[ -s "$store/CLOUDFLARE_DNS_API_TOKEN" ] || fail "a bad client ID dropped the Cloudflare token"
+[ ! -e "$store/FORGEJO_SSO_CLIENT_ID" ] || fail "a bad client ID was written with the token"
 printf '%s\n' forgejo-client-id-0123456789 forgejo-client-secret-xyz | run >"$work/out" 2>&1 \
   || { cat "$work/out"; fail "Forgejo's client was not written"; }
 [ "$(cat "$store/FORGEJO_SSO_CLIENT_ID")" = forgejo-client-id-0123456789 ] || fail "the client ID written differs"
