@@ -65,9 +65,10 @@ others="$(yq -N '.metadata.finalizers // [] | .[]' "$out/apps-all.yaml" | grep -
 # The root application never cascades: deleting it must leave the factory running.
 [[ "$(yq '.metadata.finalizers // [] | length' "$root/bootstrap/root-app.yaml")" == "0" ]] \
   || { echo "FAIL: the root application has a finalizer" >&2; exit 1; }
-# The setting works both ways, for an instance that overrides a default.
+# The setting works both ways, for an instance that overrides a default, also as a string (a
+# root application parameter with forceString).
 helm template root "$root/apps" --namespace argocd "${all_on[@]}" \
-  --set applications.forge-backup.pruneOnDisable=false --set applications.monitoring.pruneOnDisable=true \
+  --set-string applications.forge-backup.pruneOnDisable=false --set applications.monitoring.pruneOnDisable=true \
   > "$out/apps-override.yaml"
 overridden=" $(with_finalizer "$out/apps-override.yaml") "
 [[ "$overridden" != *" forge-backup "* && "$overridden" == *" monitoring "* ]] \
@@ -113,11 +114,13 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   kubeconform "${kubeconform_args[@]}" "$out/$name.yaml"
 
   # An Application that prunes its resources when turned off must hold no data and nothing the
-  # cluster shares: no volume, no CRD (deleting one deletes every resource of its kind).
+  # cluster shares: only namespaced kinds that keep no state. No volume claim, no StatefulSet, no
+  # CRD (deleting one deletes every resource of its kind), no Namespace, nothing cluster-scoped.
+  # A new kind is added here only after checking it fits that rule.
   if [[ "$(yq '.pruneOnDisable == true' <<<"$app")" == "true" ]]; then
-    stateful="$(yq -N 'select(.kind == "PersistentVolumeClaim" or .kind == "PersistentVolume" or .kind == "CustomResourceDefinition" or (.kind == "StatefulSet" and .spec.volumeClaimTemplates)) | .kind + "/" + .metadata.name' "$out/$name.yaml")"
+    stateful="$(yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "Role", "RoleBinding", "Service", "ServiceAccount", "VMPodScrape", "VMRule"] | length > 0) | .kind + "/" + .metadata.name' "$out/$name.yaml")"
     [[ -z "$stateful" ]] \
-      || { echo "FAIL: $name has pruneOnDisable but renders $stateful" >&2; exit 1; }
+      || { echo "FAIL: $name has pruneOnDisable but renders kinds outside the allowed list:" $stateful >&2; exit 1; }
   fi
 
   # Its ExternalSecrets, for a component that can take its Secrets from a secret store.

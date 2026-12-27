@@ -123,8 +123,8 @@ root application's render, and the root application, which prunes, deletes it. W
 the resources the Application deployed depends on `applications.<name>.pruneOnDisable`:
 
 - **`true`**: the Application carries Argo CD's resources finalizer
-  (`resources-finalizer.argocd.argoproj.io`). Argo CD deletes everything the Application
-  deployed, then the Application itself. Nothing is left behind.
+  (`resources-finalizer.argocd.argoproj.io`). Argo CD deletes every resource it tracks for the
+  Application, then the Application itself (what stays is listed below).
 - **`false` or unset**: no finalizer. The Application is deleted and its resources keep running,
   unmanaged; the owner deletes them by hand, or turns the component on again.
 
@@ -133,8 +133,10 @@ hold no data, so that deleting them loses nothing that Git, the secret store or 
 component does not hold: stateless or job-only, no PersistentVolumeClaim, no CRD, nothing other
 components depend on. It is never on for a component with a volume, nor for a foundation of the
 cluster. [`test/bootstrap/render.sh`](../test/bootstrap/render.sh) checks that the finalizer is
-on exactly the components below, never on the root application, and that none of them renders a
-PersistentVolumeClaim, a PersistentVolume, a StatefulSet volume claim or a CRD.
+on exactly the components below, never on the root application, and that each of them renders
+only namespaced kinds that keep no state (ConfigMap, CronJob, Deployment, Service, RBAC of its
+namespace, alert rules...): no volume claim, no StatefulSet, no CRD, no Namespace, nothing
+cluster-scoped.
 
 | Component | `pruneOnDisable` | Why |
 | --- | --- | --- |
@@ -175,47 +177,15 @@ delete it without one. So, in three steps:
 
 **Keep the resources instead**. To hand a component over to another owner without deleting its
 resources (the [hand-over rule](product-spec.md#migration-to-the-three-layers)), or to stop
-managing it while it keeps running, set `applications.<name>.pruneOnDisable=false` and let the
-root application sync before turning it off, or delete the Application without cascade
-(`argocd app delete <name> --cascade=false`, which removes the finalizer first). The root
-application itself never has the finalizer: deleting it leaves every component running.
+managing it while it keeps running: first the instance pull request that sets
+`applications.<name>.pruneOnDisable=false`; once the root application has synced, check that the
+live Application has no finalizer left (same command as above); then turn it off. Deleting the
+Application by hand (`argocd app delete <name> --cascade=false`) is not enough while the component
+is still on in Git: the root application recreates it at once, finalizer included. Set the
+parameter as a plain value, or with `forceString`; the chart compares it to the string `true`.
 
-### Argo CD values
-
-Argo CD reads its own values twice, and both must agree:
-
-1. at `helm install argocd`: `--values values/argocd/values.yaml --values <infra>/<infra.valuesDir>/argocd/values.yaml`;
-2. through the `argocd` Application, from `$factory` and `$infra`.
-
-If the two differ, the `argocd` Application applies the Git version at its first sync.
-
-### Out-of-band secrets
-
-A few Secrets cannot be deployed from Git, because Argo CD needs them to read and decrypt
-Git. They are created by hand once at bootstrap (see [bootstrap.md](bootstrap.md)), are not
-part of any Application and are never decrypted by ksops:
-
-| Secret (namespace `argocd`) | Contents | Encrypted backup in infra |
-| --- | --- | --- |
-| `sops-age` | Key `keys.txt`: the private age key of the instance | No: its master copy is kept outside the cluster and outside Git |
-| `infra-repo` | Argo CD repository credentials (`argocd.argoproj.io/secret-type: repository`) for the infra repository | Optional |
-| `factory-repo` | The same for this repository, only while it is private | Optional |
-
-An instance may keep a **SOPS-encrypted backup** of its repository credentials in its private
-infra repository, so that it can restore them after a rebuild of the cluster (**Decided**,
-owner, 2026-12-15, issue #13). The backup is only a copy:
-
-- It sits outside every path that Argo CD or the bootstrap renders: not under
-  `<infra.valuesDir>`, not in the `bootstrap/` kustomization, not referenced by a ksops
-  generator. Otherwise Argo CD would manage, and could prune, the Secrets it needs to read Git.
-- It is restored by hand: the operator decrypts it with the private age key on their own
-  machine (for example through `SOPS_AGE_KEY_FILE`) and applies it with `kubectl`, in place of
-  creating the repository Secrets from scratch, before installing Argo CD.
-- It is re-encrypted whenever the credentials are rotated, so that a rebuild does not restore
-  revoked credentials.
-
-Where the backup lives and the exact restore steps are up to the instance and documented in
-its infra repository.
-
-The private age key is never backed up in Git, not even encrypted: SOPS would need that same
-key to decrypt it.
+**Deleting the root application**. The root application never has the finalizer: `kubectl
+delete application root -n argocd`, or `argocd app delete root --cascade=false`, leaves every
+component running. `argocd app delete root` without `--cascade=false` cascades: it deletes the
+child Applications, and the components marked `pruneOnDisable` then delete their resources
+(forge CI, backups, dashboards...), while the others keep theirs.

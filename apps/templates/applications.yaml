@@ -14,7 +14,8 @@ source: charts/component-secrets, which renders the component's ExternalSecrets 
 `values/<name>/external-secrets.yaml`, then the same file in the infra repository.
 
 An application marked `pruneOnDisable: true` gets Argo CD's resources finalizer, so that turning
-it off deletes its resources; the others keep them (docs/values-contract.md#turn-a-component-off).
+it off deletes its resources; the others keep them. A cascading delete of the root application
+deletes those resources too (docs/values-contract.md#turn-a-component-off).
 */ -}}
 {{- range $name, $app := .Values.applications }}
 {{- if $app.enabled }}
@@ -35,7 +36,8 @@ metadata:
   namespace: {{ $.Release.Namespace }}
   annotations:
     argocd.argoproj.io/sync-wave: {{ $app.syncWave | default 0 | quote }}
-  {{- if $app.pruneOnDisable }}
+  {{- /* Compared as a string: a Helm parameter set with forceString gives "false", which is truthy. */}}
+  {{- if eq (toString $app.pruneOnDisable) "true" }}
   # pruneOnDisable: deleting this Application, which the root application does when the
   # instance turns it off, first deletes what it deployed (docs/values-contract.md#turn-a-component-off).
   finalizers:
