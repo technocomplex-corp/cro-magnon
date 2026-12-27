@@ -275,23 +275,25 @@ for repo in "${repos[@]}"; do
     failed=$repo
     break
   fi
-  moved+=("$repo")
   if [ -z "$dry_run" ]; then
+    # The repository is on the forge and mirrored: the CronJob protects it at its next successful
+    # run, so the advice is to fix the CronJob, not to import it again.
     if ! run_forge_config; then
       note "$repo: $(result "$repo" import); mirror: $(result "$repo" mirror)"
       note "    protections: FAILED: the accounts' Job did not succeed"
-      next_action "see why the forge-config Job failed (kubectl -n forgejo logs), then run technocomplex forge migrate $repo --resync"
+      next_action "see why the forge-config Job failed (kubectl -n forgejo logs job/<its name>); once a run succeeds (every five minutes), run technocomplex forge migrate again for the next repositories"
       failed=$repo
       break
     fi
     if ! mover check "$repo"; then
       note "$repo: $(result "$repo" import); mirror: $(result "$repo" mirror)"
       note "    protections: $(result "$repo" protections)"
-      next_action "check the forge-config CronJob, then run technocomplex forge migrate $repo --resync"
+      next_action "see the logs of the forge-config CronJob (kubectl -n forgejo logs), which protects every repository of the organization; once it has, run technocomplex forge migrate again for the next repositories"
       failed=$repo
       break
     fi
   fi
+  moved+=("$repo")
   status=0
   mover check-ruleset "$repo" || status=$?
   [ "$status" != 3 ] || rulesets+=("$repo")

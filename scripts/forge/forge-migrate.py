@@ -364,6 +364,15 @@ class Migration:
         if self.args.dry_run:
             self.result["mirror"] = f"would push-mirror {what} to GitHub"
             return
+        # A Forgejo that dropped the branch filter would push every branch to a public mirror:
+        # read it back before the first push.
+        created = (self.push_mirrors() or [{}])[0]
+        if (created.get("branch_filter") or "") != branch_filter:
+            for m in self.push_mirrors():
+                self.forge.call("DELETE", f"/repos/{self.org}/{self.repo}/push_mirrors/{m['remote_name']}")
+            raise Fail(f"the push mirror was created with the branch filter {created.get('branch_filter')!r}, "
+                       f"not {branch_filter!r}: deleted before any push. Does this Forgejo support "
+                       "branch_filter on push mirrors (Forgejo 15 does)?")
         try:
             # Synchronous: answers once every push mirror of the repository has pushed.
             self.forge.call("POST", f"/repos/{self.org}/{self.repo}/push_mirrors-sync", ok404=False,
@@ -381,7 +390,7 @@ class Migration:
             if synced:
                 break
             if time.monotonic() > deadline:
-                self.result["mirror"] = "push mirror added; its first push has not reported yet"
+                self.result["mirror"] = f"push mirror of {what} added; its first push has not reported yet"
                 log(f"  {self.result['mirror']}")
                 return
             time.sleep(3)
@@ -534,10 +543,14 @@ def main(argv):
             "apply-ruleset": migration.apply_ruleset,
             "check": migration.check,
         }[args.command]()
-    except Fail as e:
-        print(f"error: {e}", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001 - every failure goes to the summary, with its reason
+        reason = str(e) if isinstance(e, Fail) else f"{type(e).__name__}: {e}"
+        print(f"error: {reason}", file=sys.stderr)
         if migration is not None:
-            migration.result.setdefault("error", str(e))
+            migration.result.setdefault("error", reason)
+        elif args.result:
+            with open(args.result, "w") as f:
+                json.dump({"error": reason}, f)
         status = EXIT_FAILED
     finally:
         if args.result and migration is not None:

@@ -127,7 +127,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(400, {"message": "wrong token"})
             mirrors = load(f"mirrors-{repo}.json", [])
             mirrors.append({"remote_name": f"remote_mirror_{len(mirrors)}", "remote_address": body["remote_address"],
-                            "branch_filter": body.get("branch_filter", ""), "sync_on_commit": body["sync_on_commit"],
+                            # drop-branch-filter: a Forgejo that ignores the field.
+                            "branch_filter": "" if os.path.exists(os.path.join(STATE, "drop-branch-filter"))
+                            else body.get("branch_filter", ""), "sync_on_commit": body["sync_on_commit"],
                             "interval": body["interval"], "last_update": "0001-01-01T00:00:00Z", "last_error": ""})
             save(f"mirrors-{repo}.json", mirrors)
             return self.answer(200, mirrors[-1])

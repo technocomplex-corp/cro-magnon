@@ -108,7 +108,10 @@ for store in agents-dev agents-ops; do
   store_slug[$store]=$(STORE=$store yq '.projects[strenv(STORE)].projectSlug // ""' "$token_stores")
   store_env[$store]=$(STORE=$store yq '.projects[strenv(STORE)].environmentSlug // "prod"' "$token_stores")
 done
-for store in platform agents-dev agents-ops; do
+# The projects this run reads: the GitHub tokens live in the platform's only.
+used_stores=(platform agents-dev agents-ops)
+[ -z "$github_only" ] || used_stores=(platform)
+for store in "${used_stores[@]}"; do
   [[ ${store_slug[$store]} =~ ^[a-z0-9-]+$ ]] \
     || fail "no Infisical project slug for $store yet: create the project and put its slug in values/secret-stores/values.yaml or values/forge-config/tokens.yaml (docs/runbook-forge-accounts.md, step 1)"
   [[ ${store_env[$store]} =~ ^[a-z0-9-]+$ ]] || fail "the environment slug of $store is not a slug"
@@ -156,7 +159,7 @@ token=$(infisical user get token --plain --domain "$domain") || fail "cannot rea
 printf 'Authorization: Bearer %s\n' "$token" >"$work/auth-header"
 unset token
 declare -A store_id
-for store in platform agents-dev agents-ops; do
+for store in "${used_stores[@]}"; do
   curl -sSf --retry 3 -H "@$work/auth-header" -o "$work/project.json" \
     "$domain/api/v1/projects/slug/${store_slug[$store]}" \
     || fail "cannot find the Infisical project ${store_slug[$store]} ($store): does it exist, and is your account a member?"
@@ -184,7 +187,7 @@ exists() { # STORE KEY
   [[ $count =~ ^[0-9]+$ ]] || fail "cannot read the keys of the Infisical export"
   [ "$count" != 0 ]
 }
-read_all() { for store in platform agents-dev agents-ops; do read_store "$store"; done; }
+read_all() { for store in "${used_stores[@]}"; do read_store "$store"; done; }
 read_all
 
 # --- What to write ------------------------------------------------------------------------------
@@ -349,7 +352,7 @@ if [ "$total" -gt 0 ]; then
     kept+=("$key")
   done
   new_platform=("${kept[@]}")
-  for store in platform agents-dev agents-ops; do
+  for store in "${used_stores[@]}"; do
     case $store in
       platform) keys=("${new_platform[@]}") ;;
       agents-dev) keys=("${new_agents_dev[@]}") ;;
@@ -373,5 +376,9 @@ else
   fi
 fi
 if [ "${#skipped[@]}" -gt 0 ]; then
-  echo "Skipped: ${skipped[*]}. Run technocomplex forge-accounts again once the GitHub tokens exist, with the kubeconfig for the forge tokens."
+  if [ -n "$github_only" ]; then
+    echo "Skipped: ${skipped[*]}. Run the command again once the GitHub tokens exist."
+  else
+    echo "Skipped: ${skipped[*]}. Run technocomplex forge-accounts again once the GitHub tokens exist, with the kubeconfig for the forge tokens."
+  fi
 fi

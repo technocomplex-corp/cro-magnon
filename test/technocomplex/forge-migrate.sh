@@ -244,4 +244,17 @@ grep -q 'GitHub has work the forge does not (refs/heads/fix/3-on-github)' "$work
 grep -q 'Not started: factory' "$work/out7" || fail "the run went on after a failure"
 git --git-dir="$state/github/acme/alpha.git" rev-parse --verify -q refs/heads/fix/3-on-github >/dev/null || fail "GitHub's branch was erased"
 no_token_printed "$work/out7"
+
+# 10. A Forgejo that drops the branch filter of a public mirror: the mirror is deleted before any
+# push, and the run fails.
+seed gamma public
+printf 'github:\n  owner: acme\nrepositories: [gamma]\n' >"$instance/values/forge-config/mirrors.yaml"
+touch "$state/drop-branch-filter"
+if run gamma </dev/null >"$work/out8" 2>&1; then fail "a public mirror without its branch filter was accepted"; fi
+grep -q 'created with the branch filter' "$work/out8" || fail "branch filter: $(cat "$work/out8")"
+[ "$(yq -p json -oy 'length' "$state/mirrors-gamma.json")" = 0 ] || fail "the unfiltered mirror was left"
+if grep -q 'POST /api/v1/repos/example/gamma/push_mirrors-sync' "$state/calls.log"; then
+  fail "the unfiltered mirror pushed"
+fi
+grep -q 'gamma: FAILED: the push mirror was created with the branch filter' "$work/out8" || fail "summary: $(cat "$work/out8")"
 echo "forge-migrate: all tests passed"

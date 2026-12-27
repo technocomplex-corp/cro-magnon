@@ -266,6 +266,8 @@ cp -r "$store" "$work/before8"
 if run </dev/null >"$work/out8" 2>&1; then fail "ran with the placeholder slugs"; fi
 grep -q 'no Infisical project slug for agents-dev yet' "$work/out8" || fail "placeholders: $(cat "$work/out8")"
 diff -r "$work/before8" "$store" >/dev/null || fail "the refused run changed the store"
+# --github-only reads the platform project only: the agents' slugs do not matter to it.
+run --github-only </dev/null >"$work/out8b" 2>&1 || { cat "$work/out8b"; fail "--github-only needed the agents' projects"; }
 
 # 9. An instance without the token projects is refused.
 rm "$instance/values/forge-config/tokens.yaml"
