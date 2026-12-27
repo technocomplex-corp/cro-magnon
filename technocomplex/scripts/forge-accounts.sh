@@ -6,13 +6,15 @@
 # repository and the ai-factory clone mounted read-only, and the cluster's kubeconfig mounted
 # read-only (KUBECONFIG; its context in TECHNOCOMPLEX_CONTEXT, empty for the current one).
 #
-# Usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [--replace NAME]...
+# Usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [--github-only] [--replace NAME]...
 #
 #   INSTANCE_DIR    the instance repository
 #   FACTORY_CLONE   the ai-factory clone of the command
+#   --github-only   only the GitHub tokens: no forge token is issued, no cluster is needed
+#                   (technocomplex forge migrate runs it so)
 #   --replace NAME  dev, ops or renovate: issue that forge token again (the previous one stops
-#                   working at once); MIRROR or RENOVATE_GITHUB: type that GitHub token again.
-#                   Without it, a key that exists is never overwritten.
+#                   working at once); MIRROR, READ or RENOVATE_GITHUB: type that GitHub token
+#                   again. Without it, a key that exists is never overwritten.
 #
 # What it writes, each key only when missing (or replaced):
 #   issued  FORGE_DEV_TOKEN (Infisical project agents-dev), FORGE_OPS_TOKEN (agents-ops) and
@@ -21,8 +23,9 @@
 #           FACTORY_CLONE, the same version as this script) with the scopes of each role, through Forgejo's API
 #           reached with `kubectl port-forward`, as the forge's admin (FORGEJO_ADMIN_USERNAME and
 #           FORGEJO_ADMIN_PASSWORD, read from the project platform);
-#   asked   FORGE_MIRROR_GITHUB_TOKEN and RENOVATE_GITHUB_COM_TOKEN (platform): GitHub tokens the
-#           owner creates on GitHub and types here (not shown); an empty answer skips them for now.
+#   asked   FORGE_MIRROR_GITHUB_TOKEN, FORGE_GITHUB_READ_TOKEN and RENOVATE_GITHUB_COM_TOKEN
+#           (platform): GitHub tokens the owner creates on GitHub as the prompt says (page and
+#           permissions) and types here (not shown); an empty answer skips one for now.
 # No value is ever printed. None of these needs a KeePass copy: the forge and GitHub issue them
 # again.
 #
@@ -39,13 +42,14 @@ fail() {
   exit 1
 }
 
-usage="usage: technocomplex [--kubeconfig PATH] [--context NAME] forge-accounts [--replace NAME]..."
+usage="usage: technocomplex [--kubeconfig PATH] [--context NAME] forge-accounts [--github-only] [--replace NAME]..."
 [ "$#" -ge 2 ] || fail "usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [ARGS...]"
 instance=$1 factory_clone=$2
 shift 2
 stores=$instance/values/secret-stores/values.yaml
 token_stores=$instance/values/forge-config/tokens.yaml
 forge_values=$instance/values/forge-config/values.yaml
+mirrors=$instance/values/forge-config/mirrors.yaml
 for file in "$stores" "$token_stores"; do
   [ -f "$file" ] || fail "the instance repository has no ${file#"$instance"/}: where are the Infisical projects?"
 done
@@ -63,17 +67,18 @@ forge_tokens=(
   "ops FORGE_OPS_TOKEN agents-ops"
   "renovate RENOVATE_FORGE_TOKEN platform"
 )
-github_keys=(FORGE_MIRROR_GITHUB_TOKEN RENOVATE_GITHUB_COM_TOKEN)
+github_keys=(FORGE_MIRROR_GITHUB_TOKEN FORGE_GITHUB_READ_TOKEN RENOVATE_GITHUB_COM_TOKEN)
 
-replace=()
+replace=() github_only=''
 while [ "$#" -gt 0 ]; do
   case $1 in
+    --github-only) github_only=1; shift ;;
     --replace)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then fail "$1 needs a value
 $usage"; fi
       case $2 in
-        dev | ops | renovate | MIRROR | RENOVATE_GITHUB) replace+=("$2") ;;
-        *) fail "--replace takes dev, ops, renovate, MIRROR or RENOVATE_GITHUB" ;;
+        dev | ops | renovate | MIRROR | READ | RENOVATE_GITHUB) replace+=("$2") ;;
+        *) fail "--replace takes dev, ops, renovate, MIRROR, READ or RENOVATE_GITHUB" ;;
       esac
       shift 2 ;;
     *) fail "$usage" ;;
@@ -82,7 +87,7 @@ done
 [ -z "$context" ] || [[ $context =~ ^[A-Za-z0-9@._:/-]+$ ]] || fail "--context: not a context name"
 # The advice when a run stops: a replaced token is revoked as soon as it is issued, so a run that
 # replaced one must be run again with the same options.
-rerun="technocomplex forge-accounts${replace[*]:+ --replace ${replace[*]// / --replace }}"
+rerun="technocomplex forge-accounts${github_only:+ --github-only}${replace[*]:+ --replace ${replace[*]// / --replace }}"
 in_list() {
   local item=$1
   shift
@@ -204,15 +209,50 @@ ask() { # PROMPT VAR
   [[ ! $value =~ [[:cntrl:][:space:]] ]] || fail "the value has a space or a control character: nothing was written"
   printf -v "$2" '%s' "$value"
 }
+# The GitHub owner of the mirrors, named in the instructions (values/forge-config/mirrors.yaml).
+github_owner=''
+[ ! -f "$mirrors" ] || github_owner=$(yq '.github.owner // ""' "$mirrors")
+[[ $github_owner =~ ^[A-Za-z0-9-]+$ ]] || github_owner='the GitHub organization of the mirrors'
+new_token=https://github.com/settings/personal-access-tokens/new
+# How to create each GitHub token, shown before its prompt.
+instructions() { # KEY
+  case $1 in
+    FORGE_MIRROR_GITHUB_TOKEN)
+      printf '%s\n' '' "The mirrors' GitHub token: it pushes the forge's repositories to their GitHub mirrors." \
+        "Create it at $new_token" \
+        "  Token name:         forge mirror" \
+        "  Resource owner:     $github_owner" \
+        "  Expiration:         the longest allowed (renew: technocomplex forge-accounts --replace MIRROR)" \
+        "  Repository access:  Only select repositories: every repository that moves to the forge" \
+        "  Permissions:        Repository permissions: Contents: Read and write, Workflows: Read and write" \
+        "                      (GitHub adds Metadata: Read-only); nothing else" ;;
+    FORGE_GITHUB_READ_TOKEN)
+      printf '%s\n' '' "The read-only GitHub token: Forgejo's migration reads the repositories with it (code, issues," \
+        "pull requests, labels, milestones, releases); technocomplex forge-rescue reads the mirrors with it later." \
+        "Create it at $new_token" \
+        "  Token name:         forge read" \
+        "  Resource owner:     $github_owner" \
+        "  Expiration:         the longest allowed (renew: technocomplex forge-accounts --replace READ)" \
+        "  Repository access:  Only select repositories: the same repositories as the mirrors' token" \
+        "  Permissions:        Repository permissions: Contents: Read-only, Issues: Read-only," \
+        "                      Pull requests: Read-only (GitHub adds Metadata: Read-only); nothing else" ;;
+    RENOVATE_GITHUB_COM_TOKEN)
+      printf '%s\n' '' "Renovate's GitHub token: release notes and public presets, read-only." \
+        "Create it at $new_token" \
+        "  Token name:         renovate" \
+        "  Resource owner:     your own account" \
+        "  Repository access:  Public repositories; no permission" ;;
+  esac
+}
 skipped=()
 for key in "${github_keys[@]}"; do
   case $key in
-    FORGE_MIRROR_GITHUB_TOKEN) name=MIRROR
-      prompt="GitHub token of the mirrors (fine-grained, Contents read and write on the mirror repositories only): " ;;
-    RENOVATE_GITHUB_COM_TOKEN) name=RENOVATE_GITHUB
-      prompt="GitHub token of Renovate (fine-grained, public repositories read-only, no permission): " ;;
+    FORGE_MIRROR_GITHUB_TOKEN) name=MIRROR prompt="The mirrors' GitHub token (Enter skips): " ;;
+    FORGE_GITHUB_READ_TOKEN) name=READ prompt="The read-only GitHub token (Enter skips): " ;;
+    RENOVATE_GITHUB_COM_TOKEN) name=RENOVATE_GITHUB prompt="Renovate's GitHub token (Enter skips): " ;;
   esac
   if ! in_list "$name" "${replace[@]}" && exists platform "$key"; then continue; fi
+  [ -z "$tty" ] || instructions "$key" >&2
   ask "$prompt" answer
   if [ -z "$answer" ]; then
     skipped+=("$key")
@@ -227,6 +267,7 @@ done
 
 roles=()
 for entry in "${forge_tokens[@]}"; do
+  [ -z "$github_only" ] || break
   read -r role key store <<<"$entry"
   if in_list "$role" "${replace[@]}" || ! exists "$store" "$key"; then roles+=("$role"); fi
 done
@@ -297,6 +338,7 @@ if [ "$total" -gt 0 ]; then
   for key in "${new_platform[@]}"; do
     case $key in
       FORGE_MIRROR_GITHUB_TOKEN) name=MIRROR ;;
+      FORGE_GITHUB_READ_TOKEN) name=READ ;;
       RENOVATE_GITHUB_COM_TOKEN) name=RENOVATE_GITHUB ;;
       *) kept+=("$key"); continue ;;
     esac
@@ -324,7 +366,11 @@ if [ "$total" -gt 0 ]; then
   done
   rm -rf "$work/values"
 else
-  echo "Nothing to write: every forge token and GitHub token is already in Infisical."
+  if [ -n "$github_only" ]; then
+    echo "Nothing to write: the GitHub tokens are already in Infisical."
+  else
+    echo "Nothing to write: every forge token and GitHub token is already in Infisical."
+  fi
 fi
 if [ "${#skipped[@]}" -gt 0 ]; then
   echo "Skipped: ${skipped[*]}. Run technocomplex forge-accounts again once the GitHub tokens exist, with the kubeconfig for the forge tokens."

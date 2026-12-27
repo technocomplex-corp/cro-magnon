@@ -117,7 +117,7 @@ nothing to decrypt. `--kubeconfig` still wins over it, and a config file may not
 the login (browser or not, asked in the terminal) is stored in
 `${XDG_STATE_HOME:-~/.local/state}/technocomplex/infisical` (mode 0700, never in a repository or
 the image) and reused while it is valid, by every command that reads Infisical (the kubeconfig,
-`forge init`, `forge-secrets`, `forge-accounts`). Only the session is kept there: the CLI's
+`forge init`, `forge migrate`, `forge-secrets`, `forge-accounts`). Only the session is kept there: the CLI's
 encrypted backup of what it read stays on the tmpfs. `technocomplex logout` revokes it on the
 server and removes the directory.
 
@@ -135,9 +135,10 @@ its `bootstrap/` and `values/`.
 | `technocomplex update` | Updates the command: `git pull --ff-only` of its ai-factory clone (refuses on local changes or a divergence, warns about local commits), then rebuilds the toolbox image if it changed |
 | `technocomplex status` | The state of the factory and of its forge in a few lines: see below |
 | `technocomplex forge init [--timeout SECONDS]` | Brings the forge from turned on to running with its secrets and tokens, in one guided run: see below |
+| `technocomplex forge migrate (--all \| REPO...) [--resync] [--dry-run]` | Moves the instance's repositories from GitHub to the forge, one at a time, each GitHub repository made its mirror: see below |
 | `technocomplex logout` | Ends the Infisical session kept on this machine |
 | `technocomplex forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]`, `--show` | Generates the forge's secrets and writes the missing ones to the secret store, with the owner's own Infisical login: see below |
-| `technocomplex forge-accounts [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate and stores them, with the GitHub tokens the owner types: see below |
+| `technocomplex forge-accounts [--github-only] [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate and stores them, with the GitHub tokens the owner types: see below |
 | `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write (at `/run/technocomplex/work` when it is under `/tmp`, the toolbox's own tmpfs), the kubeconfig read-only; a kubeconfig of Infisical that cannot be read is only a warning here |
 | `technocomplex help` | The usage |
 
@@ -213,6 +214,53 @@ order, each step skipped when it is already done, so running it again only does 
 It ends with a short summary: what is done, what was skipped, what failed, and the one next action
 (for example: turn the forge on in the instance repository, then run it again).
 
+### technocomplex forge migrate
+
+Step 9 of the migration ([repositories move](forge.md#repositories-move)): the one command of the
+owner to move the repositories, once the accounts and their tokens exist. `--all` takes every
+repository of the instance's `values/forge-config/mirrors.yaml`, in its order; named repositories
+are taken in that order too, and each must be listed there. In order:
+
+1. **The GitHub tokens**: `forge-accounts --github-only`, which asks for the mirrors' token and the
+   read-only token when the store does not have them, showing the page that creates each one and the
+   exact permissions to give it:
+
+   | Store key | Created at `https://github.com/settings/personal-access-tokens/new` |
+   | --- | --- |
+   | `FORGE_MIRROR_GITHUB_TOKEN` | Fine-grained, resource owner the mirrors' organization, only the repositories that move; Repository permissions: Contents and Workflows: Read and write |
+   | `FORGE_GITHUB_READ_TOKEN` | Same owner and repositories; Contents, Issues and Pull requests: Read-only |
+
+   Both are kept in the platform project: GitHub issues them again if lost, so they need no copy in
+   the password manager. Renew one with `forge-accounts --replace MIRROR` (or `READ`).
+2. **Each repository**, one at a time, stopping at the first failure: the import, the push mirror,
+   the protections (a Job from the CronJob `forge-config`, then a check that the default branch is
+   protected) and whether the GitHub ruleset is in place; a repository already on the forge is
+   left untouched unless `--resync` ([details](forge.md#repositories-move)).
+3. **The GitHub rulesets** that must be written: it asks for one more token, for this run only and
+   never stored (fine-grained, the same owner, only those repositories, Administration: Read and
+   write, one day), or Enter to leave them for a later `--resync`.
+4. **A summary**: for each repository its import, mirror, protections, ruleset and CI, then the next
+   actions (merge the CI pull request on the forge, add the repository to
+   `requiredChecks.repositories`, point the agents at the forge).
+
+`--dry-run` says what it would do and changes nothing; it asks for no token. Forgejo's API is
+reached through `kubectl port-forward` as the forge's admin, whose login comes from the store; the
+tokens reach `scripts/forge/forge-migrate.py` through its environment only, and no value is ever
+printed.
+
+```text
+==> Summary
+photo-game: imported (14 branches and tags, 3 open issues, 2 open pull requests)
+    mirror:      push mirror of every branch and tag, synced
+    protections: applied (5 branch rules, main protected)
+    ruleset:     none: the GitHub plan has no rulesets on private repositories; the mirror token is the only write access
+    CI:          on the forge (.forgejo/workflows)
+
+Next:
+  - add each repository whose CI is green on the forge to requiredChecks.repositories (values/forge-config/values.yaml of the instance repository)
+  - point the agents at the forge (step 10): pushes to a private GitHub mirror are overwritten by the next mirror sync
+```
+
 ### technocomplex forge-secrets
 
 Generates the forge's secrets ([forge](forge.md#secrets)) and writes them to the Infisical project
@@ -253,13 +301,14 @@ project (written by `forge-secrets`). It writes, with the owner's own Infisical 
 | --- | --- |
 | `FORGE_DEV_TOKEN` | `agents-dev` of the instance's `values/forge-config/tokens.yaml` |
 | `FORGE_OPS_TOKEN` | `agents-ops` of the same file |
-| `RENOVATE_FORGE_TOKEN`, `FORGE_MIRROR_GITHUB_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | the platform store's |
+| `RENOVATE_FORGE_TOKEN`, `FORGE_MIRROR_GITHUB_TOKEN`, `FORGE_GITHUB_READ_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | the platform store's |
 
-The two GitHub tokens are created by the owner on GitHub and typed here (not shown; an empty answer
-skips them), before any forge token is issued. Account names come from the instance's
+The three GitHub tokens are created by the owner on GitHub, as the prompt says (the page and the
+permissions of each), and typed here (not shown; an empty answer skips one), before any forge token
+is issued. `--github-only` asks only for them: no forge token, no cluster. Account names come from the instance's
 `values/forge-config/values.yaml` (`accounts.<role>.username`), the package's defaults otherwise.
 It writes **only what is missing**: `--replace NAME` issues or asks one again (`dev`, `ops`,
-`renovate`, `MIRROR`, `RENOVATE_GITHUB`); issuing a forge token again revokes the previous one at
+`renovate`, `MIRROR`, `READ`, `RENOVATE_GITHUB`); issuing a forge token again revokes the previous one at
 once. Without a readable kubeconfig, only the GitHub tokens are written. It never prints a value.
 
 Both commands run in the toolbox with `/tmp` (its `HOME`) on a tmpfs, so the session and every
@@ -296,6 +345,12 @@ Renovate updates the pinned versions.
   scripts against a stubbed Infisical CLI and API (and, for the tokens, a fake Forgejo API behind a
   stubbed `kubectl port-forward`), with a test instance: what is written where, only what is
   missing, and no value printed. They need yq, openssl and python3.
+- [`test/technocomplex/forge-migrate.sh`](../test/technocomplex/forge-migrate.sh) runs
+  `forge migrate` and `scripts/forge/forge-migrate.py` against a fake Forgejo API and a fake GitHub
+  API ([`fake-forge-github.py`](../test/technocomplex/fake-forge-github.py)) whose Git repositories
+  are local: the order, the import, the push mirrors, the protections, the rulesets, a repository
+  already moved left untouched, `--resync`, a mirror refused when GitHub has work the forge lacks,
+  and no token printed. It needs git, yq and python3.
 
 ```sh
 test/install/factory.sh
@@ -303,6 +358,7 @@ test/technocomplex/command.sh
 test/technocomplex/forge-init.sh
 test/technocomplex/forge-secrets.sh
 test/technocomplex/forge-accounts.sh
+test/technocomplex/forge-migrate.sh
 ```
 
 To try `install` on a real cluster, start with `technocomplex install --dry-run`.

@@ -64,6 +64,17 @@ Commands:
                        secrets (forge-secrets --without-backup), the forge's Applications Synced
                        and Healthy, the accounts' tokens (forge-accounts, once the accounts are
                        on). Ends with a short summary and the one next action. No backup for now.
+  forge migrate (--all | REPO...) [--resync] [--dry-run]
+                       Move the repositories of the instance's values/forge-config/mirrors.yaml from
+                       GitHub to the forge, one at a time in that order: Forgejo's migration (code,
+                       issues, pull requests, labels, milestones, releases), the GitHub repository
+                       made its push mirror (every branch and tag when private; the default branch
+                       and the tags when public), the forge's protections applied now, the GitHub
+                       ruleset that lets only the mirror identity push (with an admin token asked
+                       for this run only). Asks for
+                       the missing GitHub tokens first, with the page and permissions to create
+                       them. A repository already on the forge is left untouched unless --resync.
+                       Ends with a summary and the next actions.
   forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]
                        Generate the forge's secrets and write them to the Infisical project of the
                        platform store (the instance's values/secret-stores/values.yaml), with your
@@ -73,15 +84,16 @@ Commands:
                        copy into KeePass and shows them once if you ask. --without-backup leaves
                        out the backup's keys (FORGE_BACKUP_*), as forge init does.
   forge-secrets --show Show the values to copy into KeePass, once, then clear the screen.
-  forge-accounts [--replace NAME]...
+  forge-accounts [--github-only] [--replace NAME]...
                        Issue the forge tokens of Dev, Ops and Renovate (accounts created by the
                        forge-config package) and write them to Infisical (the projects of the
                        instance's values/forge-config/tokens.yaml, and platform), with your own
                        Infisical login; reaches Forgejo's API with kubectl port-forward (the
                        kubeconfig and context of the configuration). Asks for the GitHub tokens of
-                       the mirrors and of Renovate (Enter skips them). Writes only what is missing:
-                       --replace NAME issues or asks one again (dev, ops, renovate, MIRROR,
-                       RENOVATE_GITHUB). Never prints a value.
+                       the mirrors, the read-only one and Renovate's (Enter skips them; --github-only
+                       asks only these). Writes only what is missing: --replace NAME issues or asks
+                       one again (dev, ops, renovate, MIRROR, READ, RENOVATE_GITHUB). Never prints a
+                       value.
   shell [CMD...]       Open a shell in the toolbox, or run CMD in it (debugging). The current
                        directory is mounted read-write (at its own path, or at
                        /run/technocomplex/work when it is under /tmp), the kubeconfig read-only
@@ -483,8 +495,8 @@ cmd_forge() {
   trap "rm -rf '$work'" EXIT
   find_instance "$work"
   case $name in
-    forge-init)
-      kube_available || fail "cannot read the kubeconfig $kubeconfig: forge init needs the cluster"
+    forge-init | forge-migrate)
+      kube_available || fail "cannot read the kubeconfig $kubeconfig: forge ${name#forge-} needs the cluster"
       toolbox_opts session kube ;;
     forge-accounts)
       if kube_available; then
@@ -546,7 +558,7 @@ report() {
 
 cmd_doctor() {
   [ "$#" -eq 0 ] || usage_error "doctor takes no arguments"
-  local docker_cmds="install, status, forge init, forge-secrets, forge-accounts, doctor (config and cluster checks), shell, logout"
+  local docker_cmds="install, status, forge init, forge migrate, forge-secrets, forge-accounts, doctor (config and cluster checks), shell, logout"
   local docker_ok=0 image_ok=0 out config_ok=0 repo found
   echo "Command: $cmd_dir/technocomplex"
 
@@ -774,8 +786,8 @@ case ${command:-help} in
   forge-secrets | forge-accounts) cmd_forge "$command" "$@" ;;
   forge)
     case ${1:-} in
-      init | secrets | accounts) name=forge-$1; shift; cmd_forge "$name" "$@" ;;
-      *) usage_error "forge takes init, secrets or accounts" ;;
+      init | secrets | accounts | migrate) name=forge-$1; shift; cmd_forge "$name" "$@" ;;
+      *) usage_error "forge takes init, migrate, secrets or accounts" ;;
     esac ;;
   status) cmd_status "$@" ;;
   vm | cluster | check)

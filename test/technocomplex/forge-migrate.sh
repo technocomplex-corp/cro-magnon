@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# Test technocomplex/scripts/forge-migrate.sh (`technocomplex forge migrate`) and
+# scripts/forge/forge-migrate.py outside the toolbox, with a test instance repository, against
+# stubs: the Infisical CLI and API (every token already in the store), kubectl (port-forward to
+# the fake APIs, the accounts' CronJob), and fake-forge-github.py, a fake Forgejo API and a fake
+# GitHub API whose Git repositories are local bare repositories. Checks the order, the import, the
+# push mirrors (every ref of a private repository, the default branch and the tags of a public
+# one), the protections, the rulesets, that a repository already moved is not touched, --resync,
+# the refusals, and that no token is printed. Needs bash, git, yq and python3.
+set -euo pipefail
+repo_root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d)
+server=''
+cleanup() {
+  [ -z "$server" ] || kill "$server" 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+read_token=github_pat_11READREAD0123456789_readonlyreadonlyreadonlyreadonly012345
+mirror_token=github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789
+admin_token=github_pat_11ADMINADM0123456789_adminadminadminadminadminadminadmin01
+state=$work/state
+mkdir -p "$state/forge/example" "$state/github/acme" "$work/bin" "$work/home"
+
+# --- GitHub's repositories: two private projects and a public factory ----------------------------
+
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+seed() { # NAME PRIVATE
+  local src=$work/src/$1
+  git init --quiet -b main "$src"
+  mkdir -p "$src/.github/workflows"
+  echo "name: checks" >"$src/.github/workflows/checks.yaml"
+  git -C "$src" add -A
+  git -C "$src" commit --quiet -m "feat: $1"
+  git -C "$src" tag v0.1.0
+  git -C "$src" switch --quiet -c feat/1-thing
+  git -C "$src" commit --quiet --allow-empty -m "feat: a branch"
+  git -C "$src" switch --quiet main
+  git clone --quiet --bare "$src" "$state/github/acme/$1.git"
+  [ "$2" = private ] && touch "$state/github/$1.private"
+  return 0
+}
+seed alpha private
+seed beta private
+seed factory public
+# An old ruleset of the agents on the public repository: replaced by the mirror's.
+echo '[{"id": 7, "name": "main: required checks", "target": "branch", "enforcement": "active", "rules": [{"type": "required_status_checks"}]}]' \
+  >"$state/rulesets-factory.json"
+
+# --- The instance ----------------------------------------------------------------------------------
+
+instance=$work/instance
+mkdir -p "$instance/values/forge-config" "$instance/values/secret-stores"
+cat >"$instance/values/secret-stores/values.yaml" <<'EOF'
+infisical:
+  hostAPI: https://infisical.example.com
+stores:
+  platform:
+    infisical: {projectSlug: platform-test, environmentSlug: prod}
+EOF
+printf 'organization:\n  name: example\n' >"$instance/values/forge-config/values.yaml"
+cat >"$instance/values/forge-config/tokens.yaml" <<'EOF'
+projects:
+  agents-dev: {projectSlug: agents-dev-test, environmentSlug: prod}
+  agents-ops: {projectSlug: agents-ops-test, environmentSlug: prod}
+EOF
+cat >"$instance/values/forge-config/mirrors.yaml" <<'EOF'
+github:
+  owner: acme
+repositories: [beta, alpha, factory]
+EOF
+
+# --- Stubs ------------------------------------------------------------------------------------------
+
+store=$work/store
+mkdir -p "$store/id-platform" "$store/id-dev" "$store/id-ops"
+printf forge-admin >"$store/id-platform/FORGEJO_ADMIN_USERNAME"
+printf 'Admin-Password-0123456789' >"$store/id-platform/FORGEJO_ADMIN_PASSWORD"
+printf '%s' "$mirror_token" >"$store/id-platform/FORGE_MIRROR_GITHUB_TOKEN"
+printf '%s' "$read_token" >"$store/id-platform/FORGE_GITHUB_READ_TOKEN"
+printf 'github_pat_renovate0123456789abcdefghij' >"$store/id-platform/RENOVATE_GITHUB_COM_TOKEN"
+touch "$work/kubeconfig"
+cat >"$work/bin/infisical" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+project() { while [ "\$#" -gt 0 ]; do [ "\$1" != --projectId ] || { echo "\$2"; return; }; shift; done; }
+case "\$1 \${2:-}" in
+  'login status') exit 0 ;;
+  'user get') echo fake.session.token ;;
+  'export '*)
+    dir=$store/\$(project "\$@")
+    json=\$(mktemp)
+    yq -n -oj '[]' >"\$json"
+    for f in "\$dir"/*; do
+      [ -e "\$f" ] || continue
+      NAME=\$(basename "\$f") VALUE=\$(cat "\$f") yq -i -oj '. += [{"key": strenv(NAME), "value": strenv(VALUE)}]' "\$json"
+    done
+    cat "\$json"
+    rm -f "\$json" ;;
+  *) echo "unexpected: \$*" >&2; exit 1 ;;
+esac
+EOF
+cat >"$work/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+for arg in "$@"; do url=$arg; done
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do [ "${args[i]}" != -o ] || out=${args[i + 1]}; done
+case $url in
+  */slug/platform-test) echo '{"id": "id-platform"}' >"$out" ;;
+  */slug/agents-dev-test) echo '{"id": "id-dev"}' >"$out" ;;
+  */slug/agents-ops-test) echo '{"id": "id-ops"}' >"$out" ;;
+  *) echo "unexpected URL: $url" >&2; exit 22 ;;
+esac
+EOF
+# The fake APIs run for the whole test; port-forward prints their port.
+python3 "$repo_root/test/technocomplex/fake-forge-github.py" "$state" >"$work/server.log" 2>&1 &
+server=$!
+for _ in $(seq 50); do grep -q Forwarding "$work/server.log" && break; sleep 0.1; done
+port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$work/server.log")
+[ -n "$port" ] || fail "the fake APIs did not start: $(cat "$work/server.log")"
+cat >"$work/bin/kubectl" <<EOF
+#!/usr/bin/env bash
+echo "\$*" >>"$work/kubectl.log"
+case " \$* " in
+  *' port-forward '*) echo "Forwarding from 127.0.0.1:$port -> 3000"; exec sleep 600 ;;
+  *' get cronjob forge-config -o name '*) [ ! -e "$work/no-accounts" ] || { echo "NotFound" >&2; exit 1; }; echo cronjob.batch/forge-config ;;
+  *' create job --from=cronjob/forge-config '*)
+    # The accounts' CronJob protects every repository of the organization.
+    for r in "$state"/forge/example/*.git; do [ -e "\$r" ] && touch "$state/protected-\$(basename "\$r" .git)"; done ;;
+  *' get job '*) echo '1/' ;;
+  *) echo "unexpected kubectl: \$*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$work/bin/infisical" "$work/bin/curl" "$work/bin/kubectl"
+
+script=$repo_root/technocomplex/scripts/forge-migrate.sh
+run() { # the script as technocomplex runs it, without a terminal
+  HOME=$work/home FORGE_ACCOUNTS_TEST=1 KUBECONFIG=$work/kubeconfig TECHNOCOMPLEX_CONTEXT='' TECHNOCOMPLEX_POLL=0 \
+    FORGE_MIGRATE_GITHUB_API="http://127.0.0.1:$port/gh" FORGE_MIGRATE_GITHUB_URL="file://$state/github" \
+    FORGE_MIGRATE_FORGE_GIT_URL="file://$state/forge" PATH="$work/bin:$PATH" \
+    "$script" "$instance" "$repo_root" "$@"
+}
+no_token_printed() { # FILE
+  local t
+  for t in "$read_token" "$mirror_token" "$admin_token" Admin-Password-0123456789; do
+    if grep -qF -- "$t" "$1"; then fail "a token was printed in $1"; fi
+  done
+}
+refs() { git --git-dir="$1" for-each-ref --format='%(refname) %(objectname)' refs/heads refs/tags; }
+
+# 1. Refusals before anything: an unknown repository, no argument, both.
+if run nope </dev/null >"$work/out" 2>&1; then fail "an unknown repository was accepted"; fi
+grep -q 'nope is not in values/forge-config/mirrors.yaml' "$work/out" || fail "unknown: $(cat "$work/out")"
+if run </dev/null >/dev/null 2>&1; then fail "ran without repositories"; fi
+if run --all alpha </dev/null >/dev/null 2>&1; then fail "ran with --all and a repository"; fi
+
+# 2. Dry run: says what it would do, changes nothing.
+run --all --dry-run </dev/null >"$work/out-dry" 2>&1 || { cat "$work/out-dry"; fail "the dry run failed"; }
+[ -z "$(ls "$state/forge/example")" ] || fail "the dry run imported something"
+grep -q 'dry run: nothing was changed' "$work/out-dry" || fail "dry run: $(cat "$work/out-dry")"
+
+# 3. No accounts yet: nothing migrated, the next action says so.
+touch "$work/no-accounts"
+if run --all </dev/null >"$work/out" 2>&1; then fail "ran without the accounts"; fi
+grep -q 'turn on forge-config' "$work/out" || fail "no accounts: $(cat "$work/out")"
+rm "$work/no-accounts"
+
+# 4. --all: the three, in the file's order.
+run --all </dev/null >"$work/out1" 2>&1 || { cat "$work/out1"; fail "the first run failed"; }
+order=$(grep -o '^==> [a-z]* ([0-9]/3)' "$work/out1" | cut -d' ' -f2 | tr '\n' ' ')
+[ "$order" = "beta alpha factory " ] || fail "wrong order: $order"
+for r in alpha beta factory; do
+  [ -d "$state/forge/example/$r.git" ] || fail "$r was not imported"
+  [ "$(yq -p json -oy '.issues and .pull_requests and .labels and .milestones and .private and (.mirror | not)' "$state/migrate-$r.json")" = true ] \
+    || fail "$r: the import did not ask for everything: $(cat "$state/migrate-$r.json")"
+  [ -e "$state/protected-$r" ] || fail "$r: protections not applied"
+done
+# Private: every branch and tag; public: the default branch and the tags only.
+[ "$(yq -p json -oy '.[0].branch_filter' "$state/mirrors-alpha.json")" = "" ] || fail "private mirror with a filter"
+[ "$(yq -p json -oy '.[0].branch_filter' "$state/mirrors-factory.json")" = main ] || fail "public mirror without the filter"
+[ "$(yq -p json -oy '.[0].sync_on_commit' "$state/mirrors-alpha.json")" = true ] || fail "mirror not synced on push"
+[ "$(refs "$state/forge/example/alpha.git")" = "$(refs "$state/github/acme/alpha.git")" ] || fail "alpha: GitHub differs"
+grep -q 'alpha: imported' "$work/out1" || fail "no summary line for alpha"
+grep -q 'push mirror of every branch and tag, synced' "$work/out1" || fail "summary: private mirror"
+grep -q 'push mirror of main and the tags' "$work/out1" || fail "summary: public mirror"
+grep -q 'none: the GitHub plan has no rulesets on private repositories' "$work/out1" || fail "summary: private ruleset"
+# No terminal: the public repository's ruleset is not written, and the next action says how.
+grep -q 'ruleset:     not written' "$work/out1" || fail "summary: ruleset not written: $(cat "$work/out1")"
+grep -q 'run technocomplex forge migrate --resync factory and give the admin token' "$work/out1" || fail "next: ruleset"
+grep -q "merge the CI pull request of alpha" "$work/out1" || fail "next: CI"
+grep -q 'add it to requiredChecks.repositories' "$work/out1" || { cat "$work/out1"; fail "next: required checks of the public repository"; }
+no_token_printed "$work/out1"
+
+# 5. Again: each repository is already on the forge and is not touched.
+cp "$state/calls.log" "$work/calls-before"
+run alpha </dev/null >"$work/out2" 2>&1 || { cat "$work/out2"; fail "the second run failed"; }
+grep -q 'alpha: already on the forge, not touched' "$work/out2" || fail "second run: $(cat "$work/out2")"
+if diff "$work/calls-before" "$state/calls.log" | grep -E '^> (POST|PUT|DELETE)'; then fail "the second run changed something"; fi
+
+# 6. The ruleset, with the admin token: the mirror's two rulesets, the old one removed.
+FORGEJO_ADMIN_USERNAME=forge-admin FORGEJO_ADMIN_PASSWORD=Admin-Password-0123456789 GITHUB_READ_TOKEN=$read_token \
+  GITHUB_ADMIN_TOKEN=$admin_token python3 "$repo_root/scripts/forge/forge-migrate.py" --forge-url "http://127.0.0.1:$port" \
+  --org example --github-owner acme --github-api "http://127.0.0.1:$port/gh" apply-ruleset factory >"$work/out3" 2>&1 \
+  || { cat "$work/out3"; fail "apply-ruleset failed"; }
+[ "$(yq -p json -oy '[.[].name] | sort | join(",")' "$state/rulesets-factory.json")" = \
+  "Mirror: only the mirror identity pushes branches,Mirror: only the mirror identity pushes tags" ] \
+  || fail "rulesets: $(cat "$state/rulesets-factory.json")"
+[ "$(yq -p json -oy '.[0].bypass_actors[0].actor_type' "$state/rulesets-factory.json")" = OrganizationAdmin ] || fail "bypass"
+FORGEJO_ADMIN_USERNAME=forge-admin FORGEJO_ADMIN_PASSWORD=Admin-Password-0123456789 GITHUB_READ_TOKEN=$read_token \
+  python3 "$repo_root/scripts/forge/forge-migrate.py" --forge-url "http://127.0.0.1:$port" \
+  --org example --github-owner acme --github-api "http://127.0.0.1:$port/gh" check-ruleset factory >"$work/out4" 2>&1 \
+  || { cat "$work/out4"; fail "the ruleset is not seen in place"; }
+no_token_printed "$work/out3"
+
+# 7. --resync with nothing of its own on the forge: imported again.
+old=$(yq -p json -oy '.created_at' "$state/forge-meta-beta.json")
+sleep 1
+run beta --resync </dev/null >"$work/out5" 2>&1 || { cat "$work/out5"; fail "resync failed"; }
+grep -q 'deleting it to import it again' "$work/out5" || fail "resync did not import again: $(cat "$work/out5")"
+[ "$(yq -p json -oy '.created_at' "$state/forge-meta-beta.json")" != "$old" ] || fail "beta was not imported again"
+[ "$(yq -p json -oy 'length' "$state/mirrors-beta.json")" = 1 ] || fail "resync left two mirrors"
+
+# 8. --resync with work of its own on the forge: kept, the mirror set again.
+git --git-dir="$state/forge/example/beta.git" update-ref refs/heads/feat/2-forge-only \
+  "$(git --git-dir="$state/forge/example/beta.git" commit-tree -m 'feat: on the forge' \
+    "$(git --git-dir="$state/forge/example/beta.git" rev-parse 'main^{tree}')" -p main)"
+old=$(yq -p json -oy '.created_at' "$state/forge-meta-beta.json")
+run beta --resync </dev/null >"$work/out6" 2>&1 || { cat "$work/out6"; fail "resync with own work failed"; }
+grep -q 'kept: the forge copy has work of its own (refs/heads/feat/2-forge-only' "$work/out6" || fail "own work: $(cat "$work/out6")"
+[ "$(yq -p json -oy '.created_at' "$state/forge-meta-beta.json")" = "$old" ] || fail "beta was imported again despite its own work"
+git --git-dir="$state/github/acme/beta.git" rev-parse --verify -q refs/heads/feat/2-forge-only >/dev/null || fail "the mirror did not push it"
+
+# 9. GitHub has work the forge lacks: the push mirror is refused (it would erase it), and the run
+# stops there; the next repositories are not started.
+git --git-dir="$state/github/acme/alpha.git" update-ref refs/heads/fix/3-on-github \
+  "$(git --git-dir="$state/github/acme/alpha.git" commit-tree -m 'fix: on GitHub' \
+    "$(git --git-dir="$state/github/acme/alpha.git" rev-parse 'main^{tree}')" -p main)"
+touch "$state/activity-alpha"
+if run alpha factory --resync </dev/null >"$work/out7" 2>&1; then fail "the mirror erased GitHub's work"; fi
+grep -q 'GitHub has work the forge does not (refs/heads/fix/3-on-github)' "$work/out7" || fail "refusal: $(cat "$work/out7")"
+grep -q 'Not started: factory' "$work/out7" || fail "the run went on after a failure"
+git --git-dir="$state/github/acme/alpha.git" rev-parse --verify -q refs/heads/fix/3-on-github >/dev/null || fail "GitHub's branch was erased"
+no_token_printed "$work/out7"
+echo "forge-migrate: all tests passed"
