@@ -6,6 +6,13 @@ image:
   # The rootless image: Forgejo runs as UID 1000, with its own SSH server on port 2222.
   rootless: true
 
+# The instance enables the Ingress and sets its host. Listing that host under `ingress.tls` too
+# gets it a Let's Encrypt certificate from cert-manager, when the instance runs it
+# (docs/certificates.md); without cert-manager, this annotation does nothing.
+ingress:
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+
 # The chart's test pod uses an unpinned busybox image.
 test:
   enabled: false

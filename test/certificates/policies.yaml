@@ -1,0 +1,22 @@
+# Policy the certificates package must pass (test/certificates/check.sh), applied offline with the
+# Kyverno CLI to the rendered manifests: cert-manager's namespace enforces Pod Security
+# `restricted` (apps/values.yaml), so every pod template it renders must meet that level. Kyverno
+# extends the rule to the pod templates of Deployments and Jobs. Cluster-side policies stay in
+# policies/.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: certificates-pod-security-restricted
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: restricted
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        podSecurity:
+          level: restricted
+          version: latest

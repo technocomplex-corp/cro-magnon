@@ -117,7 +117,7 @@ nothing to decrypt. `--kubeconfig` still wins over it, and a config file may not
 the login (browser or not, asked in the terminal) is stored in
 `${XDG_STATE_HOME:-~/.local/state}/technocomplex/infisical` (mode 0700, never in a repository or
 the image) and reused while it is valid, by every command that reads Infisical (the kubeconfig,
-`forge init`, `forge migrate`, `forge-secrets`, `forge-accounts`). Only the session is kept there: the CLI's
+`forge init`, `forge migrate`, `forge-secrets`, `forge-accounts`, `secrets`). Only the session is kept there: the CLI's
 encrypted backup of what it read stays on the tmpfs. `technocomplex logout` revokes it on the
 server and removes the directory.
 
@@ -139,6 +139,7 @@ its `bootstrap/` and `values/`.
 | `technocomplex logout` | Ends the Infisical session kept on this machine |
 | `technocomplex forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]`, `--show` | Generates the forge's secrets and writes the missing ones to the secret store, with the owner's own Infisical login: see below |
 | `technocomplex forge-accounts [--github-only] [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate and stores them, with the GitHub tokens the owner types: see below |
+| `technocomplex secrets [--replace NAME]...` | Stores the factory's secrets that the owner creates at a provider, today cert-manager's Cloudflare API token, with the page and permissions to create it: see below |
 | `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write (at `/run/technocomplex/work` when it is under `/tmp`, the toolbox's own tmpfs), the kubeconfig read-only; a kubeconfig of Infisical that cannot be read is only a warning here |
 | `technocomplex help` | The usage |
 
@@ -314,7 +315,23 @@ It writes **only what is missing**: `--replace NAME` issues or asks one again (`
 `renovate`, `MIRROR`, `READ`, `RENOVATE_GITHUB`); issuing a forge token again revokes the previous one at
 once. Without a readable kubeconfig, only the GitHub tokens are written. It never prints a value.
 
-Both commands run in the toolbox with `/tmp` (its `HOME`) on a tmpfs, so the session and every
+### technocomplex secrets
+
+Stores the factory's secrets that the owner creates at a provider and types once, in the Infisical
+project of the platform store, with the owner's own Infisical login. Today one:
+
+| Key | Use | Created at |
+| --- | --- | --- |
+| `CLOUDFLARE_DNS_API_TOKEN` | cert-manager's DNS-01 challenge for the Let's Encrypt certificates of the factory's host names ([certificates](certificates.md)) | `https://dash.cloudflare.com/profile/api-tokens`, Create Token, Custom token: Zone / DNS / Edit and Zone / Zone / Read, Zone Resources: Include / Specific zone / the instance's zone only |
+
+Before asking, it prints the page and the permissions, naming the zone of the instance's
+`values/cluster-issuers/values.yaml` (`cloudflare.dnsZones`). The token is typed (not shown; an
+empty answer skips it), then checked with Cloudflare's API before anything is written: the token
+must be active, and must find that zone as cert-manager does (`GET /zones?name=<zone>`, which needs
+Zone / Zone / Read). It writes **only what is missing**: `--replace CLOUDFLARE` asks it again. It
+never prints a value. No copy goes to the password manager: Cloudflare issues a new token.
+
+These three commands run in the toolbox with `/tmp` (its `HOME`) on a tmpfs, so the session and every
 value stay in memory; the instance repository, the ai-factory clone and the kubeconfig are mounted
 read-only under `/run/technocomplex/`.
 
@@ -326,7 +343,7 @@ toolbox image,
 use and never pushed to a registry. Its tag is a hash of `technocomplex/toolbox/`, so a change
 there rebuilds it. It runs as your user, with the host network (LAN and VPN routes), no
 capabilities, and only the paths a command needs mounted, at the same path as on the host (under
-`/run/technocomplex/` for `forge-secrets` and `forge-accounts`).
+`/run/technocomplex/` for `forge-secrets`, `forge-accounts` and `secrets`).
 Renovate updates the pinned versions.
 
 ## Test
@@ -348,6 +365,10 @@ Renovate updates the pinned versions.
   scripts against a stubbed Infisical CLI and API (and, for the tokens, a fake Forgejo API behind a
   stubbed `kubectl port-forward`), with a test instance: what is written where, only what is
   missing, and no value printed. They need yq, openssl and python3.
+- [`test/technocomplex/secrets.sh`](../test/technocomplex/secrets.sh) runs `secrets` against a
+  stubbed Infisical CLI and API and a stubbed Cloudflare API: a token refused, one that cannot find
+  the zone, or Cloudflare down writes nothing; Enter skips; a good token is checked, then written;
+  a second run asks nothing; `--replace`; no value printed. It needs yq.
 - [`test/technocomplex/forge-migrate.sh`](../test/technocomplex/forge-migrate.sh) runs
   `forge migrate` and `scripts/forge/forge-migrate.py` against a fake Forgejo API and a fake GitHub
   API ([`fake-forge-github.py`](../test/technocomplex/fake-forge-github.py)) whose Git repositories
@@ -362,6 +383,7 @@ test/technocomplex/forge-init.sh
 test/technocomplex/forge-secrets.sh
 test/technocomplex/forge-accounts.sh
 test/technocomplex/forge-migrate.sh
+test/technocomplex/secrets.sh
 ```
 
 To try `install` on a real cluster, start with `technocomplex install --dry-run`.

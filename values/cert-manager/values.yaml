@@ -1,0 +1,33 @@
+# Defaults of cert-manager's official chart (docs/certificates.md). The ClusterIssuers come from
+# the `cluster-issuers` Application.
+
+# The chart installs and upgrades its CRDs; they stay when the release is deleted (crds.keep),
+# with every Certificate.
+crds:
+  enabled: true
+
+# The DNS-01 self-check before Let's Encrypt is asked to validate: through public resolvers only,
+# so that a resolver of the LAN, which may answer the factory's host names with private addresses
+# (split-horizon DNS), never hides the challenge's TXT record.
+dns01RecursiveNameserversOnly: true
+dns01RecursiveNameservers: 1.1.1.1:53,9.9.9.9:53
+
+# Requests sized for a single small node; limits leave room for a burst at start.
+resources:
+  requests: {cpu: 10m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+webhook:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
+cainjector:
+  resources:
+    requests: {cpu: 10m, memory: 64Mi}
+    limits: {memory: 256Mi}
+
+startupapicheck:
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}

@@ -300,8 +300,8 @@ expect "Instance: $work/instance.git"
 expect "the Kubernetes API does not answer"
 rm "$STUB_CLUSTER/down"
 
-echo "==> forge-secrets and forge-accounts run their script with the instance and this clone"
-# The scripts themselves are tested by forge-secrets.sh and forge-accounts.sh; here, only how
+echo "==> forge-secrets, forge-accounts and secrets run their script with the instance and this clone"
+# The scripts themselves are tested by forge-secrets.sh, forge-accounts.sh and secrets.sh; here, only how
 # technocomplex runs them: fixed paths in the toolbox, mapped back by the docker stub.
 if tc forge-secrets </dev/null >"$out" 2>&1; then fail "forge-secrets ran without the store settings"; fi
 expect "the instance repository has no values/secret-stores/values.yaml"
@@ -320,6 +320,11 @@ for part in "dst=/run/technocomplex/instance,readonly" "dst=/run/technocomplex/a
 done
 tc forge-accounts --kubeconfig "$work/missing" </dev/null >"$out" 2>&1 || true
 expect "No readable kubeconfig at $work/missing"
+if tc secrets --bogus </dev/null >"$out" 2>&1; then fail "secrets accepted --bogus"; fi
+expect "usage: technocomplex secrets"
+run_line=$(grep '^run ' "$STUB_STATE/docker.log" | tail -n 1)
+grep -qF -- "/run/technocomplex/ai-factory/technocomplex/scripts/secrets.sh /run/technocomplex/instance /run/technocomplex/ai-factory" \
+  <<<"$run_line" || fail "secrets: docker run lacks its script: $run_line"
 rm -rf "$instance/values/secret-stores"
 
 echo "==> the kubeconfig read from Infisical, with the session kept on this machine"

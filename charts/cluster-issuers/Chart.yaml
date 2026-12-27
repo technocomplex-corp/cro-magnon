@@ -1,0 +1,7 @@
+apiVersion: v2
+name: cluster-issuers
+description: >-
+  The ClusterIssuers of cert-manager: Let's Encrypt, staging and production, with the DNS-01
+  challenge through Cloudflare's API by default.
+type: application
+version: 0.1.0
