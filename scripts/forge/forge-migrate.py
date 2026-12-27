@@ -500,7 +500,7 @@ class Migration:
             self.result["ci"] = "on the forge (.forgejo/workflows)"
         elif has_workflows(".github/workflows"):
             self.result["ci"] = ("not moved yet: Forgejo would run .github/workflows, written for GitHub; "
-                                 "merge the repository's CI pull request on the forge")
+                                 "move it to .forgejo/workflows/")
         else:
             self.result["ci"] = "no workflow"
         mine = self.push_mirrors()

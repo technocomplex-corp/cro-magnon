@@ -345,7 +345,7 @@ for repo in "${moved[@]}"; do
     case $ci in
       'on the forge'*)
         next_action "add each repository whose CI is green on the forge to requiredChecks.repositories (values/forge-config/values.yaml of the instance repository)" ;;
-      'not moved'*) next_action "merge the CI pull request of $repo on the forge (its workflows in .forgejo/workflows)" ;;
+      'not moved'*) next_action "move the CI of $repo to .forgejo/workflows/ (its CI pull request, merged on the forge now); until then Forgejo runs its .github/workflows/, written for GitHub" ;;
     esac
   fi
   if [[ $(result "$repo" mirror) == *public* ]]; then

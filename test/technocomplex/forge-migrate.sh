@@ -190,7 +190,7 @@ grep -q 'none: the GitHub plan has no rulesets on private repositories' "$work/o
 # No terminal: the public repository's ruleset is not written, and the next action says how.
 grep -q 'ruleset:     not written' "$work/out1" || fail "summary: ruleset not written: $(cat "$work/out1")"
 grep -q 'run technocomplex forge migrate --resync factory and give the admin token' "$work/out1" || fail "next: ruleset"
-grep -q "merge the CI pull request of alpha" "$work/out1" || fail "next: CI"
+grep -q "move the CI of alpha to .forgejo/workflows/" "$work/out1" || fail "next: CI"
 grep -q 'add it to requiredChecks.repositories' "$work/out1" || { cat "$work/out1"; fail "next: required checks of the public repository"; }
 no_token_printed "$work/out1"
 

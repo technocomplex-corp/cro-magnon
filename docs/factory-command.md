@@ -240,7 +240,7 @@ are taken in that order too, and each must be listed there. In order:
    never stored (fine-grained, the same owner, only those repositories, Administration: Read and
    write, one day), or Enter to leave them for a later `--resync`.
 4. **A summary**: for each repository its import, mirror, protections, ruleset and CI, then the next
-   actions (merge the CI pull request on the forge, add the repository to
+   actions (move the CI to `.forgejo/workflows/` where it is not yet, add the repository to
    `requiredChecks.repositories`, point the agents at the forge).
 
 `--dry-run` says what it would do and changes nothing; it asks for no token. Forgejo's API is
