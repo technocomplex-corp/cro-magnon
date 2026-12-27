@@ -321,6 +321,7 @@ grep -q 'Open one more issue on GitHub' "$work/out10" || fail "delta: no way out
 grep -q '^epsilon: imported' "$work/out10" || fail "epsilon did not move after delta failed: $(cat "$work/out10")"
 grep -q 'Failed: delta' "$work/out10" || fail "the summary does not name delta: $(cat "$work/out10")"
 grep -q 'technocomplex forge migrate delta --resync' "$work/out10" || fail "no next action for delta"
+grep -q 'point the agents at the forge' "$work/out10" || fail "no step 10 for epsilon, which moved"
 # One more issue on GitHub: imported. Then 90 again, and --resync: the forge copy is kept as it is.
 echo 91 >"$state/github/delta.issues"
 run delta </dev/null >"$work/out11" 2>&1 || { cat "$work/out11"; fail "delta with 91 issues and pull requests"; }
@@ -341,6 +342,11 @@ grep -q 'deleting it to import it again' "$work/out13" || fail "delta was not im
 rm "$state/forge-version"
 echo 91 >"$state/github/delta.issues"
 
+# A repository without issues on GitHub: its issue list is not read (GitHub answers 410).
+touch "$state/github/epsilon.no-issues"
+run epsilon --resync </dev/null >"$work/out15" 2>&1 || { cat "$work/out15"; fail "epsilon without issues"; }
+rm "$state/github/epsilon.no-issues"
+
 # 12. A failure of the protections, which the accounts' CronJob applies to every repository, stops
 # the run: the next repositories are not started.
 touch "$work/job-fails"
@@ -348,6 +354,5 @@ if run delta epsilon --resync </dev/null >"$work/out14" 2>&1; then fail "the run
 rm "$work/job-fails"
 grep -q 'protections: FAILED' "$work/out14" || fail "protections: $(cat "$work/out14")"
 grep -q 'Not started: epsilon' "$work/out14" || fail "the run went on after the protections failed: $(cat "$work/out14")"
-no_token_printed "$work/out10"
-no_token_printed "$work/out14"
+for out in out10 out11 out12 out13 out14; do no_token_printed "$work/$out"; done
 echo "forge-migrate: all tests passed"

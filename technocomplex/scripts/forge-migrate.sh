@@ -364,11 +364,11 @@ if [ -n "$stopped" ]; then
   done
   [ "${#left[@]}" -eq 0 ] || note "Not started: ${left[*]}"
 fi
+if [ "${#moved[@]}" -gt 0 ] && [ -z "$dry_run" ]; then
+  next_action "point the agents at the forge (step 10): pushes to a private GitHub mirror are overwritten by the next mirror sync"
+fi
 if [ "${#failed[@]}" -gt 0 ]; then
   note "Failed: ${failed[*]}"
   finish 1
-fi
-if [ "${#moved[@]}" -gt 0 ] && [ -z "$dry_run" ]; then
-  next_action "point the agents at the forge (step 10): pushes to a private GitHub mirror are overwritten by the next mirror sync"
 fi
 finish 0

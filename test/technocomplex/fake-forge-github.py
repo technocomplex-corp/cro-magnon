@@ -7,7 +7,7 @@ Usage: fake-forge-github.py STATE_DIR   (prints "Forwarding from 127.0.0.1:PORT 
 
 STATE_DIR holds forge/<org>/<repo>.git, github/<owner>/<repo>.git, github/<repo>.private (a file:
 the repository is private), github/<repo>.issues (the number of its issues and pull requests,
-0 when missing), forge-version (Forgejo's version, 15.0.14 when missing), and the files the fake
+0 when missing), github/<repo>.no-issues (its issues are turned off), forge-version (Forgejo's version, 15.0.14 when missing), and the files the fake
 writes: forge-meta-<repo>.json,
 mirrors-<repo>.json, rulesets-<repo>.json, protected-<repo> (written by the kubectl stub, as the
 accounts' CronJob would), activity-<repo> (an issue changed on the forge), migrate-<repo>.json
@@ -215,11 +215,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not os.path.exists(path):
             return self.answer(404, {"message": "Not Found"})
         private = os.path.exists(os.path.join(STATE, "github", repo + ".private"))
+        no_issues = os.path.exists(os.path.join(STATE, "github", repo + ".no-issues"))
         rest = p[3:]
         if not rest and m == "GET":
             return self.answer(200, {"name": repo, "private": private, "default_branch": "main",
-                                     "archived": False, "owner": {"login": OWNER, "type": "Organization"}})
+                                     "archived": False, "has_issues": not no_issues,
+                                     "owner": {"login": OWNER, "type": "Organization"}})
         if rest == ["issues"] and m == "GET":
+            if no_issues:
+                return self.answer(410, {"message": "Issues are disabled for this repo"})
             # Issues and pull requests together, as GitHub lists them.
             page, per_page = int(query.get("page", ["1"])[0]), int(query.get("per_page", ["30"])[0])
             numbers = list(range(1, issue_count(repo) + 1))[(page - 1) * per_page:page * per_page]

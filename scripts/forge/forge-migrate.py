@@ -245,9 +245,12 @@ class Migration:
                         f"changed on the forge on {item.get('updated_at')}, after the import")
         return ""
 
-    def importable(self):
+    def importable(self, github_repo):
         """Fails when Forgejo's migration would fail on GitHub's issue list (see GITHUB_ISSUE_PAGE),
         before anything is deleted or imported."""
+        if github_repo.get("has_issues") is False:
+            # GitHub answers 410 for the issue list of a repository without issues.
+            return
         version = (self.forge.get("/version") or {}).get("version") or ""
         major = re.match(r"v?(\d+)\.", version)
         if major and int(major.group(1)) >= ISSUE_PAGE_FIXED_IN:
@@ -325,7 +328,7 @@ class Migration:
                 reimport = True
         if reimport:
             # Before the forge copy is deleted: it stays when the import would fail.
-            self.importable()
+            self.importable(github_repo)
             if repo is not None:
                 log("  the forge copy has nothing GitHub lacks: deleting it to import it again")
                 self.forge.call("DELETE", f"/repos/{self.org}/{self.repo}", ok404=False)
