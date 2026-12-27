@@ -171,7 +171,7 @@ applications:
   # and restore test, and the self-hosted Renovate that works on its repositories. All off by
   # default: the instance turns them on once their secrets are in its secret store and its
   # off-site bucket exists. Their namespaces enforce a Pod Security level, and no pod of the
-  # forge is privileged.
+  # forge is privileged but the runner's Docker daemon, in its own namespace.
   #
   # Forgejo, from its official chart, with SQLite on one volume (product-spec.md#forge).
   forgejo:
@@ -187,9 +187,10 @@ applications:
       name: forgejo
       version: 17.3.5
 
-  # Rootless BuildKit: the only image builder of the forge's CI, reached by the runner over
-  # mutual TLS. Baseline, not restricted: rootless BuildKit needs a seccomp profile of the
-  # node (see docs/forge.md#buildkit-on-talos).
+  # Rootless BuildKit, an optional image builder of the forge's CI (jobs build with the
+  # runner's Docker daemon by default), reached by the runner over mutual TLS. Baseline, not
+  # restricted: rootless BuildKit needs a seccomp profile of the node (see
+  # docs/forge.md#buildkit-on-talos).
   buildkit:
     enabled: false
     # Stateless: its build cache is an emptyDir, lost at every restart anyway.
@@ -201,8 +202,9 @@ applications:
       pod-security.kubernetes.io/enforce: baseline
     path: charts/buildkit
 
-  # The Forgejo Actions runner, in host mode, one fresh pod per job. After Forgejo, which
-  # registers it.
+  # The Forgejo Actions runner, one fresh pod per job with its own Docker daemon
+  # (Docker-in-Docker, privileged: decided by the owner on 2026-12-28, see
+  # docs/forge.md#actions-runner). After Forgejo, which registers it.
   forgejo-runner:
     enabled: false
     # Job-only: one pod per CI job, nothing kept between jobs.
@@ -211,7 +213,8 @@ applications:
     syncWave: 5
     namespace: forgejo-runner
     namespaceLabels:
-      pod-security.kubernetes.io/enforce: restricted
+      # The only privileged namespace of the forge: the Docker-in-Docker sidecar.
+      pod-security.kubernetes.io/enforce: privileged
     path: charts/forgejo-runner
 
   # Daily backup of the forge (forgejo dump, restic, off-site bucket), the monthly restore

@@ -1,4 +1,7 @@
 {{- define "forgejo-runner.containerSecurityContext" -}}
+runAsNonRoot: true
+runAsUser: 1000
+runAsGroup: 1000
 allowPrivilegeEscalation: false
 readOnlyRootFilesystem: true
 capabilities:
@@ -37,10 +40,8 @@ spec:
           restartPolicy: Never
           automountServiceAccountToken: false
           enableServiceLinks: false
+          # Non-root everywhere but in the Docker daemon, which runs as root and privileged.
           securityContext:
-            runAsNonRoot: true
-            runAsUser: 1000
-            runAsGroup: 1000
             fsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
@@ -70,6 +71,46 @@ spec:
                 - name: secret
                   mountPath: /secret
                   readOnly: true
+            # The jobs' Docker daemon (Docker-in-Docker), a native sidecar: it starts before the
+            # runner, which needs it from its start, and stops when the runner exits, so each
+            # job gets a new, empty daemon. The only privileged container of the forge, in the
+            # only namespace labelled Pod Security `privileged` (docs/forge.md#actions-runner).
+            - name: dind
+              image: {{ printf "%s:%s" .Values.dind.image.repository .Values.dind.image.tag | quote }}
+              restartPolicy: Always
+              args:
+                - dockerd
+                # Only a Unix socket, in the volume shared with the runner, for the runner's group
+                # (not in /run/docker, the daemon's own state directory).
+                - --host=unix:///run/dind/docker.sock
+                - --group=1000
+                {{- range .Values.dind.extraArgs }}
+                - {{ . | quote }}
+                {{- end }}
+              env:
+                # No TCP listener, so no TLS certificates to generate.
+                - name: DOCKER_TLS_CERTDIR
+                  value: ""
+                - name: DOCKER_HOST
+                  value: unix:///run/dind/docker.sock
+              securityContext:
+                privileged: true
+                # Implied by `privileged`; said so that the policy tests name what they allow.
+                allowPrivilegeEscalation: true
+                runAsUser: 0
+                runAsGroup: 0
+                runAsNonRoot: false
+              startupProbe:
+                exec:
+                  command: [docker, version]
+                periodSeconds: 2
+                failureThreshold: 60
+              resources: {{- toYaml .Values.dind.resources | nindent 16 }}
+              volumeMounts:
+                - name: docker-socket
+                  mountPath: /run/dind
+                - name: docker-data
+                  mountPath: /var/lib/docker
           containers:
             - name: runner
               image: {{ printf "%s:%s" .Values.toolsImage.repository .Values.toolsImage.tag | quote }}
@@ -82,6 +123,8 @@ spec:
               env:
                 - name: HOME
                   value: /home/runner
+                - name: DOCKER_HOST
+                  value: unix:///run/dind/docker.sock
                 - name: BUILDKIT_HOST
                   value: {{ .Values.buildkit.address | quote }}
                 - name: BUILDKIT_TLS_DIR
@@ -94,6 +137,8 @@ spec:
               volumeMounts:
                 - name: runner
                   mountPath: /runner
+                - name: docker-socket
+                  mountPath: /run/dind
                 - name: config
                   mountPath: /etc/forgejo-runner
                   readOnly: true
@@ -120,8 +165,14 @@ spec:
             - name: buildkit-client
               secret:
                 secretName: {{ .Values.buildkit.tlsSecret }}
-                # The runner works without BuildKit; only image builds need it.
+                # Optional: jobs build images with the pod's Docker daemon by default.
                 optional: true
+            - name: docker-socket
+              emptyDir:
+                sizeLimit: 1Mi
+            - name: docker-data
+              emptyDir:
+                sizeLimit: {{ .Values.dind.storageSizeLimit }}
             - name: home
               emptyDir:
                 sizeLimit: {{ .Values.workSizeLimit }}

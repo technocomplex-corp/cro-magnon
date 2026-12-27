@@ -17,23 +17,28 @@ Forgejo keeps a local admin login until single sign-on (step 4).
 | Application | Chart | Namespace (Pod Security) | Wave | What it runs |
 | --- | --- | --- | --- | --- |
 | `forgejo` | Forgejo's official chart (OCI `code.forgejo.org/forgejo-helm/forgejo`) | `forgejo` (`restricted`) | 0 | Forgejo, rootless image, SQLite on one volume (`forgejo-data`), the container registry, Actions; a sidecar that registers the runner |
-| `buildkit` | [`charts/buildkit`](../charts/buildkit/) | `buildkit` (`baseline`) | 0 | Rootless BuildKit, the only image builder, behind mutual TLS |
-| `forgejo-runner` | [`charts/forgejo-runner`](../charts/forgejo-runner/) | `forgejo-runner` (`restricted`) | 5 | The Actions runner, host mode, one fresh pod per job |
+| `buildkit` | [`charts/buildkit`](../charts/buildkit/) | `buildkit` (`baseline`) | 0 | Rootless BuildKit, an optional image builder behind mutual TLS |
+| `forgejo-runner` | [`charts/forgejo-runner`](../charts/forgejo-runner/) | `forgejo-runner` (`privileged`) | 5 | The Actions runner, one fresh pod per job with its own Docker daemon (Docker-in-Docker) |
 | `forge-backup` | [`charts/forge-backup`](../charts/forge-backup/) | `forgejo` | 5 | The daily backup, the monthly restore test, the restore Job, their alerts |
 | `forge-config` | [`charts/forge-config`](../charts/forge-config/) | `forgejo` | 5 | The organization, the accounts and teams, the branch and tag protections of every repository ([accounts and protections](#accounts-and-protections)) |
 | `renovate` | Renovate's official chart | `renovate` (`restricted`) | 5 | Self-hosted Renovate as a CronJob ([renovate.md](renovate.md#self-hosted-renovate-on-the-forge)) |
 
-No pod of the forge is privileged, shares a host namespace or mounts a host path. Each
-namespace enforces its Pod Security level through the label Argo CD sets on it, and the
-[tests](#tests) check the rendered manifests against the same levels.
+No pod of the forge shares a host namespace or mounts a host path, and only one container is
+privileged: the runner's Docker daemon, in the namespace `forgejo-runner`, the only one labelled
+`privileged` ([Actions runner](#actions-runner)). Each namespace enforces its Pod Security level
+through the label Argo CD sets on it, and the [tests](#tests) check the rendered manifests
+against the same levels, the runner's other containers against `restricted`.
 
 ## Turn it on in an instance
 
 Step 7 of the migration. In this order:
 
-1. **The nodes** (cluster layer): BuildKit needs user namespaces and a seccomp profile on every
-   node that may run it ([BuildKit on Talos](#buildkit-on-talos)). Check the size of the nodes
-   too: the runner's pod asks for 1 GiB, BuildKit for 512 MiB, both may use 4 GiB.
+1. **The nodes** (cluster layer): the runner needs nothing of them but Kubernetes 1.29 or later,
+   for its native sidecar ([Docker-in-Docker on Talos](#docker-in-docker-on-talos)); BuildKit,
+   while it is on, needs user namespaces and a seccomp profile on every node that may run it
+   ([BuildKit on Talos](#buildkit-on-talos)). Check the size of the nodes too: the runner's pod
+   asks for 1.5 GiB (runner and Docker daemon) and may use 12 GiB, BuildKit asks for 512 MiB and
+   may use 4 GiB.
 2. **The off-site bucket**: create a Cloudflare R2 bucket for the forge's backups, and an R2 API
    token with *Object Read & Write* on that bucket only. The restic repository is
    `s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>/forgejo`; the first backup creates
@@ -228,35 +233,88 @@ does not have ([factory command](factory-command.md#technocomplex-forge-accounts
 
 ## Actions runner
 
-Host mode, as decided: job steps run directly in the runner's container, from the pinned tools
-image [`images/forge-runner`](../images/forge-runner/Dockerfile) (node 26, helm, gitleaks,
-lychee, commitlint and semantic-release at the versions of the factory's presets, the `docker`
-client with buildx, yq, kubeconform, crane, shellcheck, git, jq, python3). Workflows say
-`runs-on: host`, and never use `container:`, `services:` or Docker actions: there is no Docker
-daemon. The template's workflows follow this rule, and the [tests](#tests) check it.
+Docker-in-Docker, decided by the owner on 2026-12-28 ("simple, a bit less secure, we are not a
+bank"; [product spec](product-spec.md#actions-runner)), in place of host mode with rootless
+BuildKit. Each runner pod has its own Docker daemon, a privileged Docker-in-Docker sidecar
+(`docker:<version>-dind`), and the runner accepts two labels:
+
+| Label | Where the steps run | Docker |
+| --- | --- | --- |
+| `docker` (the default for workflows) | In a container of the pod's daemon: `data.forgejo.org/oci/node:24-trixie` (node, git, curl), or the job's `container:` image | `container:`, `services:`, Docker actions; the daemon's socket is mounted at `/var/run/docker.sock`, so `docker build`, `docker run` and `docker compose` work with a client in the image |
+| `host` | Directly in the runner's container, from the pinned tools image | The same daemon, through `DOCKER_HOST` |
+
+```yaml
+jobs:
+  test:
+    runs-on: docker
+    container: { image: python:3.14 }  # optional
+    services:
+      db: { image: postgres:18, env: { POSTGRES_PASSWORD: test } }
+    steps:
+      - uses: actions/checkout@v5
+      - run: ./test.sh  # reaches the database as `db:5432`
+```
+
+The tools image [`images/forge-runner`](../images/forge-runner/Dockerfile) (node 26, helm,
+gitleaks, lychee, commitlint and semantic-release at the versions of the factory's presets, the
+`docker` client with buildx, yq, kubeconform, crane, shellcheck, git, jq, python3) is the
+runner's container, where `host` jobs run; a job that wants those tools without installing them
+says `runs-on: host`. A job container reaches the daemon's socket when it runs as root or with
+UID or GID 1000, the group the socket belongs to. Job containers are not privileged
+(`container.privileged: false`), and a workflow cannot bind-mount paths of the daemon's container
+(`valid_volumes` is empty).
 
 **A fresh pod per job**: a CronJob starts a runner pod every minute unless one is already running
 (`concurrencyPolicy: Forbid`), so there is at most one. The pod runs `forgejo-runner one-job
---wait`: it waits for one job, runs it and exits; its pod is never reused. Everything a job may
-write is an `emptyDir` (HOME, the work directory, `/tmp`) on a read-only root filesystem, so
-nothing reaches the next job, the release job included. Costs of this mechanism, accepted for one
-runner:
+--wait`: it waits for one job, runs it and exits; its pod is never reused. The Docker daemon is a
+native sidecar (an init container with `restartPolicy: Always`): it starts first, the runner
+starts once `docker version` answers, and it stops when the runner exits. Its data
+(`/var/lib/docker`: images, containers, volumes, build cache) and everything the runner's
+container may write (HOME, the work directory, `/tmp`, on a read-only root filesystem) are
+`emptyDir` volumes, so nothing a job writes, pulls or builds reaches the next job, the release job
+included. Costs of this mechanism, accepted for one runner:
 
 - a new pod starts within a minute after the previous job ends, so a workflow of several jobs
   waits up to a minute between them;
+- every job pulls its images again (no cache survives the pod): the default image comes from
+  Forgejo's registry `data.forgejo.org`, not Docker Hub and its rate limit, and an instance may
+  give the daemon a registry mirror (`dind.extraArgs`, such as
+  `--registry-mirror=https://mirror.example.com`);
 - a job runs at most three hours (`jobTimeout`); a pod may wait for a job as long as needed (no
   `activeDeadlineSeconds` by default, so a job picked up late is never cut short).
 
+**Security, as accepted by the owner**: the Docker daemon is privileged, so a job, which reaches
+its socket, can take root on the node. The limits are those of the decision: the namespace
+`forgejo-runner` alone is labelled Pod Security `privileged`; the daemon is its only privileged
+container, held so by the [tests](#tests), which hold every other container there to
+`restricted`; it listens only on a Unix socket in a volume shared with the runner (no TCP port,
+nothing reachable from the network); and the runner only takes jobs of the forge's own
+repositories, whose code comes from the owner and the agents (external pull requests are brought
+over by the owner after review).
+
 The runner binary comes from its official image, copied into the pod by an init container, which
 also writes the runner's registration file from the shared secret; the tools image does not pin
-the runner. In host mode a job can read that registration (the pod has nothing else to protect
-it from its own steps): the runner only takes jobs of the forge's own repositories, whose code
-comes from the owner and the agents.
+the runner. A job can read that registration (the pod has nothing else to protect it from its own
+steps): the same trust as above.
+
+### Docker-in-Docker on Talos
+
+From Talos's defaults, as of 2026-12-27 (not yet checked on the owner's cluster): the nodes
+need nothing. Talos enforces Pod Security through the API server's admission, with `baseline` as the
+cluster default and namespace labels taking precedence, so a namespace labelled `privileged`
+admits privileged pods. The rootful daemon needs no user namespace (unlike rootless BuildKit),
+its kernel needs (overlayfs, bridge, netfilter, IP forwarding) are those of Kubernetes itself,
+and its `/var/lib/docker` is an `emptyDir` on the node's `/var`, on which `overlay2` works. Native
+sidecars need Kubernetes 1.29 or later. To check when the forge is turned on: that the daemon
+starts (its log names the storage driver and the iptables backend; the image picks `nft` or
+`legacy` by what works) and that a job's `services:` are reachable.
 
 ## Image builds
 
-The jobs build images on the BuildKit service, the only builder, with the buildx `remote`
-driver:
+The jobs build images with the pod's Docker daemon by default (`docker build`, `docker buildx
+build`, `docker login`, `docker push`), on either label. BuildKit stays available, but no longer
+required: an instance that keeps the `buildkit` Application on lets jobs build there, with the
+buildx `remote` driver, without the daemon:
 
 ```yaml
 - run: forge-buildx  # creates and selects the builder `forge` from the pod's client certificate
@@ -273,8 +331,8 @@ driver:
   connect, where the cluster's network plugin enforces it.
 - **Cache per repository**, in the registry, next to the image (`--cache-to type=registry`); the
   service's own cache is an `emptyDir`, lost when its pod restarts.
-- **Registry login without a daemon**: `docker login` needs a Docker daemon, so
-  `forge-registry-login` writes the credentials file that buildx and crane read.
+- **Registry login without a daemon**: `forge-registry-login` writes the credentials file that
+  buildx and crane read (`docker login` works too now that the pod has a daemon).
 - **Architecture**: builds are for the node's architecture (the tools image is `linux/amd64`). A
   multi-architecture build needs QEMU from the node OS or a second BuildKit service
   (product-spec, to decide when a project needs it).
@@ -289,7 +347,8 @@ years. `technocomplex forge-secrets` runs it and puts the five files in the stor
 
 ### BuildKit on Talos
 
-Checked on 2026-12-26 against the sources (not yet on the owner's cluster):
+Only while the optional `buildkit` Application is on. Checked on 2026-12-26 against the sources
+(not yet on the owner's cluster):
 
 - **User namespaces are off on Talos by default.** Talos's kernel hardening sets
   `user.max_user_namespaces` to `0` (`pkg/kernel/kspp/kspp.go` in siderolabs/talos); its own
@@ -467,11 +526,14 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   [`test/lib/pod_rules.py`](../test/lib/pod_rules.py) (rules of the API server that schemas do
   not carry: unique container, volume and port names in a pod, volume mounts that resolve; a
   name used twice is refused when Argo CD syncs), applies [`test/forge/policies.yaml`](../test/forge/policies.yaml)
-  (no privileged container or host namespace; Pod Security `restricted` for `forgejo`,
-  `forgejo-runner` and `renovate`, `baseline` for `buildkit`) with the Kyverno CLI and checks that
-  a privileged pod is refused, checks that pinned versions agree, that no template workflow uses
-  `container:` or `services:`, lints the scripts, tests the restore layout on a synthetic dump,
-  and generates BuildKit certificates;
+  (no privileged container but the runner's Docker-in-Docker sidecar, no host namespace; Pod
+  Security `restricted` for `forgejo` and `renovate`, and for every container of
+  `forgejo-runner` but the sidecar, `baseline` for `buildkit`) with the Kyverno CLI and checks that
+  the policies refuse a privileged pod, the runner's pod outside its namespace, a privileged runner
+  container and a privileged sidecar of another image; checks that the namespace
+  `forgejo-runner` is labelled `privileged` and the daemon is a native sidecar, that pinned
+  versions agree, lints the scripts, tests the restore layout on a synthetic dump, and generates
+  BuildKit certificates;
 - [`test/forge/accounts.sh`](../test/forge/accounts.sh): starts a throwaway Forgejo in a
   container (the package's image and `app.ini` settings), applies the rendered configuration of
   `forge-config`, issues every token with `forge-tokens.py`, and runs

@@ -21,5 +21,15 @@ data:
     cache:
       # Nothing outlives a job's pod: a cache server in it would be lost with it.
       enabled: false
+    container:
+      # The daemon of the Docker-in-Docker sidecar, also mounted in each job container at
+      # /var/run/docker.sock, so that its steps can run `docker build` and `docker run`.
+      docker_host: unix:///run/dind/docker.sock
+      # A network per job, which its `services:` join.
+      network: ""
+      # Job containers are not privileged; the daemon itself is.
+      privileged: false
+      # Workflows may not bind-mount paths of the daemon's container.
+      valid_volumes: []
     host:
       workdir_parent: /home/runner/work

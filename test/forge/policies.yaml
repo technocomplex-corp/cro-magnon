@@ -1,7 +1,10 @@
 # Policies the forge's manifests must pass (test/forge/check.sh), applied offline with the
 # Kyverno CLI to the rendered manifests. Kyverno extends each Pod rule to the pod templates of
 # Deployments, Jobs and CronJobs. They mirror what the cluster enforces through the Pod Security
-# labels of the forge's namespaces (apps/values.yaml); cluster-side policies stay in policies/.
+# labels of the forge's namespaces (apps/values.yaml), and hold the forge's own manifests to
+# more: the namespace `forgejo-runner` is labelled `privileged` for the runner's Docker daemon
+# only, and every other container there is held to `restricted`. Cluster-side policies stay in
+# policies/.
 apiVersion: kyverno.io/v1
 kind: ClusterPolicy
 metadata:
@@ -15,12 +18,37 @@ spec:
         any:
           - resources:
               kinds: [Pod]
+      exclude:
+        any:
+          - resources:
+              namespaces: [forgejo-runner]
       validate:
         message: No container of the forge may be privileged.
         pattern:
           spec:
             =(initContainers):
               - =(securityContext):
+                  =(privileged): "false"
+            containers:
+              - =(securityContext):
+                  =(privileged): "false"
+    # The one exception, decided by the owner on 2026-12-28 (docs/forge.md#actions-runner): the
+    # runner's Docker-in-Docker sidecar, the init container `dind` of the runner's pod.
+    - name: no-privileged-container-but-dind
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [forgejo-runner]
+      validate:
+        message: >-
+          In forgejo-runner, only the Docker-in-Docker sidecar (init container `dind`) may be
+          privileged.
+        pattern:
+          spec:
+            =(initContainers):
+              - (name): "!dind"
+                =(securityContext):
                   =(privileged): "false"
             containers:
               - =(securityContext):
@@ -46,17 +74,51 @@ spec:
   validationFailureAction: Enforce
   background: false
   rules:
-    # The namespaces of Forgejo (and its backup), the runner and Renovate: `restricted`.
+    # The namespaces of Forgejo (and its backup) and Renovate: `restricted`.
     - name: restricted
       match:
         any:
           - resources:
               kinds: [Pod]
-              namespaces: [forgejo, forgejo-runner, renovate]
+              namespaces: [forgejo, renovate]
       validate:
         podSecurity:
           level: restricted
           version: latest
+    # The runner's namespace is labelled `privileged` for its Docker daemon; every other container
+    # of its pods stays `restricted`. The exclusions are for the image of the Docker daemon only,
+    # and the rule above keeps it to the container `dind`.
+    - name: restricted-but-dind
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: [forgejo-runner]
+      validate:
+        podSecurity:
+          level: restricted
+          version: latest
+          exclude:
+            - controlName: Privileged Containers
+              images: [docker.io/library/docker:*-dind]
+              restrictedField: spec.initContainers[*].securityContext.privileged
+              values: ["true"]
+            - controlName: Privilege Escalation
+              images: [docker.io/library/docker:*-dind]
+              restrictedField: spec.initContainers[*].securityContext.allowPrivilegeEscalation
+              values: ["true"]
+            - controlName: Capabilities
+              images: [docker.io/library/docker:*-dind]
+              restrictedField: spec.initContainers[*].securityContext.capabilities.drop
+              values: ["undefined"]
+            - controlName: Running as Non-root
+              images: [docker.io/library/docker:*-dind]
+              restrictedField: spec.initContainers[*].securityContext.runAsNonRoot
+              values: ["false"]
+            - controlName: Running as Non-root user
+              images: [docker.io/library/docker:*-dind]
+              restrictedField: spec.initContainers[*].securityContext.runAsUser
+              values: ["0"]
     # BuildKit: `baseline`, with the node's seccomp profile (docs/forge.md#buildkit-on-talos).
     - name: baseline
       match:

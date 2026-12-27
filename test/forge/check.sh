@@ -4,12 +4,12 @@
 #   2. validates the manifests against the Kubernetes API: schemas with kubeconform (strict),
 #      then the rules schemas do not carry (unique container, volume and port names in a pod,
 #      volume mounts that resolve), which the API server enforces and Argo CD reports at sync;
-#   3. applies the forge's policies (no privileged pod, Pod Security level of each namespace) with
-#      the Kyverno CLI, and checks that a privileged pod would be refused;
+#   3. applies the forge's policies (no privileged pod but the runner's Docker-in-Docker sidecar,
+#      Pod Security level of each namespace) with the Kyverno CLI, and checks that they refuse a
+#      privileged pod elsewhere and any other privileged container in the runner's namespace;
 #   4. checks that pinned versions agree (tools image, Forgejo image of the backup and sidecar);
-#   5. checks the workflow rule of the template (no `container:` or `services:`);
-#   6. lints the scripts and tests the restore layout on a synthetic dump;
-#   7. generates BuildKit certificates and checks them.
+#   5. lints the scripts and tests the restore layout on a synthetic dump;
+#   6. generates BuildKit certificates and checks them.
 # The permission tests of the accounts (test/forge/accounts.sh) need Docker and run apart.
 #
 # Requires: helm, yq (v4), kubeconform, kyverno, shellcheck, python3 (>= 3.12), openssl. Needs
@@ -63,6 +63,11 @@ done
   || fail "the CronJob forge-restore must be suspended"
 [[ "$(yq 'select(.kind == "CronJob") | .spec.concurrencyPolicy' "$out/forgejo-runner.yaml")" == "Forbid" ]] \
   || fail "the runner must run one job at a time"
+[[ "$(yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.initContainers[] | select(.name == "dind") | .restartPolicy' \
+  "$out/forgejo-runner.yaml")" == "Always" ]] \
+  || fail "the runner's Docker daemon must be a native sidecar (init container dind, restartPolicy Always)"
+[[ "$(yq '.applications."forgejo-runner".namespaceLabels."pod-security.kubernetes.io/enforce"' "$root/apps/values.yaml")" == "privileged" ]] \
+  || fail "the namespace forgejo-runner must be labelled privileged for the Docker-in-Docker sidecar"
 yq -e 'select(.kind == "CronJob" and .metadata.name == "forge-config")' "$out/forge-config.yaml" > /dev/null \
   || fail "forge-config renders no CronJob forge-config (technocomplex creates its Jobs from it)"
 yq -e 'select(.kind == "ConfigMap" and .metadata.name == "forge-config") | .data["config.json"] | from_json | .accounts.dev' \
@@ -89,7 +94,17 @@ if [[ ! "$summary" =~ fail:\ 0,.*error:\ 0, ]] || [[ "$summary" =~ ^pass:\ 0, ]]
   cat "$out/kyverno.txt" >&2
   fail "policy failures or errors"
 fi
-# The policies themselves refuse what they must.
+# The policies themselves refuse what they must: a privileged pod outside the runner's namespace,
+# even the Docker daemon's, and any other privileged container in it.
+refused() {
+  local what="$1" file="$2"
+  if kyverno apply "$root/test/forge/policies.yaml" --resource "$file" --remove-color \
+    > "$out/bad.txt" 2>&1 && grep -qE '^pass: [0-9]+, fail: 0,' "$out/bad.txt"; then
+    cat "$out/bad.txt" >&2
+    fail "$what passes the policies"
+  fi
+  echo "    $what is refused"
+}
 cat > "$out/bad.yaml" <<'POD'
 apiVersion: v1
 kind: Pod
@@ -103,12 +118,15 @@ spec:
       securityContext:
         privileged: true
 POD
-if kyverno apply "$root/test/forge/policies.yaml" --resource "$out/bad.yaml" --remove-color \
-  > "$out/bad.txt" 2>&1 && grep -qE '^pass: [0-9]+, fail: 0,' "$out/bad.txt"; then
-  cat "$out/bad.txt" >&2
-  fail "a privileged pod passes the policies"
-fi
-echo "    a privileged pod is refused"
+refused "a privileged pod" "$out/bad.yaml"
+yq 'select(.kind == "CronJob") | .metadata.namespace = "buildkit"' "$out/forgejo-runner.yaml" > "$out/bad.yaml"
+refused "the runner's pod outside its namespace" "$out/bad.yaml"
+yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[0].securityContext.privileged = true' \
+  "$out/forgejo-runner.yaml" > "$out/bad.yaml"
+refused "a privileged runner container" "$out/bad.yaml"
+yq 'select(.kind == "CronJob") | (.spec.jobTemplate.spec.template.spec.initContainers[] | select(.name == "dind") | .image) = "example.com/image:1.0.0"' \
+  "$out/forgejo-runner.yaml" > "$out/bad.yaml"
+refused "a privileged sidecar of another image" "$out/bad.yaml"
 
 echo "==> Pinned versions agree"
 tools_tag="$(yq '.toolsImage.tag' "$root/charts/forgejo-runner/values.yaml")"
@@ -123,13 +141,6 @@ for image in \
     || fail "Forgejo image $image differs from the forgejo chart's version ($app_version-rootless)"
 done
 echo "    tools image $tools_tag, Forgejo $app_version"
-
-echo "==> Workflow rule: no container: or services:"
-mapfile -t workflows < <(find "$root/template" -path '*/workflows/*' -type f)
-if ((${#workflows[@]})) && grep -nE '^\s*(container|services)\s*:' "${workflows[@]}"; then
-  fail "a template workflow uses container: or services:, which the forge's runner cannot run"
-fi
-echo "    ${#workflows[@]} workflows checked"
 
 echo "==> Scripts"
 shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forge-backup/scripts/*.sh \
