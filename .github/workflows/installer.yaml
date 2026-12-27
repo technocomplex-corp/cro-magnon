@@ -20,7 +20,7 @@ permissions:
 concurrency:
   group: installer-${{ github.ref }}
   # Never cancel runs on main: every merged commit is validated.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   test:

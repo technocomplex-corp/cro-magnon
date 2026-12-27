@@ -57,9 +57,20 @@ Step 7 of the migration. In this order:
    domain (`gitea.config.server.DOMAIN`, `ROOT_URL`), the ingress or route of the instance's
    access path, the admin's e-mail (`gitea.admin.email`), the volume size if 10 GiB is not
    enough. Nothing else is required: every other default is generic.
-6. **The tools image** `ghcr.io/technocomplex-corp/forge-runner-tools` is published by the
-   `forge` workflow on `main`; the package must be public on GHCR (package settings), or the
-   runner needs an image pull secret.
+6. **The tools image** `ghcr.io/technocomplex-corp/forge-runner-tools` (label `host`): the `forge`
+   workflow builds and tests it, and the owner publishes each new `VERSION` from a clone of `main`,
+   with a GitHub token that may write the package (CI does not: on Forgejo, a GitHub token in the
+   Actions secrets would reach every workflow of a branch):
+
+   ```sh
+   version=$(cat images/forge-runner/VERSION)
+   docker build --file images/forge-runner/Dockerfile --tag "ghcr.io/technocomplex-corp/forge-runner-tools:$version" .
+   docker login ghcr.io   # a token with write:packages
+   docker push "ghcr.io/technocomplex-corp/forge-runner-tools:$version"
+   ```
+
+   The package must be public on GHCR (package settings), or the runner needs an image pull
+   secret.
 7. **Turn it on**, in one pull request of the infra repository: the Helm parameters
    `applications.forgejo.enabled=true`, `applications.buildkit.enabled=true`,
    `applications.forgejo-runner.enabled=true` and `applications.forge-backup.enabled=true` on the

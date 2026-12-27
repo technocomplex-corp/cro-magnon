@@ -4,8 +4,8 @@ name: forge
 # the accounts against a throwaway Forgejo in a container, the runner's tools image, a test
 # build through rootless BuildKit and the runner's Docker-in-Docker sidecar in Docker, with the
 # runner's Docker daemon. Nothing runs on a cluster. Publishing the tools image to GHCR needs a
-# GitHub token, which the forge's Actions secrets would hand to any workflow of a branch: it is
-# not done here (see docs/forge.md, Repositories move).
+# GitHub token, which the forge's Actions secrets would hand to any workflow of a branch: the
+# owner publishes a new VERSION (docs/forge.md, Turn it on in an instance, step 6).
 
 on:
   pull_request:

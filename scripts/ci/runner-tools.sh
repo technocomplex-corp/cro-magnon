@@ -22,10 +22,6 @@ HELM_VERSION=v4.3.3
 HELM_SHA256=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
 
 [ "$#" -gt 0 ] || { echo "usage: $0 TOOL..." >&2; exit 2; }
-[ "$(uname -m)" = x86_64 ] || { echo "error: the pinned downloads are for x86_64" >&2; exit 1; }
-# Root in the job container; sudo where a runner runs the job as a user.
-as_root=()
-[ "$(id -u)" = 0 ] || as_root=(sudo)
 
 packages=() downloads=()
 for tool in "$@"; do
@@ -38,8 +34,11 @@ for tool in "$@"; do
   esac
 done
 
+# Root in the job container; sudo where a runner runs the job as a user and has it.
+as_root=()
+[ "$(id -u)" = 0 ] || ! command -v sudo >/dev/null 2>&1 || as_root=(sudo)
 if [ "${#packages[@]}" -gt 0 ]; then
-  if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null 2>&1; then
+  if [ "$(id -u)" != 0 ] && [ "${#as_root[@]}" = 0 ]; then
     echo "error: ${packages[*]} missing, and no root to install them (use runs-on: docker)" >&2
     exit 1
   fi
@@ -48,10 +47,16 @@ if [ "${#packages[@]}" -gt 0 ]; then
   "${as_root[@]}" apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 fi
 
+if [ "${#downloads[@]}" -gt 0 ] && [ "$(uname -m)" != x86_64 ]; then
+  echo "error: the pinned downloads are for x86_64" >&2
+  exit 1
+fi
+# /usr/local/bin when it can be written (as root, by sudo or as is), else ~/.local/bin.
 bin=/usr/local/bin
-if [ ! -w "$bin" ] && [ "$(id -u)" != 0 ]; then
-  bin=$HOME/.local/bin
+if [ -w "$bin" ]; then
   as_root=()
+elif [ "$(id -u)" != 0 ] && [ "${#as_root[@]}" = 0 ]; then
+  bin=$HOME/.local/bin
   mkdir -p "$bin"
   [ -z "${GITHUB_PATH:-}" ] || echo "$bin" >>"$GITHUB_PATH"
   export PATH=$bin:$PATH

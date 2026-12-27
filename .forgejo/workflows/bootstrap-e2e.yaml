@@ -57,6 +57,17 @@ jobs:
         with:
           version: ${{ env.KIND_VERSION }}
           cluster_name: factory-bootstrap
+      - name: The commit is on the public mirror
+        # Argo CD reads the mirror, which has main and the tags only: fail now, not after its
+        # sync timeout.
+        env:
+          FACTORY_REPO_URL: https://github.com/technocomplex-corp/cro-magnon.git
+        run: |
+          git init -q "$RUNNER_TEMP/mirror"
+          git -C "$RUNNER_TEMP/mirror" fetch -q --depth 1 "$FACTORY_REPO_URL" "$GITHUB_SHA" || {
+            echo "::error::$GITHUB_SHA is not on the public mirror (main and the tags only): run this on main or a tag"
+            exit 1
+          }
       - name: Run the bootstrap end-to-end test
         env:
           # Test the commit the run was started on, from the public mirror.
