@@ -128,9 +128,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.answer(400, {"message": "wrong token"})
             mirrors = load(f"mirrors-{repo}.json", [])
             mirrors.append({"remote_name": f"remote_mirror_{len(mirrors)}", "remote_address": body["remote_address"],
-                            # drop-branch-filter: a Forgejo that ignores the field.
-                            "branch_filter": "" if os.path.exists(os.path.join(STATE, "drop-branch-filter"))
-                            else body.get("branch_filter", ""), "sync_on_commit": body["sync_on_commit"],
+                            "branch_filter": body.get("branch_filter", ""), "sync_on_commit": body["sync_on_commit"],
                             "interval": body["interval"], "last_update": "0001-01-01T00:00:00Z", "last_error": ""})
             save(f"mirrors-{repo}.json", mirrors)
             return self.answer(200, mirrors[-1])
@@ -148,11 +146,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     mirror["last_error"] = "refused by a ruleset: required status checks"
                     mirror["last_update"] = now()
                     continue
-                if mirror["branch_filter"]:
-                    specs = [f"+refs/heads/{b}:refs/heads/{b}" for b in mirror["branch_filter"].split(",")]
-                else:
-                    specs = ["+refs/heads/*:refs/heads/*"]
-                out = git("push", "--quiet", "--force", "--prune", target, *specs, "+refs/tags/*:refs/tags/*", cwd=path)
+                out = git("push", "--quiet", "--force", "--prune", target, "+refs/heads/*:refs/heads/*",
+                          "+refs/tags/*:refs/tags/*", cwd=path)
                 mirror["last_error"] = out.stderr if out.returncode else ""
                 mirror["last_update"] = now()
             save(f"mirrors-{repo}.json", mirrors)

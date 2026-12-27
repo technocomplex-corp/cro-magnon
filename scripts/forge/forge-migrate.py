@@ -10,12 +10,12 @@ Usage: forge-migrate.py [OPTIONS] COMMAND REPO
 Commands:
   migrate REPO        imports REPO from GitHub with Forgejo's migration (code, issues, pull
                       requests, labels, milestones, releases) into the organization, then sets up
-                      its push mirror to GitHub: every branch and tag when the GitHub repository is
-                      private; when it is public, the default branch (which takes only merged pull
-                      requests whose secret scan passed) and the tags only. A repository already on the forge is not touched (exit 4), unless
-                      --resync: then it is imported again when the forge copy has nothing of its
-                      own (no branch head unknown to GitHub, no issue or pull request activity since
-                      the import), else kept as it is; the mirror is set up again in both cases.
+                      its push mirror to GitHub: every branch and tag, whether the GitHub repository
+                      is public or private. A repository already on the forge is not touched (exit
+                      4), unless --resync: then it is imported again when the forge copy has
+                      nothing of its own (no branch head unknown to GitHub, no issue or pull request
+                      activity since the import), else kept as it is; the mirror is set up again
+                      in both cases.
   check-ruleset REPO  whether migrate will have to write the GitHub ruleset of the mirror, which it
                       does before the push mirror exists: exit 3 when it must be written (with the
                       admin token), 0 when it is in place, none applies, or the repository has
@@ -303,7 +303,7 @@ class Migration:
         if repo is None:
             self.import_repo(github_repo)
         self.ruleset_before_mirror()
-        self.mirror(github_repo)
+        self.mirror()
         return 0
 
     def ruleset_before_mirror(self):
@@ -342,18 +342,12 @@ class Migration:
                 (address, address[:-4])]
         return mine
 
-    def mirror(self, github_repo):
+    def mirror(self):
         mine = self.push_mirrors()
-        public = not github_repo.get("private")
         repo = self.forge_repo() or {}
-        default = repo.get("default_branch") or github_repo.get("default_branch") or "main"
-        # A public mirror gets the default branch and the tags only (Forgejo's branch filter; its
-        # push mirror always pushes every tag): the default branch takes only merged pull requests
-        # whose secret scan passed, and only the owners and the release job push tags. A private
-        # one gets every branch and tag.
-        branch_filter = default if public else ""
-        what = (f"{default} and the tags (public: the branch filter keeps the other branches off GitHub)"
-                if public else "every branch and tag")
+        # Every branch and tag, public or private (owner, 2026-12-28): a public repository is
+        # simply public, as it was on GitHub.
+        what = "every branch and tag"
         token = os.environ.get("GITHUB_MIRROR_TOKEN", "")
         if not token:
             raise Fail("GITHUB_MIRROR_TOKEN is required for the push mirror")
@@ -363,9 +357,6 @@ class Migration:
         # The push mirror force-updates (and may prune) GitHub's refs: only when GitHub has
         # nothing the forge lacks, so that nothing pushed to GitHub is lost.
         github, forge = self.github_refs(), self.forge_refs()
-        if public:
-            github = {r: s for r, s in github.items()
-                      if r == f"refs/heads/{default}" or r.startswith("refs/tags/")}
         lost = sorted(r for r, s in github.items() if r not in forge)
         changed = sorted(r for r, s in github.items() if r in forge and forge[r] != s)
         behind = []
@@ -389,20 +380,10 @@ class Migration:
             "remote_password": token,
             "interval": PUSH_MIRROR_INTERVAL,
             "sync_on_commit": True,
-            "branch_filter": branch_filter,
         }, ok404=False)
         if self.args.dry_run:
             self.result["mirror"] = f"would push-mirror {what} to GitHub"
             return
-        # A Forgejo that dropped the branch filter would push every branch to a public mirror:
-        # read it back before the first push.
-        created = (self.push_mirrors() or [{}])[0]
-        if (created.get("branch_filter") or "") != branch_filter:
-            for m in self.push_mirrors():
-                self.forge.call("DELETE", f"/repos/{self.org}/{self.repo}/push_mirrors/{m['remote_name']}")
-            raise Fail(f"the push mirror was created with the branch filter {created.get('branch_filter')!r}, "
-                       f"not {branch_filter!r}: deleted before any push. Does this Forgejo support "
-                       "branch_filter on push mirrors (Forgejo 15 does)?")
         try:
             # Synchronous: answers once every push mirror of the repository has pushed.
             self.forge.call("POST", f"/repos/{self.org}/{self.repo}/push_mirrors-sync", ok404=False,

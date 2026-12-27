@@ -16,9 +16,8 @@
 #   1. imports it with Forgejo's migration from GitHub (code, issues, pull requests, labels,
 #      milestones, releases) into the forge's organization (scripts/forge/forge-migrate.py of the
 #      same clone); a repository already on the forge is left untouched, unless --resync;
-#   2. its push mirror to GitHub: every branch and tag of a private repository; only the default
-#      branch and the tags of a public one (the default branch takes only merged pull requests
-#      whose secret scan passed, once the repository is in requiredChecks.repositories);
+#   2. its push mirror to GitHub: every branch and tag, whether the repository is public or
+#      private;
 #   3. its protections: runs the accounts' CronJob (forge-config) now and checks the default branch
 #      is protected;
 #   before 2, its GitHub ruleset (public repositories, or every one when the plan has them on
@@ -348,9 +347,6 @@ for repo in "${moved[@]}"; do
         next_action "add each repository whose CI is green on the forge to requiredChecks.repositories (values/forge-config/values.yaml of the instance repository)" ;;
       'not moved'*) next_action "move the CI of $repo to .forgejo/workflows/ (its CI pull request, merged on the forge now); until then Forgejo runs its .github/workflows/, written for GitHub" ;;
     esac
-  fi
-  if [[ $(result "$repo" mirror) == *public* ]]; then
-    next_action "keep unscanned commits off the public mirror of $repo: add it to requiredChecks.repositories as soon as its CI runs on the forge (its default branch is pushed to GitHub as merged)"
   fi
 done
 if [ -n "$failed" ]; then

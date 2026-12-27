@@ -93,7 +93,7 @@ Principles (**Decided**):
 Agents write only through pull requests on the forge, a Forgejo package of the factory that
 runs in the cluster (**Decided**, owner, 2026-12-23, see [Forge](#forge)); Argo CD is the only
 deployer. What leaves the cluster takes two paths: the mirror to GitHub, where public
-repositories are published after a secret scan, and the daily encrypted dump of the forge to off-site object
+repositories are simply public, and the daily encrypted dump of the forge to off-site object
 storage.
 
 ```mermaid
@@ -113,7 +113,7 @@ flowchart LR
     end
 
     subgraph outside["Outside the cluster"]
-        mirror["GitHub mirror: private repositories, and public ones after a secret scan"]
+        mirror["GitHub mirror: private and public repositories"]
         backup[("Daily encrypted forge dump (off-site object storage)")]
     end
 
@@ -530,7 +530,7 @@ requests, CI (Actions), branch and tag protections and container registry.
 | Software | [Forgejo](https://forgejo.org/), official Helm chart; Gitea only if Orca did not work with Forgejo, which it does (see below) | **Decided** (owner, 2026-12-23) |
 | Database | SQLite in v1 (one file, included in the dump); PostgreSQL with the target | **Proposed** |
 | Storage | One volume on the factory's storage class | **Proposed** |
-| GitHub | A mirror of every repository: public repositories stay public there, private ones stay private; GitHub is no longer the forge | **Decided** (owner, 2026-12-23); how each is mirrored **Proposed** (below) |
+| GitHub | A mirror of every repository: public repositories stay public there, private ones stay private; GitHub is no longer the forge | **Decided** (owner, 2026-12-23); every branch and tag of each, public or private, **Decided** (owner, 2026-12-28, below) |
 | Backup | Daily `forgejo dump` to off-site object storage, Cloudflare R2 by default (free tier, 10 GB), encrypted with restic; retention 7 daily and 4 weekly snapshots | **Decided** (owner, 2026-12-23); restic and retention **Proposed** |
 | Restore | `technocomplex restore-forge`; fallback from the GitHub mirror; monthly restore test | **Decided** (owner, 2026-12-23); details **Proposed** |
 | CI | Forgejo Actions, one runner in the cluster with Docker-in-Docker, a fresh pod per job; rootless BuildKit optional ([runner](#actions-runner)) | **Decided** (owner, 2026-12-28) |
@@ -550,21 +550,12 @@ the Forgejo API or its CLI, and a Forgejo webhook calls the generic webhook of a
 automation to wake Dev on a new issue or a review; until then, a scheduled automation polls the
 forge.
 
-**Mirror to GitHub** (**Proposed** for the details; public repositories **Decided**, owner,
-2026-12-28), two ways depending on the visibility of the GitHub repository:
+**Mirror to GitHub** (**Decided**, owner, 2026-12-28): Forgejo's built-in push mirror, synced
+on every push and at least hourly, copies every branch and tag to the GitHub repository, whether
+it is public or private. Public repositories (`ai-factory` and the published projects) are simply
+public, as they were on GitHub: no branch filter, no publication job that would push only `main`.
 
-- **Private repositories**: Forgejo's built-in push mirror, synced on every push and at least
-  hourly. It copies every branch and tag, which is harmless on a private repository.
-- **Public repositories** (`ai-factory` and the published projects): the same built-in push
-  mirror, restricted by Forgejo's branch filter to `main` (Forgejo's push mirror always pushes
-  every tag). Every other branch stays off GitHub, so a secret pushed by mistake to a branch is
-  never published; `main` takes only merged pull requests, whose secret scan is a required check,
-  and only the owner and the release job push tags. A recovery from a public mirror gets `main`
-  and the tags back, not the short-lived branches. Superseded (owner, 2026-12-28): a publication
-  job of the forge's CI pushing `main` and the tags after the scan, which would have needed the
-  GitHub token in the repository's Actions secrets, readable by any workflow of a branch.
-
-Both use a GitHub token limited to the mirror repositories, kept in the secret store (`technocomplex forge
+It uses a GitHub token limited to the mirror repositories, kept in the secret store (`technocomplex forge
 migrate` sets the mirrors up, [forge.md](forge.md#repositories-move)). Nobody pushes to the mirrors
 directly: a GitHub ruleset limits pushes to the mirror's identity on the public ones, and the
 mirror token is the only write access to the private ones. External pull requests on a public
@@ -1077,11 +1068,11 @@ Docker images, games, websites.
 Publication chain (**Proposed**, updated for the forge, owner, 2026-12-23):
 
 1. **Secret scan** (gitleaks): in the pre-commit hook, on every pull request of the forge and on
-   `main`, where it is a required check of the merge: what reaches `main`, and so the public
-   mirror, has passed it.
-2. **Code**: every repository is mirrored to GitHub ([Forge](#forge)); publishing a project means
-   making its GitHub mirror public, after a secret scan of its whole history, and restricting its
-   push mirror to `main` and the tags (Forgejo's branch filter, see [Forge](#forge)).
+   `main`, where it is a required check of the merge. A public repository's mirror gets every
+   branch, as on GitHub before the forge (owner, 2026-12-28).
+2. **Code**: every repository is mirrored to GitHub, every branch and tag ([Forge](#forge));
+   publishing a project means making its GitHub mirror public, after a secret scan of its whole
+   history.
 3. **Images**: on a version tag, build on the forge's runner with its Docker daemon
    ([runner](#actions-runner)) and push to the forge's registry;
    public images are then copied to GHCR. Target: cosign signature and SBOM.
