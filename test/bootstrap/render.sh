@@ -42,6 +42,37 @@ if yq -e '.spec.sources[] | select(.path == "charts/component-secrets")' "$out/a
   exit 1
 fi
 
+echo "==> Resources finalizer (pruneOnDisable)"
+# Exactly these Applications prune their resources when turned off: stateless or job-only
+# components (docs/values-contract.md#turn-a-component-off). Changing the list in apps/values.yaml
+# means changing it here too, on purpose.
+expected_prune="buildkit factory-monitoring forge-backup forge-config forgejo-runner grafana-mcp renovate"
+finalizer=resources-finalizer.argocd.argoproj.io
+with_finalizer() {
+  yq -N "select(.kind == \"Application\") | select((.metadata.finalizers // []) | contains([\"$finalizer\"])) | .metadata.name" "$1" \
+    | sort | xargs
+}
+actual_prune="$(with_finalizer "$out/apps-all.yaml")"
+if [[ "$actual_prune" != "$expected_prune" ]]; then
+  echo "FAIL: Applications with the resources finalizer: '$actual_prune', expected '$expected_prune'" >&2
+  exit 1
+fi
+[[ "$(with_finalizer "$out/apps-external-secrets.yaml")" == "$expected_prune" ]] \
+  || { echo "FAIL: the resources finalizer changes with External Secrets on" >&2; exit 1; }
+# Only that finalizer, and no other: Argo CD's background variant or a typo would go unnoticed.
+others="$(yq -N '.metadata.finalizers // [] | .[]' "$out/apps-all.yaml" | grep -vx "$finalizer" || true)"
+[[ -z "$others" ]] || { echo "FAIL: unexpected finalizers: $others" >&2; exit 1; }
+# The root application never cascades: deleting it must leave the factory running.
+[[ "$(yq '.metadata.finalizers // [] | length' "$root/bootstrap/root-app.yaml")" == "0" ]] \
+  || { echo "FAIL: the root application has a finalizer" >&2; exit 1; }
+# The setting works both ways, for an instance that overrides a default.
+helm template root "$root/apps" --namespace argocd "${all_on[@]}" \
+  --set applications.forge-backup.pruneOnDisable=false --set applications.monitoring.pruneOnDisable=true \
+  > "$out/apps-override.yaml"
+overridden=" $(with_finalizer "$out/apps-override.yaml") "
+[[ "$overridden" != *" forge-backup "* && "$overridden" == *" monitoring "* ]] \
+  || { echo "FAIL: pruneOnDisable overrides are not applied" >&2; exit 1; }
+
 echo "==> Applications"
 # As Argo CD passes the cluster's API versions to Helm: content that renders only with the
 # monitoring stack's custom resources (alert rules) is rendered and validated too.
@@ -80,6 +111,14 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
       ${values[@]+"${values[@]}"} > "$out/$name.yaml"
   fi
   kubeconform "${kubeconform_args[@]}" "$out/$name.yaml"
+
+  # An Application that prunes its resources when turned off must hold no data and nothing the
+  # cluster shares: no volume, no CRD (deleting one deletes every resource of its kind).
+  if [[ "$(yq '.pruneOnDisable == true' <<<"$app")" == "true" ]]; then
+    stateful="$(yq -N 'select(.kind == "PersistentVolumeClaim" or .kind == "PersistentVolume" or .kind == "CustomResourceDefinition" or (.kind == "StatefulSet" and .spec.volumeClaimTemplates)) | .kind + "/" + .metadata.name' "$out/$name.yaml")"
+    [[ -z "$stateful" ]] \
+      || { echo "FAIL: $name has pruneOnDisable but renders $stateful" >&2; exit 1; }
+  fi
 
   # Its ExternalSecrets, for a component that can take its Secrets from a secret store.
   if [[ "$(yq '.externalSecrets == true' <<<"$app")" == "true" ]]; then

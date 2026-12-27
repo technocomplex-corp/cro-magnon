@@ -113,7 +113,72 @@ Set as Helm parameters on the root application, as above. See
 | `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), and for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)) | Optional, to turn a component on or off |
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
 | `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`) | Optional, `false` to keep one component on its SOPS Secret |
+| `applications.<name>.pruneOnDisable` | `true` for the stateless and job-only components listed in [turn a component off](#turn-a-component-off) | Optional; `false` to keep a component's resources when it is turned off |
 | `project` | `default` | Optional |
+
+### Turn a component off
+
+Turning a component off (`applications.<name>.enabled=false`) removes its Application from the
+root application's render, and the root application, which prunes, deletes it. What happens to
+the resources the Application deployed depends on `applications.<name>.pruneOnDisable`:
+
+- **`true`**: the Application carries Argo CD's resources finalizer
+  (`resources-finalizer.argocd.argoproj.io`). Argo CD deletes everything the Application
+  deployed, then the Application itself. Nothing is left behind.
+- **`false` or unset**: no finalizer. The Application is deleted and its resources keep running,
+  unmanaged; the owner deletes them by hand, or turns the component on again.
+
+**Rule** (**Decided**, owner, 2026-12-27): `pruneOnDisable` is on by default only for components whose resources
+hold no data, so that deleting them loses nothing that Git, the secret store or another
+component does not hold: stateless or job-only, no PersistentVolumeClaim, no CRD, nothing other
+components depend on. It is never on for a component with a volume, nor for a foundation of the
+cluster. [`test/bootstrap/render.sh`](../test/bootstrap/render.sh) checks that the finalizer is
+on exactly the components below, never on the root application, and that none of them renders a
+PersistentVolumeClaim, a PersistentVolume, a StatefulSet volume claim or a CRD.
+
+| Component | `pruneOnDisable` | Why |
+| --- | --- | --- |
+| `forge-backup` | `true` | Job-only: it reads Forgejo's volume, which the `forgejo` Application owns, and writes to the off-site bucket; neither is deleted with it |
+| `forge-config` | `true` | Job-only: the accounts, teams and protections it applies live in Forgejo's database |
+| `forgejo-runner` | `true` | Job-only: one pod per CI job, nothing kept between jobs |
+| `buildkit` | `true` | Stateless: its build cache is an `emptyDir`, lost at every restart anyway |
+| `renovate` | `true` | Job-only: its state lives in the repositories (pull requests, dependency dashboard). Its chart's cache volume is off; an instance that turns it on loses only a cache |
+| `grafana-mcp` | `true` | Stateless: a Deployment and its Service |
+| `factory-monitoring` | `true` | Dashboards and scrape targets: the metrics and logs stay in the monitoring stack |
+| `forgejo`, `monitoring` | `false` | Persistent volumes: the forge's data, the metrics and logs |
+| `argocd`, `local-path-provisioner`, `traefik` | `false` | Foundations: Argo CD itself, the volumes of every component, the only way in |
+| `external-secrets`, `secret-stores` | `false` | Foundations: deleting their CRDs or stores deletes or stalls the Secrets of every component |
+
+A new component follows the same rule; adding it to the list means adding it to the expected
+list of `render.sh` too.
+
+What the finalizer deletes, and what it keeps:
+
+- It deletes only the resources Argo CD tracks for that Application. The namespace, created by
+  `CreateNamespace=true`, stays, with what other Applications deployed in it (`forge-backup`,
+  `forge-config` and `forgejo` share `forgejo`).
+- The Secrets an ExternalSecret of the component created are deleted with it; their values stay
+  in the secret store. A Secret the instance created by hand is not tracked and stays.
+- Jobs created from a CronJob of the component, running ones included, are deleted with it: do
+  not turn `forge-backup` off while `technocomplex restore-forge` runs.
+
+**Order for a running component**. The finalizer acts only if it is on the live Application
+when the Application is deleted. A component that was turned on before its factory release set
+`pruneOnDisable` has no finalizer yet; turning it off in the same change as the factory bump would
+delete it without one. So, in three steps:
+
+1. the factory release that sets `pruneOnDisable` for the component;
+2. the instance pull request that pins the root application to that release; once the root has
+   synced, check the finalizer on the live Application:
+   `kubectl -n argocd get application <name> -o jsonpath='{.metadata.finalizers}'`;
+3. only then, the instance pull request that sets `applications.<name>.enabled=false`.
+
+**Keep the resources instead**. To hand a component over to another owner without deleting its
+resources (the [hand-over rule](product-spec.md#migration-to-the-three-layers)), or to stop
+managing it while it keeps running, set `applications.<name>.pruneOnDisable=false` and let the
+root application sync before turning it off, or delete the Application without cascade
+(`argocd app delete <name> --cascade=false`, which removes the finalizer first). The root
+application itself never has the finalizer: deleting it leaves every component running.
 
 ### Argo CD values
 

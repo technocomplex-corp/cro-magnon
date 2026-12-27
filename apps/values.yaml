@@ -31,6 +31,15 @@ infra:
 externalSecrets:
   enabled: false
 
+# pruneOnDisable (per application, default false): adds Argo CD's resources finalizer to the
+# Application, so that turning it off (`enabled: false`), which deletes the Application, also
+# deletes what it deployed. Without it, the resources keep running and the owner deletes them by
+# hand. Set only on components whose resources hold no data: stateless or job-only, no
+# PersistentVolumeClaim, no CRD, nothing other components depend on. Never on a component with a
+# volume (forgejo, monitoring) nor on a foundation (argocd, storage, ingress, External Secrets
+# and its stores). See docs/values-contract.md#turn-a-component-off; test/bootstrap/render.sh
+# checks the list below.
+#
 # One entry per component. The key is the Application name; it is also the directory of
 # the component's default values in this repository (`values/<name>/values.yaml`) and in
 # the infra repository (`<infra.valuesDir>/<name>/values.yaml`).
@@ -132,6 +141,8 @@ applications:
   # docs/monitoring.md).
   grafana-mcp:
     enabled: false
+    # Stateless: a Deployment and its Service; its Secret comes back from the store or the instance.
+    pruneOnDisable: true
     # With externalSecrets.enabled, its Secret comes from values/grafana-mcp/external-secrets.yaml.
     externalSecrets: true
     # After monitoring: it runs in its namespace and talks to its Grafana.
@@ -147,6 +158,8 @@ applications:
   # stack's operator.
   factory-monitoring:
     enabled: true
+    # Dashboards and scrape targets only: the metrics and logs stay in the monitoring stack.
+    pruneOnDisable: true
     syncWave: 5
     namespace: monitoring
     path: charts/factory-monitoring
@@ -179,6 +192,8 @@ applications:
   # node (see docs/forge.md#buildkit-on-talos).
   buildkit:
     enabled: false
+    # Stateless: its build cache is an emptyDir, lost at every restart anyway.
+    pruneOnDisable: true
     externalSecrets: true
     syncWave: 0
     namespace: buildkit
@@ -190,6 +205,8 @@ applications:
   # registers it.
   forgejo-runner:
     enabled: false
+    # Job-only: one pod per CI job, nothing kept between jobs.
+    pruneOnDisable: true
     externalSecrets: true
     syncWave: 5
     namespace: forgejo-runner
@@ -202,6 +219,9 @@ applications:
   # namespace, after Forgejo, whose volume it reads; its alerts need the monitoring stack.
   forge-backup:
     enabled: false
+    # Job-only: it reads Forgejo's volume, owned by the forgejo Application, and writes to the
+    # off-site bucket; neither is deleted with it.
+    pruneOnDisable: true
     externalSecrets: true
     syncWave: 5
     namespace: forgejo
@@ -213,6 +233,9 @@ applications:
   # admin Secret it reads. The instance sets its organization's name and owners in its values.
   forge-config:
     enabled: false
+    # Job-only: the accounts, teams and protections it applies live in Forgejo, not in its
+    # resources.
+    pruneOnDisable: true
     syncWave: 5
     namespace: forgejo
     path: charts/forge-config
@@ -221,6 +244,9 @@ applications:
   # its forge account and token exist (step 8 of the migration).
   renovate:
     enabled: false
+    # Job-only: its state lives in the repositories (pull requests, dependency dashboard). Its
+    # chart's cache volume is off; an instance that turns it on loses only a cache.
+    pruneOnDisable: true
     externalSecrets: true
     syncWave: 5
     namespace: renovate
