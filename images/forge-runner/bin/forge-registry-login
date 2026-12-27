@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Writes registry credentials for buildx and crane, without a Docker daemon (`docker login`
-# needs one): forge-registry-login <registry> <username>, with the password or token on stdin.
+# Writes registry credentials for buildx and crane without asking a Docker daemon, as
+# `docker login` does (it works too, with the runner pod's daemon):
+# forge-registry-login <registry> <username>, with the password or token on stdin.
 set -euo pipefail
 
 registry="${1:?usage: forge-registry-login <registry> <username> (password on stdin)}"

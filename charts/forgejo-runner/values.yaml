@@ -36,7 +36,7 @@ runnerImage:
 toolsImage:
   repository: ghcr.io/technocomplex-corp/forge-runner-tools
   # Keep in sync with images/forge-runner/VERSION (checked by test/forge/check.sh).
-  tag: 0.1.0
+  tag: 0.1.1
 
 # One job at a time, each in a fresh pod: a CronJob that starts a runner pod every minute
 # unless one is already running (concurrencyPolicy Forbid). The pod waits for a job, runs it

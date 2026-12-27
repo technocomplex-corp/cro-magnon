@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Creates and selects the buildx builder `forge`: the BuildKit service of the cluster, through
-# the buildx remote driver and mutual TLS (docs/forge.md#image-builds). A job step runs it once,
-# then builds with `docker buildx build`; there is no Docker daemon.
+# Creates and selects the buildx builder `forge`: the optional BuildKit service of the cluster,
+# through the buildx remote driver and mutual TLS (docs/forge.md#image-builds). A job step runs
+# it once, then builds with `docker buildx build` on BuildKit rather than on the pod's Docker
+# daemon, the default builder.
 #
 # Environment (set by the runner's pod): BUILDKIT_HOST, BUILDKIT_TLS_DIR.
 set -euo pipefail
