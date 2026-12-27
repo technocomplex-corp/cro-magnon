@@ -22,6 +22,7 @@ on:
       - scripts/forge/**
       - template/**
       - test/forge/**
+      - test/lib/**
       - .github/workflows/forge.yaml
   push:
     branches: [main]
@@ -41,6 +42,7 @@ on:
       - scripts/forge/**
       - template/**
       - test/forge/**
+      - test/lib/**
       - .github/workflows/forge.yaml
 
 permissions:
@@ -59,6 +61,8 @@ env:
   # removed kyverno.io/v1 policies.
   KYVERNO_VERSION: v1.19.2
   KYVERNO_SHA256: 357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
   TOOLS_IMAGE: ghcr.io/${{ github.repository_owner }}/forge-runner-tools
 
 jobs:
@@ -79,6 +83,12 @@ jobs:
             "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VERSION}/kyverno-cli_${KYVERNO_VERSION}_linux_x86_64.tar.gz"
           echo "${KYVERNO_SHA256}  /tmp/kyverno.tar.gz" | sha256sum -c -
           sudo tar -xzf /tmp/kyverno.tar.gz -C /usr/local/bin kyverno
+      - name: Install kubeconform
+        run: |
+          curl -fsSLo /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
       - name: Check the forge package
         run: test/forge/check.sh
 

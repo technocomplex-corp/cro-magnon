@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Checks of the forge package (docs/forge.md#tests), run on pull requests:
 #   1. renders every Application of the forge, as with the forge turned on;
-#   2. applies the forge's policies (no privileged pod, Pod Security level of each namespace) with
+#   2. validates the manifests against the Kubernetes API: schemas with kubeconform (strict),
+#      then the rules schemas do not carry (unique container, volume and port names in a pod,
+#      volume mounts that resolve), which the API server enforces and Argo CD reports at sync;
+#   3. applies the forge's policies (no privileged pod, Pod Security level of each namespace) with
 #      the Kyverno CLI, and checks that a privileged pod would be refused;
-#   3. checks that pinned versions agree (tools image, Forgejo image of the backup and sidecar);
-#   4. checks the workflow rule of the template (no `container:` or `services:`);
-#   5. lints the scripts and tests the restore layout on a synthetic dump;
-#   6. generates BuildKit certificates and checks them.
+#   4. checks that pinned versions agree (tools image, Forgejo image of the backup and sidecar);
+#   5. checks the workflow rule of the template (no `container:` or `services:`);
+#   6. lints the scripts and tests the restore layout on a synthetic dump;
+#   7. generates BuildKit certificates and checks them.
 #
-# Requires: helm, yq (v4), kyverno, shellcheck, python3 (>= 3.12), openssl. Needs network access
-# to the chart repositories.
+# Requires: helm, yq (v4), kubeconform, kyverno, shellcheck, python3 (>= 3.12), openssl. Needs
+# network access to the chart repositories and to the CRD schema catalog.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -60,8 +63,20 @@ done
 [[ "$(yq 'select(.kind == "CronJob") | .spec.concurrencyPolicy' "$out/forgejo-runner.yaml")" == "Forbid" ]] \
   || fail "the runner must run one job at a time"
 
-echo "==> Policies"
 cat "$out"/*.yaml > "$out/all.yaml"
+
+echo "==> Kubernetes API rules"
+kubeconform -strict -summary \
+  -schema-location default \
+  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/d2e317b7e8745be8edec578f8fab731be1a4a345/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+  "$out/all.yaml"
+# kubeconform validates schemas only: the API server also refuses a name used twice in a pod.
+python3 "$root/test/lib/pod_rules.py" --self-test
+yq -o=json -I=0 '.' "$out/all.yaml" > "$out/all.json"
+python3 "$root/test/lib/pod_rules.py" "$out/all.json" \
+  || fail "a pod template breaks a rule of the Kubernetes API"
+
+echo "==> Policies"
 kyverno apply "$root/test/forge/policies.yaml" --resource "$out/all.yaml" --remove-color \
   > "$out/kyverno.txt" 2>&1 || { cat "$out/kyverno.txt" >&2; fail "the forge's manifests break a policy"; }
 summary="$(grep -E '^pass: [0-9]+, fail: [0-9]+' "$out/kyverno.txt" | tail -1)"

@@ -10,6 +10,7 @@ on:
       - charts/**
       - values/**
       - test/bootstrap/**
+      - test/lib/**
       - .github/workflows/bootstrap.yaml
   push:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - charts/**
       - values/**
       - test/bootstrap/**
+      - test/lib/**
       - .github/workflows/bootstrap.yaml
 
 permissions:

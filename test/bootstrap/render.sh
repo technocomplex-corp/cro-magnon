@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Render every manifest of the bootstrap and validate it offline-style with kubeconform.
+# Render every manifest of the bootstrap and validate it offline-style with kubeconform, then
+# check the pod templates for the API server's rules that schemas do not carry
+# (test/lib/pod_rules.py: a container name used twice in a pod, ...).
 #
-# Requires: helm, yq (v4), kubeconform. Needs network access to the chart repositories
+# Requires: helm, yq (v4), kubeconform, python3. Needs network access to the chart repositories
 # and to the CRD schema catalog.
 set -euo pipefail
 
@@ -98,6 +100,13 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
     kubeconform "${kubeconform_args[@]}" "$out/$name-secrets.yaml"
   fi
 done
+
+echo "==> Pod templates"
+python3 "$root/test/lib/pod_rules.py" --self-test
+for file in "$out"/*.yaml; do
+  yq -o=json -I=0 '.' "$file"
+done > "$out/all.json"
+python3 "$root/test/lib/pod_rules.py" "$out/all.json"
 
 echo "==> Image versions"
 # Every image must carry an explicit tag or digest, never `latest`.
