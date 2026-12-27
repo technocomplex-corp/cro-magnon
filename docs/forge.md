@@ -2,7 +2,8 @@
 
 The forge package of the factory: [Forgejo](https://forgejo.org/) in the cluster, its Actions
 runner, its image builder, its backup and restore, and the self-hosted Renovate that works on
-its repositories. It implements step 6 of the
+its repositories, with the accounts and the branch and tag protections of its repositories. It
+implements steps 6 and 8 of the
 [migration to the three layers](product-spec.md#migration-to-the-three-layers); the decisions
 are in the product specification ([Forge](product-spec.md#forge),
 [Actions runner](product-spec.md#actions-runner), [Recovery](product-spec.md#recovery),
@@ -19,6 +20,7 @@ Forgejo keeps a local admin login until single sign-on (step 4).
 | `buildkit` | [`charts/buildkit`](../charts/buildkit/) | `buildkit` (`baseline`) | 0 | Rootless BuildKit, the only image builder, behind mutual TLS |
 | `forgejo-runner` | [`charts/forgejo-runner`](../charts/forgejo-runner/) | `forgejo-runner` (`restricted`) | 5 | The Actions runner, host mode, one fresh pod per job |
 | `forge-backup` | [`charts/forge-backup`](../charts/forge-backup/) | `forgejo` | 5 | The daily backup, the monthly restore test, the restore Job, their alerts |
+| `forge-config` | [`charts/forge-config`](../charts/forge-config/) | `forgejo` | 5 | The organization, the accounts and teams, the branch and tag protections of every repository ([accounts and protections](#accounts-and-protections)) |
 | `renovate` | Renovate's official chart | `renovate` (`restricted`) | 5 | Self-hosted Renovate as a CronJob ([renovate.md](renovate.md#self-hosted-renovate-on-the-forge)) |
 
 No pod of the forge is privileged, shares a host namespace or mounts a host path. Each
@@ -52,7 +54,7 @@ Step 7 of the migration. In this order:
    `applications.forgejo.enabled=true`, `applications.buildkit.enabled=true`,
    `applications.forgejo-runner.enabled=true` and `applications.forge-backup.enabled=true` on the
    root application (see [values-contract.md](values-contract.md#root-application-patch)).
-   `renovate` waits for its forge account and token (step 8).
+   `forge-config` and `renovate` wait for step 8 ([turn the accounts on](#turn-the-accounts-on)).
 8. **Check**: run a backup (`technocomplex backup`, or [by hand](#backup)), then a restore
    test, before any repository moves. Both alerts clear once each has succeeded once.
 
@@ -73,7 +75,9 @@ instance without a store can still provide them itself.
 | `FORGE_BACKUP_RESTIC_REPOSITORY` | `forge-backup` (`forgejo`) | The restic repository in the bucket (see step 2 above) | Yes |
 | `FORGE_BACKUP_RESTIC_PASSWORD` | `forge-backup` (`forgejo`) | Encrypts the snapshots: without it, no snapshot can be read | Yes |
 | `FORGE_BACKUP_ACCESS_KEY_ID`, `FORGE_BACKUP_SECRET_ACCESS_KEY` | `forge-backup` (`forgejo`) | The bucket's API token | Yes |
-| `RENOVATE_FORGE_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | `renovate` (`renovate`) | Renovate's forge token; a read-only GitHub token for release notes and the shared preset | No |
+| `RENOVATE_FORGE_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | `renovate` (`renovate`) | Renovate's forge token ([tokens](#tokens)); a read-only GitHub token for release notes and the shared preset | No: the forge issues the token again |
+| `FORGE_DEV_TOKEN`, `FORGE_OPS_TOKEN` | None in the cluster while the agents run outside it | The agents' forge tokens ([tokens](#tokens)), each in the store of its agent's scope, which only that agent reads | No: the forge issues them again |
+| `FORGE_MIRROR_GITHUB_TOKEN` | Read by the mirrors' Job (step 9) | The GitHub token of the mirrors: contents write on the mirror repositories only. GitHub creates it; the owner types it | No: GitHub issues it again |
 
 Forgejo's chart writes `SECRET_KEY` into `app.ini` on the first start only, and keeps the value
 of an existing `app.ini` after that (a restored one included). The value in the store must stay
@@ -86,9 +90,12 @@ and a restore from a dump brings the dump's own key back.
   repositories, the LFS objects, the attachments and the registry's packages. The chart keeps the
   claim when the Application is deleted (`helm.sh/resource-policy: keep`).
 - **Accounts**: registration is off and signing in is required to see anything. The admin
-  account comes from `forgejo-admin`. The organization, Argo CD's account, the agents' accounts,
-  teams, protections and mirrors come later (steps 8 and 11: `technocomplex install` and the
-  forge package's Job).
+  account comes from `forgejo-admin`. The organization, the accounts, their teams and the
+  protections come from `forge-config` ([accounts and protections](#accounts-and-protections));
+  the mirrors come at step 9, Argo CD's token at step 11 (`technocomplex install`).
+- **Forks**: `ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT` is off, so that a fork counts in an account's
+  repository limit: the accounts of `forge-config` (limit 0) cannot fork, and so cannot open a
+  pull request from a fork.
 - **Exposure**: the chart's Services are `ClusterIP`: `forgejo-http` (port 3000) and
   `forgejo-ssh` (port 22, Forgejo's own SSH server on 2222). The instance adds its access path
   for the web, and keeps Git over SSH on the LAN or the VPN.
@@ -96,6 +103,111 @@ and a restore from a dump brings the dump's own key back.
   `forgejo-cli actions register` with the shared secret; registering again with the same secret
   changes nothing, so it runs at every start. A new secret in the store takes effect at the
   next restart of Forgejo's pod.
+
+## Accounts and protections
+
+The forge identities of the product specification ([Forge](product-spec.md#forge)), as code: the
+chart [`charts/forge-config`](../charts/forge-config/) renders them from its values into a
+ConfigMap, and its CronJob `forge-config` applies them through Forgejo's API every five minutes
+with the local admin ([`forge_config.py`](../charts/forge-config/scripts/forge_config.py)). A run
+changes only what differs, so the runs after the first change nothing, a new repository gets its
+protections within minutes, and a change made by hand (an agent made admin, a protection
+loosened or deleted, an agent added to another team) is undone. Nothing is clicked in Forgejo.
+Every instance gets the same accounts and rights; it sets only the organization's name, the
+owners, and the repositories whose checks are required yet.
+
+| Account (team) | Team units | Branches it pushes | Tags | Token scopes ([tokens](#tokens)) |
+| --- | --- | --- | --- | --- |
+| Owners (`owners`, default: the local admin) | Admin | Every branch; the only ones on the default branch, with `release` | Every tag | Their own |
+| `dev` | Code, issues, pull requests, wiki, projects: write; releases, packages, Actions: read | `feat/*`, `fix/*`, `tune/*` | None | `write:repository`, `write:issue`, `read:user` |
+| `ops` | Code: read; issues: write; no pull request unit | None | None | `read:repository`, `write:issue`, `read:user` |
+| `renovate` | Code, issues, pull requests: write; releases, packages, Actions: read | `renovate/*` | None | `write:repository`, `write:issue`, `read:user`, `read:organization` |
+| `release` | Code, releases, packages: write; Actions: read | The default branch (the release commit) | `v*` | `write:repository`, `write:package`, `read:user` |
+| `argocd` | Code: read, every repository, new ones on creation | None | None | `read:repository`, issued by `technocomplex install` |
+
+The mirror identity has no forge account: it is a GitHub token
+(`FORGE_MIRROR_GITHUB_TOKEN`, [secrets](#secrets)). Every account is a restricted, non-admin
+account with a repository limit of 0 (forks included), so only the owners create repositories in
+the organization, and an agent sees only the repositories of its team. Its password is random and
+never stored: it works with its token only.
+
+### How the protections work
+
+On every repository of the organization (archived ones are left as they are):
+
+- **The default branch**: a plain rule. Pushes by the owners and `release` only; merges by the
+  owners only, after one approval by an owner (`requiredApprovals`), which a new push dismisses;
+  a rejecting review blocks the merge. The required checks (`requiredChecks.contexts`, glob
+  patterns of status contexts, by default `*gitleaks*` and `*commitlint*`) apply on the
+  repositories that match `requiredChecks.repositories`.
+- **Every other branch, except the agents' prefixes**: pushes by the owners only. Forgejo
+  (checked on 15.0) refuses to delete or force-push a protected branch, whoever pushes and
+  whatever the rule says, so protecting `renovate/*` would break Renovate, which force-pushes and
+  deletes its branches. So the agents' prefixes stay unprotected, and their complement is covered
+  by glob rules: for the prefixes `feat/`, `fix/`, `renovate/` and `tune/`, one rule per first
+  character, such as `{t,t[!u]**,tu,tu[!n]**,tun,tun[!e]**,tune,tune[!/]**}`, plus `[!frt]**`.
+  Forgejo applies plain rules before glob rules, so the default branch keeps its own rule.
+- **Tags**: `*` for the owners only, `v*` for the owners and `release` (Forgejo allows a tag when
+  any rule that matches it allows the pusher).
+- **Teams**: a team that can write gets a repository only after the repository's protections
+  exist, so a new repository is never writable by an agent before it is protected. `ops` and
+  `argocd` include every repository, new ones on creation.
+
+What the forge does not enforce, and why:
+
+- **One agent's prefixes against another's**: Dev may push `renovate/*` and Renovate `feat/*`,
+  since both prefixes are unprotected; each agent keeps to its own by its instructions. No agent
+  pushes outside the four prefixes, to the default branch or a tag.
+- **Branches of the owners**: a branch outside the agents' prefixes is protected, so even an owner
+  cannot delete or force-push it; an owner who needs to uses one of the prefixes.
+- **Commit statuses**: an account that writes code may set a commit status, so Dev could report a
+  required check as passed. The owner's approval stays the gate.
+- **Workflows**: Dev may change a workflow on its branch, and a pull request's workflow runs with
+  the repository's Actions secrets. Secrets that Dev must not read stay out of the repositories'
+  Actions secrets (the release job's token is set up at step 9 with this in mind).
+- **Ops on a public repository**: Forgejo lets any signed-in account see and comment on a public
+  repository's pull requests, whatever its units (product-spec.md#forge); on a private one, the
+  missing pull request unit hides them (tested).
+
+### Turn the accounts on
+
+Step 8 of the migration, once the forge runs (step 7):
+
+1. **The instance values** of `forge-config`, in the infra repository's
+   `forge-config/values.yaml`: `organization.name`, and `requiredChecks.repositories: []` while no
+   repository's CI runs on the forge (each repository is added once its CI runs there).
+2. **Turn it on**: the Helm parameter `applications.forge-config.enabled=true` on the root
+   application. The first run creates the organization, the accounts and the teams.
+3. **The tokens**, with the instance's own command ([tokens](#tokens)), then `renovate` can be
+   turned on.
+
+A run now (what `technocomplex` will do):
+
+```sh
+kubectl -n forgejo create job --from=cronjob/forge-config "forge-config-manual-$(date +%s)"
+kubectl -n forgejo logs -f -l job-name=<that name>
+```
+
+The name must start with `forge-config-` for the alert to count it. `ForgeConfigNotApplied` fires
+when no run succeeded for an hour.
+
+### Tokens
+
+The cluster's identity only reads the secret store, so the tokens are issued from the owner's
+machine: [`scripts/forge/forge-tokens.py`](../scripts/forge/forge-tokens.py) issues the token
+of each role it is given, with the scopes of the table above, through Forgejo's API with the local
+admin, and writes each one to a file of a directory the caller gives, never to its output. The
+instance's command runs it, with Forgejo's API reached through `kubectl port-forward`, and stores
+each token in the store with the owner's own login, asking only for the tokens the store does not
+have. Each account has one token, named `factory`: issuing it again replaces it.
+
+| Role | Store key | Store |
+| --- | --- | --- |
+| `dev` | `FORGE_DEV_TOKEN` | Dev's scope: Dev reads it, the cluster does not |
+| `ops` | `FORGE_OPS_TOKEN` | Ops's scope |
+| `renovate` | `RENOVATE_FORGE_TOKEN` | The platform's (`renovate` reads it) |
+| `release` | Not issued yet: the release job comes to the forge at step 9 | |
+| `argocd` | None: `technocomplex install` issues it and applies it directly (step 11) | |
 
 ## Actions runner
 
@@ -321,7 +433,12 @@ these subcommands drive what this package ships:
   mirroring and Actions off), then the reconcile with the mirrors and the return to the
   Application's values; `install` calls it when a dump exists.
 - `forge-rescue`: the [rescue](#rescue) sequence.
-- `status`: the age of the last successful Jobs of `forge-backup` and `forge-restore-test`.
+- `status`: the age of the last successful Jobs of `forge-backup`, `forge-restore-test` and
+  `forge-config`.
+- `forge-config`: create a Job `forge-config-manual-<timestamp>` from the CronJob `forge-config`
+  and follow its logs ([accounts and protections](#accounts-and-protections)).
+- `install`: issue Argo CD's token with `scripts/forge/forge-tokens.py argocd` (step 11); and the
+  owner's command that stores the other tokens ([tokens](#tokens)) moves here from the instance.
 
 ## Tests
 
@@ -337,6 +454,17 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   a privileged pod is refused, checks that pinned versions agree, that no template workflow uses
   `container:` or `services:`, lints the scripts, tests the restore layout on a synthetic dump,
   and generates BuildKit certificates;
+- [`test/forge/accounts.sh`](../test/forge/accounts.sh): starts a throwaway Forgejo in a
+  container (the package's image and `app.ini` settings), applies the rendered configuration of
+  `forge-config`, issues every token with `forge-tokens.py`, and runs
+  [`test/forge/accounts_test.py`](../test/forge/accounts_test.py): for each account, what it may
+  do and what it is refused (Dev pushes its prefixes, opens a pull request, and is refused the
+  default branch, other branches, tags, merges, repositories and forks; Ops reads the code, opens
+  and comments on issues, and is refused every push, tag, pull request and fork; Renovate,
+  `release`, Argo CD and the owner likewise), that the owner's approval and the required checks
+  gate a merge and that a new push dismisses the approval, that a second run changes nothing, that
+  a change by hand is undone, and that a new repository is not writable by an agent before it is
+  protected;
 - the tools image is built, and
   [`test/forge/buildkit-build.sh`](../test/forge/buildkit-build.sh) runs rootless BuildKit in
   Docker with the nodes' seccomp profile and mutual TLS, checks that a client without a
@@ -345,6 +473,6 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   `kernel.apparmor_restrict_unprivileged_userns` is set to `0`: Ubuntu 24.04 blocks the user
   namespaces of rootlesskit otherwise.
 
-`test/bootstrap/render.sh` also renders and validates the five Applications with the others,
+`test/bootstrap/render.sh` also renders and validates the six Applications with the others,
 `test/lib/pod_rules.py` included. The
 first real backup and restore test run when the forge is turned on (step 7).

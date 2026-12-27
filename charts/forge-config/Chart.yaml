@@ -1,0 +1,8 @@
+apiVersion: v2
+name: forge-config
+description: >-
+  The forge's organization, the accounts of the agents and the factory's tools, their teams,
+  and the branch and tag protections of every repository, applied through Forgejo's API by a
+  CronJob.
+type: application
+version: 0.1.0

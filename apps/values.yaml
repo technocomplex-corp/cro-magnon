@@ -207,6 +207,16 @@ applications:
     namespace: forgejo
     path: charts/forge-backup
 
+  # The forge's organization, the accounts of the agents and the factory's tools, their teams,
+  # and the branch and tag protections of every repository, applied through Forgejo's API by a
+  # CronJob (docs/forge.md#accounts-and-protections). In Forgejo's namespace, after Forgejo, whose
+  # admin Secret it reads. The instance sets its organization's name and owners in its values.
+  forge-config:
+    enabled: false
+    syncWave: 5
+    namespace: forgejo
+    path: charts/forge-config
+
   # Self-hosted Renovate on the forge's repositories, as a CronJob (docs/renovate.md). Off until
   # its forge account and token exist (step 8 of the migration).
   renovate:

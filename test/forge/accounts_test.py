@@ -1,0 +1,338 @@
+#!/usr/bin/env python3
+"""Permission tests of the forge's accounts and protections (docs/forge.md#tests).
+
+Runs against a throwaway Forgejo that has only its local admin (test/forge/accounts.sh starts
+one in a container): never against a real forge, whose protections and tokens it changes.
+
+1. charts/forge-config/scripts/forge_config.py applies CONFIG.json (rendered from the chart's
+   values); the admin, as the owner, creates two repositories; two more runs protect them, and
+   the last one changes nothing;
+2. scripts/forge/forge-tokens.py issues every account's token;
+3. each account does what the product specification allows and is refused the rest
+   (product-spec.md#forge, forge identities), through Git over HTTP and the API;
+4. the owner's approval and the required checks gate the merges;
+5. a change made by hand is undone by the next run, and a new repository is not writable by an
+   agent until it is protected.
+
+Usage: accounts_test.py CONFIG.json, with FORGE_URL, FORGEJO_ADMIN_USERNAME and
+FORGEJO_ADMIN_PASSWORD. Requires git.
+"""
+
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+RECONCILER = os.path.join(ROOT, "charts/forge-config/scripts/forge_config.py")
+TOKENS = os.path.join(ROOT, "scripts/forge/forge-tokens.py")
+
+URL = os.environ["FORGE_URL"].rstrip("/")
+ADMIN = os.environ["FORGEJO_ADMIN_USERNAME"]
+ADMIN_PASSWORD = os.environ["FORGEJO_ADMIN_PASSWORD"]
+
+results = []
+
+
+def check(account, action, ok, detail=""):
+    results.append((ok, account, action, detail))
+    print(f"{'PASS' if ok else 'FAIL'}  {account:<9} {action}{'' if ok else ': ' + detail}", flush=True)
+
+
+class Client:
+    def __init__(self, name, token=None):
+        self.name = name
+        if token:
+            self.auth = f"token {token}"
+            self.secret = token
+        else:
+            self.auth = "Basic " + base64.b64encode(f"{ADMIN}:{ADMIN_PASSWORD}".encode()).decode()
+            self.secret = ADMIN_PASSWORD
+
+    def api(self, method, path, body=None):
+        """Returns (HTTP status, decoded body or None)."""
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(f"{URL}/api/v1{path}", data=data, method=method)
+        request.add_header("Authorization", self.auth)
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                raw = response.read()
+                return response.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw)
+            except ValueError:
+                return e.code, raw.decode(errors="replace")
+
+    def remote(self, repo):
+        host = urllib.parse.urlsplit(URL)
+        user = ADMIN if self.name == "owner" else self.name
+        return f"{host.scheme}://{user}:{self.secret}@{host.netloc}/{repo}.git"
+
+
+def git(cwd, *args):
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                            env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+    return result.returncode, (result.stdout + result.stderr).strip()
+
+
+def push(client, work, repo, *refspecs):
+    code, out = git(work, "push", client.remote(repo), *refspecs)
+    return code == 0, out.splitlines()[-1] if out else ""
+
+
+def reconcile(config, *extra):
+    result = subprocess.run([sys.executable, RECONCILER, config, *extra], capture_output=True, text=True,
+                            env=dict(os.environ, FORGEJO_URL=URL))
+    print(result.stdout + result.stderr, end="", flush=True)
+    if result.returncode != 0:
+        sys.exit("forge_config.py failed")
+    changed = re.search(r"(?:changed|would change) (\d+) items", result.stdout)
+    return int(changed.group(1)) if changed else -1
+
+
+def main(config_path):
+    with open(config_path, encoding="utf-8") as f:
+        config = json.load(f)
+    org = config["organization"]["name"]
+    accounts = config["accounts"]
+    names = {role: a["username"] for role, a in accounts.items()}
+    # The owner works with a token too: Forgejo hashes the password of every request made with
+    # it, about a second each.
+    status, token = Client("owner").api("POST", f"/users/{ADMIN}/tokens", {
+        "name": "accounts-test", "scopes": ["write:admin", "write:organization", "write:repository",
+                                            "write:user", "write:issue"]})
+    assert status == 201, f"cannot create the owner's token: {status}"
+    owner = Client("owner", token["sha1"])
+    app, other = f"{org}/app", f"{org}/site"
+
+    print("==> Reconcile, create the repositories, reconcile again")
+    reconcile(config_path)
+    for name in ("app", "site"):
+        status, _ = owner.api("POST", f"/orgs/{org}/repos", {
+            "name": name, "private": True, "auto_init": True, "default_branch": "main"})
+        assert status == 201, f"cannot create {org}/{name}: {status}"
+    reconcile(config_path)
+    check("forge-config", "a second run changes nothing", reconcile(config_path) == 0)
+    check("forge-config", "a dry run changes nothing", reconcile(config_path, "--dry-run") == 0)
+
+    print("==> Tokens")
+    tokens_dir = tempfile.mkdtemp()
+    roles = [f"{role}={user}" for role, user in names.items()]
+    result = subprocess.run([sys.executable, TOKENS, "--url", URL, "--out", tokens_dir, *roles],
+                            capture_output=True, text=True)
+    print(result.stdout + result.stderr, end="")
+    assert result.returncode == 0, "forge-tokens.py failed"
+    clients = {}
+    for role, user in names.items():
+        with open(os.path.join(tokens_dir, role), encoding="utf-8") as f:
+            token = f.read()
+        check(role, "token printed nowhere", token not in result.stdout + result.stderr)
+        clients[role] = Client(user, token)
+    dev, ops, renovate, release, argocd = (clients[r] for r in ("dev", "ops", "renovate", "release", "argocd"))
+
+    work = tempfile.mkdtemp()
+    code, out = git(work, "clone", "-q", owner.remote(app), ".")
+    assert code == 0, out
+    git(work, "config", "user.email", "test@example.com")
+    git(work, "config", "user.name", "test")
+
+    def commit(message):
+        git(work, "commit", "-q", "--allow-empty", "-m", message)
+        return git(work, "rev-parse", "HEAD")[1]
+
+    print("==> Owner")
+    commit("owner")
+    check("owner", "push main", push(owner, work, app, "HEAD:refs/heads/main")[0])
+    git(work, "tag", "v0.1.0")
+    check("owner", "push tag v0.1.0", push(owner, work, app, "refs/tags/v0.1.0")[0])
+    check("owner", "push branch chore/1-x", push(owner, work, app, "HEAD:refs/heads/chore/1-x")[0])
+
+    print("==> Dev")
+    base = commit("dev")
+    for branch in ("feat/1-a", "fix/2-b", "tune/3-c"):
+        check("dev", f"push {branch}", push(dev, work, app, f"HEAD:refs/heads/{branch}")[0])
+    git(work, "commit", "-q", "--amend", "--allow-empty", "-m", "dev amended")
+    check("dev", "force-push its branch", push(dev, work, app, "+HEAD:refs/heads/feat/1-a")[0])
+    check("dev", "delete its branch", push(dev, work, app, ":refs/heads/tune/3-c")[0])
+    git(work, "reset", "-q", "--hard", base)
+    for branch in ("main", "chore/4-d", "feature", "feat", "release/1.0"):
+        ok, out = push(dev, work, app, f"HEAD:refs/heads/{branch}")
+        check("dev", f"push {branch} refused", not ok, out)
+    for tag in ("v9.9.9", "x-1"):
+        git(work, "tag", "-f", tag)
+        ok, out = push(dev, work, app, f"refs/tags/{tag}")
+        check("dev", f"push tag {tag} refused", not ok, out)
+    status, _ = dev.api("POST", f"/repos/{app}/tags", {"tag_name": "v8.0.0", "target": "main"})
+    check("dev", "create a tag through the API refused", status >= 400, str(status))
+    status, _ = dev.api("POST", f"/repos/{app}/releases", {"tag_name": "v7.0.0", "target_commitish": "main", "name": "x"})
+    check("dev", "create a release refused", status >= 400, str(status))
+    status, pr = dev.api("POST", f"/repos/{app}/pulls", {"head": "feat/1-a", "base": "main", "title": "feat: a"})
+    check("dev", "open a pull request", status == 201, str(status))
+    pr_number = pr["number"] if status == 201 else 0
+    status, _ = dev.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash"})
+    check("dev", "merge its pull request refused", status >= 400, str(status))
+    status, issue = dev.api("POST", f"/repos/{app}/issues", {"title": "dev issue"})
+    check("dev", "open an issue", status == 201, str(status))
+    issue_number = issue["number"] if status == 201 else 0
+    status, _ = dev.api("POST", f"/user/repos", {"name": "own"})
+    check("dev", "create a repository refused", status >= 400, str(status))
+    status, _ = dev.api("POST", f"/orgs/{org}/repos", {"name": "own"})
+    check("dev", "create an organization repository refused", status >= 400, str(status))
+    status, _ = dev.api("POST", f"/repos/{app}/forks", {})
+    check("dev", "fork refused", status >= 400, str(status))
+    status, _ = dev.api("PATCH", f"/repos/{app}/branch_protections/main", {"enable_push": False})
+    check("dev", "change a protection refused", status >= 400, str(status))
+
+    print("==> Ops")
+    git(work, "reset", "-q", "--hard", base)
+    code, _ = git(tempfile.mkdtemp(), "clone", "-q", ops.remote(app), ".")
+    check("ops", "read the code", code == 0)
+    for branch in ("feat/5-e", "fix/5-e", "ops/x"):
+        ok, out = push(ops, work, app, f"HEAD:refs/heads/{branch}")
+        check("ops", f"push {branch} refused", not ok, out)
+    ok, out = push(ops, work, app, "refs/tags/x-1")
+    check("ops", "push a tag refused", not ok, out)
+    status, _ = ops.api("POST", f"/repos/{app}/issues", {"title": "ops finding"})
+    check("ops", "open an issue", status == 201, str(status))
+    status, _ = ops.api("POST", f"/repos/{app}/issues/{issue_number}/comments", {"body": "verdict"})
+    check("ops", "comment on an issue", status == 201, str(status))
+    status, _ = ops.api("GET", f"/repos/{app}/pulls")
+    check("ops", "see the pull requests refused", status >= 400, str(status))
+    status, _ = ops.api("POST", f"/repos/{app}/issues/{pr_number}/comments", {"body": "lgtm"})
+    check("ops", "comment on a pull request refused", status >= 400, str(status))
+    status, _ = ops.api("POST", f"/repos/{app}/pulls/{pr_number}/reviews", {"event": "APPROVED", "body": "ok"})
+    check("ops", "approve a pull request refused", status >= 400, str(status))
+    status, _ = ops.api("POST", f"/repos/{app}/pulls", {"head": "fix/2-b", "base": "main", "title": "fix: b"})
+    check("ops", "open a pull request refused", status >= 400, str(status))
+    status, _ = ops.api("POST", f"/repos/{app}/forks", {})
+    check("ops", "fork refused", status >= 400, str(status))
+
+    print("==> Renovate")
+    check("renovate", "push renovate/x", push(renovate, work, app, "HEAD:refs/heads/renovate/x")[0])
+    commit("renovate rebase")
+    check("renovate", "force-push its branch", push(renovate, work, app, "+HEAD:refs/heads/renovate/x")[0])
+    git(work, "reset", "-q", "--hard", base)
+    for branch in ("main", "deps/x"):
+        ok, out = push(renovate, work, app, f"HEAD:refs/heads/{branch}")
+        check("renovate", f"push {branch} refused", not ok, out)
+    ok, out = push(renovate, work, app, "refs/tags/v9.9.9")
+    check("renovate", "push a tag refused", not ok, out)
+    status, rpr = renovate.api("POST", f"/repos/{app}/pulls", {"head": "renovate/x", "base": "main", "title": "chore(deps): x"})
+    check("renovate", "open a pull request", status == 201, str(status))
+    status, _ = renovate.api("POST", f"/repos/{app}/pulls/{rpr['number'] if rpr else 0}/merge", {"Do": "squash"})
+    check("renovate", "merge refused", status >= 400, str(status))
+    status, _ = renovate.api("POST", f"/repos/{app}/issues", {"title": "Dependency Dashboard"})
+    check("renovate", "open its dashboard issue", status == 201, str(status))
+
+    print("==> Release")
+    git(work, "fetch", "-q", owner.remote(app), "main")
+    git(work, "reset", "-q", "--hard", "FETCH_HEAD")
+    commit("chore(release): 0.2.0")
+    check("release", "push the release commit to main", push(release, work, app, "HEAD:refs/heads/main")[0])
+    git(work, "tag", "v0.2.0")
+    check("release", "push tag v0.2.0", push(release, work, app, "refs/tags/v0.2.0")[0])
+    git(work, "tag", "other-1")
+    ok, out = push(release, work, app, "refs/tags/other-1")
+    check("release", "push tag other-1 refused", not ok, out)
+
+    print("==> Argo CD")
+    code, _ = git(tempfile.mkdtemp(), "clone", "-q", argocd.remote(other), ".")
+    check("argocd", "read the code", code == 0)
+    ok, out = push(argocd, work, other, "HEAD:refs/heads/feat/1-x")
+    check("argocd", "push refused", not ok, out)
+    status, _ = argocd.api("POST", f"/repos/{other}/issues", {"title": "x"})
+    check("argocd", "open an issue refused", status >= 400, str(status))
+
+    print("==> Merging: the owner's approval and the required checks")
+
+    def pass_checks(sha):
+        for context in config["requiredChecks"]["contexts"]:
+            name = context.replace("*", "") or "check"
+            owner.api("POST", f"/repos/{app}/statuses/{sha}", {"state": "success", "context": f"ci / {name} (pull_request)"})
+
+    status, out = owner.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash"})
+    check("owner", "merge without approval nor checks refused", status >= 400, str(status))
+    pass_checks(rpr["head"]["sha"])
+    status, _ = dev.api("POST", f"/repos/{app}/pulls/{rpr['number']}/reviews", {"event": "APPROVED", "body": "ok"})
+    check("dev", "approve a Renovate pull request", status == 200, str(status))
+    status, out = owner.api("POST", f"/repos/{app}/pulls/{rpr['number']}/merge", {"Do": "squash"})
+    check("dev", "its approval does not count for the merge", status >= 400 and "approv" in str(out).lower(), f"{status} {out}")
+    owner.api("POST", f"/repos/{app}/pulls/{pr_number}/reviews", {"event": "APPROVED", "body": "ok"})
+    status, out = owner.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash"})
+    check("owner", "merge with approval, without checks refused", status >= 400 and "status check" in str(out), f"{status} {out}")
+    git(work, "fetch", "-q", owner.remote(app), "feat/1-a")
+    git(work, "reset", "-q", "--hard", "FETCH_HEAD")
+    with open(os.path.join(work, "change.txt"), "w") as f:
+        f.write("change\n")
+    git(work, "add", "change.txt")
+    git(work, "commit", "-q", "-m", "feat: a change after the approval")
+    push(dev, work, app, "HEAD:refs/heads/feat/1-a")
+    pass_checks(git(work, "rev-parse", "HEAD")[1])
+    status, out = owner.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash"})
+    check("owner", "a push after the approval dismisses it", status >= 400 and "approv" in str(out).lower(), f"{status} {out}")
+    owner.api("POST", f"/repos/{app}/pulls/{pr_number}/reviews", {"event": "APPROVED", "body": "ok"})
+    status, out = owner.api("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash", "delete_branch_after_merge": True})
+    check("owner", "merge with approval and checks", status == 200, f"{status} {out}")
+
+    print("==> A change by hand is undone")
+    owner.api("PATCH", f"/admin/users/{names['dev']}", {"login_name": names["dev"], "source_id": 0, "admin": True})
+    owner.api("POST", f"/repos/{app}/branch_protections", {"rule_name": "extra/**"})
+    owner.api("PATCH", f"/repos/{app}/branch_protections/main", {"push_whitelist_usernames": [ADMIN, names["dev"]]})
+    _, teams = owner.api("GET", f"/orgs/{org}/teams")
+    owners_team = next(t for t in teams if t["name"] == "Owners")
+    owner.api("PUT", f"/teams/{owners_team['id']}/members/{names['dev']}")
+    _, tags = owner.api("GET", f"/repos/{app}/tag_protections")
+    for tag in tags:
+        owner.api("DELETE", f"/repos/{app}/tag_protections/{tag['id']}")
+    check("forge-config", "a run repairs what was changed by hand", reconcile(config_path) > 0)
+    _, user = owner.api("GET", f"/users/{names['dev']}")
+    check("forge-config", "dev is no admin again", user.get("is_admin") is False)
+    git(work, "reset", "-q", "--hard", base)
+    commit("dev again")
+    ok, out = push(dev, work, app, "HEAD:refs/heads/main")
+    check("dev", "push main refused after the repair", not ok, out)
+    git(work, "tag", "-f", "v6.0.0")
+    ok, out = push(dev, work, app, "refs/tags/v6.0.0")
+    check("dev", "push a tag refused after the repair", not ok, out)
+    check("forge-config", "the next run changes nothing", reconcile(config_path) == 0)
+
+    print("==> A new repository")
+    status, _ = owner.api("POST", f"/orgs/{org}/repos", {"name": "new", "private": True, "auto_init": True, "default_branch": "main"})
+    assert status == 201
+    ok, out = push(dev, work, f"{org}/new", "HEAD:refs/heads/main")
+    check("dev", "no access to a new repository before the run", not ok, out)
+    reconcile(config_path)
+    ok, out = push(dev, work, f"{org}/new", "HEAD:refs/heads/main")
+    check("dev", "push main of the new repository refused", not ok, out)
+    check("dev", "push feat/ of the new repository", push(dev, work, f"{org}/new", "HEAD:refs/heads/feat/1-n")[0])
+    status, _ = argocd.api("GET", f"/repos/{org}/new")
+    check("argocd", "reads the new repository", status == 200, str(status))
+
+    print("==> Tokens again")
+    result = subprocess.run([sys.executable, TOKENS, "--url", URL, "--out", tokens_dir, f"dev={names['dev']}"],
+                            capture_output=True, text=True)
+    status, _ = dev.api("GET", "/user")
+    check("dev", "a new token replaces the old one", result.returncode == 0 and status == 401, str(status))
+    result = subprocess.run([sys.executable, TOKENS, "--url", URL, "--out", tokens_dir, f"dev={ADMIN}"],
+                            capture_output=True, text=True)
+    check("forge-tokens", "no token for an admin", result.returncode != 0)
+
+    failed = [r for r in results if not r[0]]
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("usage: accounts_test.py CONFIG.json")
+    sys.exit(main(sys.argv[1]))

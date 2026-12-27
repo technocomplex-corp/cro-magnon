@@ -61,6 +61,9 @@ gitea:
       REQUIRE_SIGNIN_VIEW: true
     repository:
       DEFAULT_PRIVATE: private
+      # The repository limit of an account counts its forks too, so that the agents' accounts
+      # (limit 0, charts/forge-config) cannot fork a repository and open pull requests from it.
+      ALLOW_FORK_WITHOUT_MAXIMUM_LIMIT: false
     session:
       # Sessions survive a restart of the pod.
       PROVIDER: db
