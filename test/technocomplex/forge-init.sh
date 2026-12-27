@@ -109,7 +109,7 @@ echo "==> the forge not turned on: secrets written, then the next action"
 set_apps "argocd Synced Healthy"
 if init; then fail "forge init succeeded without the forge"; fi
 expect "done     secrets"
-expect "FAILED   the forge: not turned on (no Application forgejo buildkit forgejo-runner)"
+expect "FAILED   the forge: not turned on (no Application forgejo forgejo-runner)"
 expect "Next: turn the forge on in the instance repository"
 grep -qx "forge-secrets $work/instance $clone --without-backup" "$work/calls" \
   || fail "forge-secrets not called with the instance, the clone and --without-backup: $(cat "$work/calls")"
@@ -128,11 +128,21 @@ expect "FAILED   the forge: not ready after 0s (forgejo (Synced Progressing))"
 expect "Next: see why with kubectl -n argocd get applications"
 grep -q 'force-sync=' "$work/kubectl.log" || fail "the ExternalSecrets were not refreshed"
 
+echo "==> BuildKit is optional: the forge is ready without it"
+set_apps "forgejo Synced Healthy" "forgejo-runner Synced Healthy"
+init || { cat "$out"; fail "forge init failed without BuildKit"; }
+expect "done     the forge: forgejo forgejo-runner Synced and Healthy"
+
+echo "==> BuildKit turned on is waited for"
+set_apps "forgejo Synced Healthy" "buildkit Synced Progressing" "forgejo-runner Synced Healthy"
+if init --timeout 0; then fail "forge init succeeded with BuildKit not ready"; fi
+expect "FAILED   the forge: not ready after 0s (buildkit (Synced Progressing))"
+
 echo "==> the forge ready, no accounts yet: tokens skipped"
 set_apps "forgejo Synced Healthy" "buildkit Synced Healthy" "forgejo-runner Synced Healthy"
 : >"$work/calls"
 init || { cat "$out"; fail "forge init failed"; }
-expect "done     the forge: forgejo buildkit forgejo-runner Synced and Healthy"
+expect "done     the forge: forgejo forgejo-runner buildkit Synced and Healthy"
 expect "skipped  tokens: the accounts are not turned on yet"
 expect "The forge is ready"
 ! grep -q forge-accounts "$work/calls" || fail "forge-accounts ran without the accounts"

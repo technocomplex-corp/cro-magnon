@@ -240,7 +240,7 @@ BuildKit. Each runner pod has its own Docker daemon, a privileged Docker-in-Dock
 
 | Label | Where the steps run | Docker |
 | --- | --- | --- |
-| `docker` (the default for workflows) | In a container of the pod's daemon: `data.forgejo.org/oci/node:24-trixie` (node, git, curl), or the job's `container:` image | `container:`, `services:`, Docker actions; the daemon's socket is mounted at `/var/run/docker.sock`, so `docker build`, `docker run` and `docker compose` work with a client in the image |
+| `docker` (the default for workflows) | In a container of the pod's daemon: `data.forgejo.org/oci/node:24-trixie` (Debian with node, git, curl; root, no `sudo`, none of the tools GitHub preinstalls), or the job's `container:` image | `container:`, `services:`, Docker actions; the daemon's socket is mounted at `/var/run/docker.sock`, so `docker build`, `docker run` and `docker compose` work with a client in the image |
 | `host` | Directly in the runner's container, from the pinned tools image | The same daemon, through `DOCKER_HOST` |
 
 ```yaml
@@ -262,13 +262,27 @@ runner's container, where `host` jobs run; a job that wants those tools without 
 says `runs-on: host`. A job container reaches the daemon's socket when it runs as root or with
 UID or GID 1000, the group the socket belongs to. Job containers are not privileged
 (`container.privileged: false`), and a workflow cannot bind-mount paths of the daemon's container
-(`valid_volumes` is empty).
+(`valid_volumes` is empty). A `docker` job installs what its image lacks with the image's package
+manager (`apt-get update && apt-get install -y ...`, as root, without `sudo`).
+
+**Mounting the workspace in a nested container** (`docker run -v "$PWD:/w"`): the daemon resolves
+the path on its own filesystem, not in the job's container.
+
+- On `host`, it works as is: the runner's HOME (the work directories) and `/tmp` are mounted in
+  the daemon's container at the same paths.
+- On `docker`, the workspace is a volume of the job's container (Forgejo's runner 12 has no
+  `bind_workdir` setting), so a nested container takes it with `--volumes-from`:
+  `docker run --volumes-from "$HOSTNAME" -w "$PWD" image ...` (the job container's hostname is its
+  ID unless its `options` set another).
 
 **A fresh pod per job**: a CronJob starts a runner pod every minute unless one is already running
 (`concurrencyPolicy: Forbid`), so there is at most one. The pod runs `forgejo-runner one-job
 --wait`: it waits for one job, runs it and exits; its pod is never reused. The Docker daemon is a
-native sidecar (an init container with `restartPolicy: Always`): it starts first, the runner
-starts once `docker version` answers, and it stops when the runner exits. Its data
+native sidecar (an init container with `restartPolicy: Always`): it starts first, and stops when
+the runner exits. The runner waits up to two minutes for `docker version` to answer; a daemon that
+never does fails the pod, and the CronJob starts another a minute later, rather than leaving a
+pod stuck. The daemon's networks take the pod's MTU (`--mtu` and the default MTU of new
+networks), since a cluster's overlay is often below 1500. Its data
 (`/var/lib/docker`: images, containers, volumes, build cache) and everything the runner's
 container may write (HOME, the work directory, `/tmp`, on a read-only root filesystem) are
 `emptyDir` volumes, so nothing a job writes, pulls or builds reaches the next job, the release job
@@ -290,7 +304,10 @@ container, held so by the [tests](#tests), which hold every other container ther
 `restricted`; it listens only on a Unix socket in a volume shared with the runner (no TCP port,
 nothing reachable from the network); and the runner only takes jobs of the forge's own
 repositories, whose code comes from the owner and the agents (external pull requests are brought
-over by the owner after review).
+over by the owner after review). A pull request of an agent runs its workflows before the owner
+reviews it, so a workflow changed by an agent, for example after a planted instruction in an
+issue, runs with that access; the agents' instructions and the owner's review are the limits
+there.
 
 The runner binary comes from its official image, copied into the pod by an init container, which
 also writes the runner's registration file from the shared secret; the tools image does not pin
@@ -545,8 +562,14 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   gate a merge and that a new push dismisses the approval, that a second run changes nothing, that
   a change by hand is undone, and that a new repository is not writable by an agent before it is
   protected;
-- the tools image is built, and
-  [`test/forge/buildkit-build.sh`](../test/forge/buildkit-build.sh) runs rootless BuildKit in
+- the tools image is built, and [`test/forge/dind.sh`](../test/forge/dind.sh) runs the runner's
+  Docker-in-Docker sidecar in Docker with its rendered command, privileged, beside the tools image
+  as UID 1000, on a network with an MTU of 1400: the runner reaches the daemon on its Unix socket
+  (no TCP listener), a `host` job's `docker run -v "$PWD:/w"` sees its work directory, a `docker`
+  job's container reaches the daemon through the mounted socket, shares its workspace with a nested
+  container through `--volumes-from` and reaches a service by name, and the job's network has the
+  pod's MTU;
+- [`test/forge/buildkit-build.sh`](../test/forge/buildkit-build.sh) runs rootless BuildKit in
   Docker with the nodes' seccomp profile and mutual TLS, checks that a client without a
   certificate is refused, then builds and pushes an image with its registry cache from the tools
   image, without any Docker daemon. AppArmor is unconfined there, and the CI host's

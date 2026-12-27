@@ -1,9 +1,10 @@
 name: forge
 
 # Checks of the forge package (docs/forge.md#tests): rendering and policies, the permission tests of
-# the accounts against a throwaway Forgejo in a container, the runner's tools image and a test
-# build through rootless BuildKit. Nothing runs on a cluster. On main, the tools image is
-# published to GHCR when its VERSION has no image yet.
+# the accounts against a throwaway Forgejo in a container, the runner's tools image, a test
+# build through rootless BuildKit and the runner's Docker-in-Docker sidecar in Docker. Nothing
+# runs on a cluster. On main, the tools image is published to GHCR when its VERSION has no image
+# yet.
 
 on:
   pull_request:
@@ -155,6 +156,11 @@ jobs:
           # creates (BuildKit's rootless documentation); the cluster's nodes are not Ubuntu.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           test/forge/buildkit-build.sh "$TOOLS_IMAGE:$VERSION"
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: The runner's Docker-in-Docker sidecar
+        run: test/forge/dind.sh "$TOOLS_IMAGE:$VERSION"
       - name: Publish the tools image
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:

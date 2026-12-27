@@ -72,18 +72,24 @@ spec:
                   mountPath: /secret
                   readOnly: true
             # The jobs' Docker daemon (Docker-in-Docker), a native sidecar: it starts before the
-            # runner, which needs it from its start, and stops when the runner exits, so each
-            # job gets a new, empty daemon. The only privileged container of the forge, in the
-            # only namespace labelled Pod Security `privileged` (docs/forge.md#actions-runner).
+            # runner and stops when the runner exits, so each job gets a new, empty daemon. The
+            # only privileged container of the forge, in the only namespace labelled Pod Security
+            # `privileged` (docs/forge.md#actions-runner).
             - name: dind
               image: {{ printf "%s:%s" .Values.dind.image.repository .Values.dind.image.tag | quote }}
               restartPolicy: Always
-              args:
-                - dockerd
+              command:
+                - /bin/sh
+                - -ec
                 # Only a Unix socket, in the volume shared with the runner, for the runner's group
-                # (not in /run/docker, the daemon's own state directory).
-                - --host=unix:///run/dind/docker.sock
-                - --group=1000
+                # (not in /run/docker, the daemon's own state directory). The daemon's networks
+                # take the pod's MTU: the cluster's overlay is often below 1500, and larger
+                # packets of the job containers would be dropped.
+                - |
+                  mtu="$(cat /sys/class/net/eth0/mtu)"
+                  exec dockerd-entrypoint.sh dockerd --host=unix:///run/dind/docker.sock --group=1000 \
+                    --mtu="$mtu" --default-network-opt="bridge=com.docker.network.driver.mtu=$mtu" "$@"
+                - dind
                 {{- range .Values.dind.extraArgs }}
                 - {{ . | quote }}
                 {{- end }}
@@ -91,8 +97,6 @@ spec:
                 # No TCP listener, so no TLS certificates to generate.
                 - name: DOCKER_TLS_CERTDIR
                   value: ""
-                - name: DOCKER_HOST
-                  value: unix:///run/dind/docker.sock
               securityContext:
                 privileged: true
                 # Implied by `privileged`; said so that the policy tests name what they allow.
@@ -100,26 +104,30 @@ spec:
                 runAsUser: 0
                 runAsGroup: 0
                 runAsNonRoot: false
-              startupProbe:
-                exec:
-                  command: [docker, version]
-                periodSeconds: 2
-                failureThreshold: 60
               resources: {{- toYaml .Values.dind.resources | nindent 16 }}
               volumeMounts:
                 - name: docker-socket
                   mountPath: /run/dind
                 - name: docker-data
                   mountPath: /var/lib/docker
+                # The runner's HOME and /tmp at the same paths, so that a `host` job's
+                # `docker run -v "$PWD:/w"` mounts its work directory.
+                - name: home
+                  mountPath: /home/runner
+                - name: tmp
+                  mountPath: /tmp
           containers:
             - name: runner
               image: {{ printf "%s:%s" .Values.toolsImage.repository .Values.toolsImage.tag | quote }}
+              # Waits for the daemon (two minutes at most), then takes one job. A daemon that never
+              # answers fails the pod (the runner cannot start), and the CronJob starts a new pod a
+              # minute later, rather than a pod stuck waiting.
               command:
-                - /runner/forgejo-runner
-                - one-job
-                - --wait
-                - --config
-                - /etc/forgejo-runner/config.yaml
+                - /bin/bash
+                - -ec
+                - |
+                  for _ in $(seq 120); do docker version > /dev/null 2>&1 && break; sleep 1; done
+                  exec /runner/forgejo-runner one-job --wait --config /etc/forgejo-runner/config.yaml
               env:
                 - name: HOME
                   value: /home/runner

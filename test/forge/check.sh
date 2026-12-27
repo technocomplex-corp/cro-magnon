@@ -66,6 +66,11 @@ done
 [[ "$(yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.initContainers[] | select(.name == "dind") | .restartPolicy' \
   "$out/forgejo-runner.yaml")" == "Always" ]] \
   || fail "the runner's Docker daemon must be a native sidecar (init container dind, restartPolicy Always)"
+runner_labels="$(yq '[.labels[] | sub(":.*", "")] | join(",")' "$root/charts/forgejo-runner/values.yaml")"
+registered="$(yq '.extraContainers[] | select(.name == "register-runner") | .env[] | select(.name == "RUNNER_LABELS") | .value' \
+  "$root/values/forgejo/values.yaml")"
+[[ "$runner_labels" == "$registered" ]] \
+  || fail "Forgejo registers the runner with labels $registered, the runner has $runner_labels"
 [[ "$(yq '.applications."forgejo-runner".namespaceLabels."pod-security.kubernetes.io/enforce"' "$root/apps/values.yaml")" == "privileged" ]] \
   || fail "the namespace forgejo-runner must be labelled privileged for the Docker-in-Docker sidecar"
 yq -e 'select(.kind == "CronJob" and .metadata.name == "forge-config")' "$out/forge-config.yaml" > /dev/null \

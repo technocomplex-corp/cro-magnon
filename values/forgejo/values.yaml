@@ -106,8 +106,10 @@ extraContainers:
         value: /tmp/gitea
       - name: RUNNER_NAME
         value: forge-runner
+      # The label names of charts/forgejo-runner (checked by test/forge/check.sh); the runner
+      # declares its labels again at each start.
       - name: RUNNER_LABELS
-        value: host
+        value: docker,host
       - name: RUNNER_SECRET
         valueFrom:
           secretKeyRef:
