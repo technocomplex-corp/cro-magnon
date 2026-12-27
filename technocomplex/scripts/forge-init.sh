@@ -14,8 +14,9 @@
 #      the store; it generates them all and asks nothing but the Infisical login when no session is
 #      kept, and whether to show the new values to copy into KeePass when it wrote some;
 #   2. the forge: the ExternalSecrets of the forge's namespaces are refreshed (so that new secrets
-#      are read now, not at the next refresh), then the Applications forgejo, buildkit and
-#      forgejo-runner must be Synced and Healthy;
+#      are read now, not at the next refresh), then the Applications forgejo and forgejo-runner
+#      must be Synced and Healthy, and buildkit too when it is turned on (optional since the
+#      runner has its own Docker daemon);
 #   3. tokens: forge-accounts.sh issues the tokens that are missing, once the forge-config
 #      Application (the accounts) is turned on; skipped before that. It asks for the GitHub tokens
 #      of the mirrors and of Renovate when they are missing (Enter skips them).
@@ -44,7 +45,9 @@ scripts=$factory_clone/technocomplex/scripts
 # Seconds between two checks while waiting (the tests make it shorter).
 poll=${TECHNOCOMPLEX_POLL:-10}
 argocd=argocd forge=forgejo
-forge_apps=(forgejo buildkit forgejo-runner)
+forge_apps=(forgejo forgejo-runner)
+# Waited for only when the instance turns them on.
+optional_apps=(buildkit)
 
 k() { kubectl ${context:+--context "$context"} "$@"; }
 step() { printf '\n==> %s\n' "$*"; }
@@ -97,6 +100,10 @@ missing=()
 for app in "${forge_apps[@]}"; do
   state=$(app_state "$app") || { failed "the forge: cannot read the Applications" "check the cluster (technocomplex doctor), then run technocomplex forge init again"; finish; }
   [ "$state" != missing ] || missing+=("$app")
+done
+for app in "${optional_apps[@]}"; do
+  state=$(app_state "$app") || { failed "the forge: cannot read the Applications" "check the cluster (technocomplex doctor), then run technocomplex forge init again"; finish; }
+  [ "$state" = missing ] || forge_apps+=("$app")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
   failed "the forge: not turned on (no Application ${missing[*]})" \

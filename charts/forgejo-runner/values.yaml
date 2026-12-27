@@ -8,10 +8,14 @@ forgejo:
 # (values/forgejo/values.yaml, sidecar `register-runner`).
 name: forge-runner
 
-# Labels the runner accepts; workflows say `runs-on: host`. `host` runs the steps directly in
-# the runner's container: there is no Docker daemon, so workflows never use `container:`,
-# `services:` or Docker actions.
+# Labels the runner accepts. Workflows say `runs-on: docker`: each job runs in a container of
+# the pod's Docker daemon (the Docker-in-Docker sidecar), from the label's image unless the job
+# sets `container:`, and may use `services:`, Docker actions and `docker build`/`docker run`
+# (the daemon's socket is mounted in the job container at /var/run/docker.sock). `host` runs the
+# steps directly in the runner's container, from the tools image, which reaches the same daemon
+# through DOCKER_HOST.
 labels:
+  - docker:docker://data.forgejo.org/oci/node:24-trixie
   - host:host
 
 # Secret holding the runner's registration secret (`runner-secret`, 40 hexadecimal
@@ -25,9 +29,10 @@ runnerImage:
   repository: code.forgejo.org/forgejo/runner
   tag: 12.13.3
 
-# The tools image the job steps run in (images/forge-runner of this repository): node, helm,
-# gitleaks, commitlint, lychee, semantic-release, the docker client with buildx, ... It runs as
-# UID 1000 with a read-only root filesystem; HOME, the work directory and /tmp are emptyDirs.
+# The image of the runner's container, where the steps of `host` jobs run (images/forge-runner):
+# node, helm, gitleaks, commitlint, lychee, semantic-release, the docker client with buildx, ...
+# It runs as UID 1000 with a read-only root filesystem; HOME, the work directory and /tmp are
+# emptyDirs.
 toolsImage:
   repository: ghcr.io/technocomplex-corp/forge-runner-tools
   # Keep in sync with images/forge-runner/VERSION (checked by test/forge/check.sh).
@@ -35,8 +40,8 @@ toolsImage:
 
 # One job at a time, each in a fresh pod: a CronJob that starts a runner pod every minute
 # unless one is already running (concurrencyPolicy Forbid). The pod waits for a job, runs it
-# and exits, so nothing a job writes reaches the next one. A new pod starts within a minute
-# of the previous job's end.
+# and exits, its Docker daemon with it, so nothing a job writes, pulls or builds reaches the
+# next one. A new pod starts within a minute of the previous job's end.
 schedule: "* * * * *"
 # Longest life of a runner pod, waiting included: none by default, since a pod may wait days for
 # a job and a job started late must not be killed. A job is bounded by `jobTimeout`.
@@ -44,14 +49,33 @@ activeDeadlineSeconds: null
 # Longest run of one job (runner `timeout`).
 jobTimeout: 3h
 
-# The BuildKit service and the client side of its mutual TLS (`ca.pem`, `cert.pem`, `key.pem`),
-# mounted in /etc/buildkit-client. `forge-buildx` in the tools image creates the buildx builder
-# from them.
+# The Docker daemon of the jobs: a Docker-in-Docker sidecar, privileged (the namespace is
+# labelled Pod Security `privileged`, see docs/forge.md#actions-runner). It listens only on a
+# Unix socket in a volume shared with the runner, owned by group 1000 (the runner's); its data
+# (/var/lib/docker: images, containers, build cache) is an emptyDir lost with the pod.
+dind:
+  image:
+    repository: docker.io/library/docker
+    tag: 29.10.2-dind
+  # Extra arguments of dockerd, such as `--registry-mirror=https://mirror.example.com`.
+  extraArgs: []
+  # Size of /var/lib/docker for one job.
+  storageSizeLimit: 40Gi
+  resources:
+    requests:
+      cpu: 500m
+      memory: 512Mi
+    limits:
+      memory: 8Gi
+
+# Optional: the BuildKit service and the client side of its mutual TLS (`ca.pem`, `cert.pem`,
+# `key.pem`), mounted in /etc/buildkit-client when the Secret exists. `forge-buildx` in the tools
+# image creates the buildx builder from them. Jobs build with the pod's Docker daemon by default.
 buildkit:
   address: tcp://buildkit.buildkit.svc:1234
   tlsSecret: buildkit-client-tls
 
-# Size of the writable emptyDirs of one job.
+# Size of the writable emptyDirs of the runner's container (HOME, /tmp).
 workSizeLimit: 20Gi
 
 resources:
@@ -61,7 +85,7 @@ resources:
   limits:
     memory: 4Gi
 
-# Extra environment of the job steps, as a list of EnvVar.
+# Extra environment of the runner's container (and so of `host` jobs), as a list of EnvVar.
 extraEnv: []
 
 nodeSelector: {}

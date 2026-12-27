@@ -204,8 +204,8 @@ order, each step skipped when it is already done, so running it again only does 
    comes later, in a transformation of its own).
 2. **The forge running**: the ExternalSecrets of the forge's namespaces are refreshed, so that new
    secrets are read now rather than at their next refresh; then it waits (`--timeout`, 1800 seconds
-   by default) until the Applications `forgejo`, `buildkit` and `forgejo-runner` are Synced and
-   Healthy.
+   by default) until the Applications `forgejo` and `forgejo-runner` are Synced and Healthy, and
+   `buildkit` too when the instance turns it on (it is optional).
 3. **Tokens**: `forge-accounts`, which issues the forge tokens that are missing, once the accounts
    are turned on (the Application `forge-config`); skipped before that. It asks for the GitHub
    tokens of the mirrors and of Renovate when they are missing (Enter skips them).
