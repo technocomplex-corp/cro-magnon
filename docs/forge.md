@@ -283,7 +283,9 @@ For each repository, the command, which stops at the first failure:
    Apps go at step 14.
 3. **Sets up its push mirror** to GitHub, with the mirrors' token, on every push and every hour:
    every branch and tag, whether the GitHub repository is public or private (owner, 2026-12-28: a
-   public repository is simply public, as it was on GitHub; no branch filter).
+   public repository is simply public, as it was on GitHub; no branch filter). A repository moved
+   by an earlier version, whose mirror has a branch filter, is reported with the next action
+   `--resync`, which replaces its mirror.
 
    A push mirror force-updates GitHub's refs, so it is set up only when GitHub has nothing the forge
    lacks (a branch or a commit pushed to GitHub after the import): the command stops and says which.

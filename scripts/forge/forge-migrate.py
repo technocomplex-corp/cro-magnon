@@ -520,7 +520,11 @@ class Migration:
         mine = self.push_mirrors()
         if mine:
             error = mine[0].get("last_error")
+            # A branch filter is left by an earlier version of this command, which kept a public
+            # mirror's branches off GitHub: --resync replaces it with the mirror of every branch.
+            branches = mine[0].get("branch_filter")
             self.result["mirror_state"] = (f"push mirror, last push {mine[0].get('last_update')}"
+                                           + (f", branch filter {branches}" if branches else "")
                                            + (f", error: {error[:200]}" if error else ""))
         else:
             self.result["mirror_state"] = "no push mirror"

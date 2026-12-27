@@ -303,6 +303,9 @@ for repo in "${repos[@]}"; do
     note "    mirror:      $(result "$repo" mirror_state)"
     note "    protections: $(result "$repo" protections)"
     note "    CI:          $(result "$repo" ci)"
+    if [[ $(result "$repo" mirror_state) == *'branch filter'* ]]; then
+      next_action "mirror every branch and tag of $repo, not only its branch filter: technocomplex forge migrate $repo --resync"
+    fi
     continue
   fi
   if [ "$status" != 0 ]; then

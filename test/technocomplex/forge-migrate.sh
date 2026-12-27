@@ -205,9 +205,13 @@ grep -q "move the CI of alpha to .forgejo/workflows/" "$work/out1" || fail "next
 no_token_printed "$work/out1"
 
 # 5. Again: each repository is already on the forge and is not touched.
+# A push mirror with the branch filter of an earlier version: the next action is to resync it.
+yq -i -p json -oj '.[0].branch_filter = "main"' "$state/mirrors-alpha.json"
 cp "$state/calls.log" "$work/calls-before"
 run alpha </dev/null >"$work/out2" 2>&1 || { cat "$work/out2"; fail "the second run failed"; }
 grep -q 'alpha: already on the forge, not touched' "$work/out2" || fail "second run: $(cat "$work/out2")"
+grep -q 'branch filter main' "$work/out2" || fail "the branch filter is not reported: $(cat "$work/out2")"
+grep -q 'technocomplex forge migrate alpha --resync' "$work/out2" || fail "no next action for the branch filter"
 if diff "$work/calls-before" "$state/calls.log" | grep -E '^> (POST|PUT|DELETE)'; then fail "the second run changed something"; fi
 
 # 6. The ruleset in place: nothing more to write.
@@ -247,7 +251,7 @@ git --git-dir="$state/github/acme/alpha.git" rev-parse --verify -q refs/heads/fi
 no_token_printed "$work/out7"
 
 # 10. A public repository imported on the forge whose run failed before its mirror, its mirror
-# rulesets written by hand since (cro-magnon's state): --resync, without the admin token, imports
+# rulesets written by hand since: --resync, without the admin token, imports
 # it again and mirrors every branch and tag.
 seed gamma public
 printf 'github:\n  owner: acme\nrepositories: [gamma]\n' >"$instance/values/forge-config/mirrors.yaml"

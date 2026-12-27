@@ -1255,7 +1255,7 @@ ApplicationSet, `technocomplex install`) adopts it.
 9. **Repositories move**, one at a time, projects first, then `ai-factory`, the cluster
     repository, and the instance repository last: Forgejo's migration from GitHub imports the
     code, issues, pull requests, labels and milestones; the GitHub repository becomes its mirror
-    (push mirror; `main` and the tags only for a public one), with a ruleset that lets only the
+    (push mirror of every branch and tag, public or private), with a ruleset that lets only the
     mirror identity push. CI runs on the forge from then on (the workflows move to
     `.forgejo/workflows/`, or stay in `.github/workflows/`, which Forgejo reads too), once they
     run on the `docker` label (or `host`, for the tools image) and build images with the
@@ -1317,8 +1317,8 @@ Points still to decide.
   - Forgejo on SQLite in v1 (recommended), PostgreSQL with the target;
   - runner (Docker-in-Docker is decided): mutual TLS and per-repository caches for the optional
     BuildKit service, and its pod's security settings;
-  - mirrors: built-in push mirror for private repositories (public ones: decided, owner,
-    2026-12-28, the push mirror restricted to `main` and the tags);
+  - mirrors: decided (owner, 2026-12-28), the built-in push mirror of every branch and tag,
+    public or private;
   - external pull requests: opened on the GitHub mirror, brought to the forge by the owner;
   - backup: restic encryption, 7 daily and 4 weekly snapshots; restore test monthly (automated)
     and full drill twice a year;
