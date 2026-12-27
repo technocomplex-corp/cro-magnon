@@ -5,6 +5,6 @@ description: >-
   Docker-in-Docker sidecar, for jobs in containers (`docker` label) or in the pinned tools image
   (`host` label).
 type: application
-version: 0.2.0
+version: 0.2.1
 # The Forgejo runner version of the default image (values.yaml).
 appVersion: 12.13.3
