@@ -11,7 +11,7 @@ node's address.
 | Application | Chart | Namespace | Wave | What it runs |
 | --- | --- | --- | --- | --- |
 | `cert-manager` | cert-manager's official chart (`https://charts.jetstack.io`), pinned in [`apps/values.yaml`](../apps/values.yaml) | `cert-manager` (`restricted`) | -10 | cert-manager, its webhook and CA injector, with its CRDs |
-| `cluster-issuers` | [`charts/cluster-issuers`](../charts/cluster-issuers/) | `cert-manager` | -5 | The ClusterIssuers `letsencrypt-prod` and `letsencrypt-staging`, and the ExternalSecret of their Cloudflare token |
+| `cluster-issuers` | [`charts/cluster-issuers`](../charts/cluster-issuers/) | `cert-manager` | -4 | The ClusterIssuers `letsencrypt-prod` and `letsencrypt-staging`, and the ExternalSecret of their Cloudflare token |
 
 Both are **off by default**: the instance turns them on once the token is in its secret store
 ([below](#turn-it-on-in-an-instance)).
@@ -33,7 +33,10 @@ flowchart LR
    [`values/monitoring`](../values/monitoring/values.yaml) for Grafana,
    [`values/argocd`](../values/argocd/values.yaml)). Without cert-manager, it does nothing.
 2. The instance lists the Ingress's host under its `tls` entry, with a Secret name. cert-manager
-   then creates a `Certificate` for that host, owned by the Ingress.
+   then creates a `Certificate` for that host, owned by the Ingress, and writes that Secret: an
+   instance that already provides it another way (a wildcard certificate from its store, for
+   example) sets the annotation to `null` in its values for that Ingress, or cert-manager and the
+   other provider overwrite each other.
 3. cert-manager orders it from Let's Encrypt and answers the DNS-01 challenge: a TXT record
    `_acme-challenge.<host>` in the Cloudflare zone, written with the API token, removed afterwards.
    Nothing needs to reach the cluster from the Internet: the host may resolve to a private address,
@@ -91,7 +94,8 @@ In this order:
    namespace `cert-manager`, or the ExternalSecret cannot read it.
 3. **The instance values** of `cluster-issuers`, in the infra repository's
    `cluster-issuers/values.yaml`: the zone the solver serves, which `technocomplex secrets` also
-   reads to name it and check the token:
+   reads to name it and check the token (a subdomain of the Cloudflare zone works too: the
+   solver then serves only that subdomain):
 
    ```yaml
    cloudflare:

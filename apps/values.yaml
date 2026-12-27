@@ -48,6 +48,7 @@ externalSecrets:
 #   -20  Argo CD itself
 #   -10  CRDs and cluster foundations (for example cert-manager, External Secrets)
 #    -5  configuration of a foundation that needs its CRDs (secret stores)
+#    -4  configuration that also reads a secret store (cert-manager's ClusterIssuers)
 #     0  factory tools (monitoring, ...)
 #     5  tools and content that need one of wave 0 (Grafana MCP server, factory-monitoring)
 #    10  agents (Ops, Dev)
@@ -131,11 +132,11 @@ applications:
   # production, with the DNS-01 challenge through Cloudflare's API by default. After cert-manager,
   # whose CRDs they need; their DNS API token comes from the secret store
   # (values/cluster-issuers/external-secrets.yaml), in cert-manager's namespace, where cert-manager
-  # reads the Secrets of ClusterIssuers.
+  # reads the Secrets of ClusterIssuers; after secret-stores, so that its store exists first.
   cluster-issuers:
     enabled: false
     externalSecrets: true
-    syncWave: -5
+    syncWave: -4
     namespace: cert-manager
     path: charts/cluster-issuers
 

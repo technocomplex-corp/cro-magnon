@@ -150,7 +150,11 @@ ask() { # PROMPT FILE: the value, typed without echo, into FILE
 # printed ("000" when Cloudflare does not answer).
 cloudflare_api=${SECRETS_CLOUDFLARE_API:-https://api.cloudflare.com/client/v4}
 cloudflare_get() { # PATH OUT
-  curl -sS --retry 3 -H "@$work/cloudflare-header" -o "$2" -w '%{http_code}' "$cloudflare_api$1" 2>/dev/null || echo 000
+  local code
+  code=$(curl -sS --retry 3 -H "@$work/cloudflare-header" -o "$2" -w '%{http_code}' "$cloudflare_api$1" 2>/dev/null) \
+    || code=000
+  [[ $code =~ ^[0-9]{3}$ ]] || code=000
+  printf '%s' "$code"
 }
 
 mkdir "$work/values"
@@ -184,11 +188,18 @@ if in_list "$key" "${replace[@]}" || ! exists "$key"; then
       *) fail "Cloudflare refuses this token (HTTP $code): is it copied whole? Nothing was written." ;;
     esac
     if [ -n "$zone" ]; then
-      code=$(cloudflare_get "/zones?name=$zone" "$work/zones.json")
-      found=0
-      [ "$code" != 200 ] || found=$(yq -p json -oy '.result | length' "$work/zones.json")
+      # dnsZones may name a subdomain of the Cloudflare zone (cert-manager matches it as a suffix):
+      # look up the name, then each parent, as cert-manager finds the zone of a challenge.
+      name=$zone found=0
+      while :; do
+        code=$(cloudflare_get "/zones?name=$name" "$work/zones.json")
+        [ "$code" != 000 ] || fail "Cloudflare's API does not answer: nothing was written. Run technocomplex secrets again."
+        [ "$code" != 200 ] || found=$(yq -p json -oy '.result | length' "$work/zones.json")
+        if [[ $found =~ ^[1-9][0-9]*$ ]] || [[ $name != *.*.* ]]; then break; fi
+        name=${name#*.}
+      done
       if [[ ! $found =~ ^[1-9][0-9]*$ ]]; then
-        fail "the token cannot find the zone $zone (HTTP $code): it needs Zone / Zone / Read and
+        fail "the token cannot find the zone of $zone (HTTP $code): it needs Zone / Zone / Read and
 Zone / DNS / Edit on that zone. Nothing was written."
       fi
     fi

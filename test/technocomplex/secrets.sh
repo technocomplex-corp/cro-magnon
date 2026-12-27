@@ -74,7 +74,8 @@ case \$url in
     grep -qx 'Authorization: Bearer fake.session.token' "\$header" || { echo "no session header" >&2; exit 22; }
     echo '{"id": "project-id-1", "slug": "$slug"}' >"\$out" ;;
   https://api.cloudflare.com/client/v4/user/tokens/verify | https://api.cloudflare.com/client/v4/zones\?name=*)
-    [ -z "\${CF_DOWN:-}" ] || exit 7
+    # As the real curl: -w still prints 000 when the connection fails.
+    if [ -n "\${CF_DOWN:-}" ]; then [ -z "\$write" ] || printf 000; exit 7; fi
     token=\$(sed -n 's/^Authorization: Bearer //p' "\$header")
     case \$token in
       cf-good-token-0123 | cf-nozone-token) code=200 ;;
@@ -110,7 +111,7 @@ not_printed bad-token-xyz "$work/out"
 
 # 2. An active token that cannot find the zone: nothing written.
 if printf '%s\n' cf-nozone-token | run >"$work/out" 2>&1; then fail "a token without the zone was written"; fi
-grep -q 'cannot find the zone example.com' "$work/out" || fail "no zone: $(cat "$work/out")"
+grep -q 'cannot find the zone of example.com' "$work/out" || fail "no zone: $(cat "$work/out")"
 [ -z "$(keys)" ] || fail "something was written: $(keys)"
 
 # 3. Cloudflare does not answer: nothing written.
@@ -132,6 +133,16 @@ grep -q 'Written to the Infisical project platform-test (prod): CLOUDFLARE_DNS_A
 grep -qx 'https://api.cloudflare.com/client/v4/user/tokens/verify' "$work/curl.log" || fail "the token was not verified"
 grep -qx 'https://api.cloudflare.com/client/v4/zones?name=example.com' "$work/curl.log" || fail "the zone was not looked up"
 not_printed cf-good-token-0123 "$work/out"
+
+# 5b. A subdomain in dnsZones: its parent, the Cloudflare zone, is found.
+printf 'cloudflare:\n  dnsZones: [lab.example.com]\n' >"$work/instance/values/cluster-issuers/values.yaml"
+rm "$store/CLOUDFLARE_DNS_API_TOKEN"
+: >"$work/curl.log"
+printf '%s\n' cf-good-token-0123 | run >"$work/out" 2>&1 || { cat "$work/out"; fail "subdomain run failed"; }
+grep -qx 'https://api.cloudflare.com/client/v4/zones?name=lab.example.com' "$work/curl.log" || fail "the subdomain was not looked up"
+grep -qx 'https://api.cloudflare.com/client/v4/zones?name=example.com' "$work/curl.log" || fail "the parent zone was not looked up"
+[ -s "$store/CLOUDFLARE_DNS_API_TOKEN" ] || fail "the token was not written with a subdomain"
+printf 'cloudflare:\n  dnsZones: [example.com]\n' >"$work/instance/values/cluster-issuers/values.yaml"
 
 # 6. Again: nothing asked, nothing written, Cloudflare not called.
 : >"$work/curl.log"

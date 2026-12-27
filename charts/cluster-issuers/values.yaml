@@ -20,12 +20,14 @@ issuers:
 
 # Default solver of every issuer: the DNS-01 challenge through Cloudflare's API, which needs no
 # inbound connection and works for a host reached only on the LAN or through a tunnel. The token
-# needs Zone: DNS: Edit on the zones it serves, nothing else; it is read from this Secret in
+# needs Zone / DNS / Edit and Zone / Zone / Read (cert-manager finds the zone by its name), on the
+# zones it serves only, nothing else; it is read from this Secret in
 # cert-manager's namespace (values/cluster-issuers/external-secrets.yaml: store key
 # CLOUDFLARE_DNS_API_TOKEN).
 cloudflare:
   apiTokenSecret:
     name: cloudflare-dns-api-token
     key: api-token
-  # Optional: the DNS zones this solver serves (for example [example.com]). Empty: every zone.
+  # Optional: the DNS zones this solver serves (for example [example.com]), matched as suffixes of
+  # the host names. Empty: every zone. `technocomplex secrets` checks the token against the first.
   dnsZones: []

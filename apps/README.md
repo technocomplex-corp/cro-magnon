@@ -18,7 +18,8 @@ instance turns it on, its instance values from the infra repository (see
 | --- | --- |
 | `-20` | Argo CD itself |
 | `-10` | CRDs and cluster foundations (for example storage, ingress controller, cert-manager, External Secrets) |
-| `-5` | Configuration of a foundation that needs its CRDs (the secret stores of External Secrets, the ClusterIssuers of cert-manager) |
+| `-5` | Configuration of a foundation that needs its CRDs (the secret stores of External Secrets) |
+| `-4` | Configuration of a foundation that also reads a secret store (the ClusterIssuers of cert-manager, whose DNS API token comes from the store) |
 | `0` | The factory's tools (monitoring, ...) |
 | `5` | Tools and content that need one of wave `0` (the Grafana MCP server needs Grafana; the factory's dashboards and scrape targets need the monitoring stack) |
 | `10` | The agents (Ops, Dev) |
