@@ -6,7 +6,9 @@ directory, reached by Git through file:// URLs; the fake APIs read and change th
 Usage: fake-forge-github.py STATE_DIR   (prints "Forwarding from 127.0.0.1:PORT -> 3000")
 
 STATE_DIR holds forge/<org>/<repo>.git, github/<owner>/<repo>.git, github/<repo>.private (a file:
-the repository is private), and the files the fake writes: forge-meta-<repo>.json,
+the repository is private), github/<repo>.issues (the number of its issues and pull requests,
+0 when missing), forge-version (Forgejo's version, 15.0.14 when missing), and the files the fake
+writes: forge-meta-<repo>.json,
 mirrors-<repo>.json, rulesets-<repo>.json, protected-<repo> (written by the kubectl stub, as the
 accounts' CronJob would), activity-<repo> (an issue changed on the forge), migrate-<repo>.json
 (the import request, without its token), calls.log (every request: method and path).
@@ -28,6 +30,8 @@ FORGE_AUTH = "Basic " + base64.b64encode(b"forge-admin:Admin-Password-0123456789
 READ = "github_pat_11READREAD0123456789_readonlyreadonlyreadonlyreadonly012345"
 MIRROR = "github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789"
 ADMIN = "github_pat_11ADMINADM0123456789_adminadminadminadminadminadminadmin01"
+# Forgejo before 16 reads GitHub's issue list 45 at a time and stops at the first page of fewer.
+ISSUE_PAGE = 45
 
 
 def now():
@@ -44,6 +48,22 @@ def load(name, default):
         with open(path) as f:
             return json.load(f)
     return default
+
+
+def issue_count(repo):
+    path = os.path.join(STATE, "github", repo + ".issues")
+    if not os.path.exists(path):
+        return 0
+    with open(path) as f:
+        return int(f.read().strip() or 0)
+
+
+def forge_version():
+    path = os.path.join(STATE, "forge-version")
+    if not os.path.exists(path):
+        return "15.0.14+gitea-1.22.0"
+    with open(path) as f:
+        return f.read().strip()
 
 
 def save(name, value):
@@ -86,6 +106,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         m = self.command
         if p == ["orgs", ORG] and m == "GET":
             return self.answer(200, {"username": ORG})
+        if p == ["version"] and m == "GET":
+            return self.answer(200, {"version": forge_version()})
         if p == ["repos", "migrate"] and m == "POST":
             body = self.body()
             if body.get("auth_token") != READ:
@@ -94,6 +116,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path = os.path.join(STATE, "forge", ORG, repo + ".git")
             if os.path.exists(path):
                 return self.answer(409, {"message": "already exists"})
+            # Forgejo 15's bug: a full last page of issues, then the first page again; the failed
+            # import is removed.
+            items = issue_count(repo)
+            if (body.get("issues") and items and items % ISSUE_PAGE == 0
+                    and int(forge_version().split(".")[0]) < 16):
+                return self.answer(500, {"message": "unique constraint violation: UNIQUE constraint "
+                                                    "failed: issue.repo_id, issue.index"})
             out = git("clone", "--bare", "--quiet", body["clone_addr"], path)
             if out.returncode:
                 return self.answer(500, {"message": out.stderr})
@@ -190,6 +219,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not rest and m == "GET":
             return self.answer(200, {"name": repo, "private": private, "default_branch": "main",
                                      "archived": False, "owner": {"login": OWNER, "type": "Organization"}})
+        if rest == ["issues"] and m == "GET":
+            # Issues and pull requests together, as GitHub lists them.
+            page, per_page = int(query.get("page", ["1"])[0]), int(query.get("per_page", ["30"])[0])
+            numbers = list(range(1, issue_count(repo) + 1))[(page - 1) * per_page:page * per_page]
+            return self.answer(200, [{"number": n} for n in numbers])
         if len(rest) == 2 and rest[0] == "commits" and m == "GET":
             ok = git("cat-file", "-e", rest[1] + "^{commit}", cwd=path).returncode == 0
             return self.answer(200, {"sha": rest[1]}) if ok else self.answer(422, {"message": "No commit found"})

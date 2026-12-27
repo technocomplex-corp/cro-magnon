@@ -262,7 +262,9 @@ repositories:                 # in order: the projects first, the instance repos
   - instance
 ```
 
-For each repository, the command, which stops at the first failure:
+For each repository, the command (a repository that fails its import, rulesets or mirror is
+reported, and the run goes on with the next ones, which do not depend on it; a failure of its
+protections, which the accounts' CronJob applies to every repository, stops the run):
 
 1. **Imports it** with Forgejo's migration from GitHub ([`scripts/forge/forge-migrate.py`](../scripts/forge/forge-migrate.py)):
    code, issues, pull requests with their comments and reviews, labels, milestones and releases, into
@@ -270,6 +272,14 @@ For each repository, the command, which stops at the first failure:
    mirror's visibility). It reads GitHub with the read-only token. A repository already on the forge
    is left untouched; `--resync` imports it again only when the forge copy has nothing of its own (no
    branch head that GitHub lacks, no issue or pull request changed since the import), else keeps it.
+
+   **Forgejo 15's import fails when GitHub lists a multiple of 45 issues and pull requests**
+   (both count, open or closed): its GitHub migration reads them 45 at a time, reads the first page
+   again after a full last one, and fails on a duplicate issue number (`UNIQUE constraint failed:
+   issue.repo_id, issue.index`); Forgejo 16 fixes it
+   ([forgejo#13331](https://codeberg.org/forgejo/forgejo/pulls/13331)). The command sees it first
+   and changes nothing on the forge, not even with `--resync`: open one more issue on GitHub
+   (closed at once if it is not needed), then run again.
 2. **Replaces its GitHub rulesets**, before any push mirror exists, on a public mirror (on every
    mirror with `rulesetsOnPrivate`): two rulesets, branches and tags, that forbid creating,
    updating, deleting and force-pushing any ref except to the organization's admins, the owner
@@ -278,7 +288,7 @@ For each repository, the command, which stops at the first failure:
    refuse every push of the mirror to the default branch, and the agents' branch rules would let
    others push. Writing them needs a GitHub token with Administration write, which the command asks
    for before the first repository, for this run only and never stored; without it, such a
-   repository stops the run after its import, before its mirror. GitHub Free has no rulesets on
+   repository fails after its import, before its mirror (`--resync` with the token then completes it). GitHub Free has no rulesets on
    private repositories: there the mirror token is the only write access, and the agents' GitHub
    Apps go at step 14.
 3. **Sets up its push mirror** to GitHub, with the mirrors' token, on every push and every hour:

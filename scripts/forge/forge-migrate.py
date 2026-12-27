@@ -15,7 +15,8 @@ Commands:
                       4), unless --resync: then it is imported again when the forge copy has
                       nothing of its own (no branch head unknown to GitHub, no issue or pull request
                       activity since the import), else kept as it is; the mirror is set up again
-                      in both cases.
+                      in both cases. Refused before any change when Forgejo's import would fail
+                      on GitHub's issue list (GITHUB_ISSUE_PAGE below).
   check-ruleset REPO  whether migrate will have to write the GitHub ruleset of the mirror, which it
                       does before the push mirror exists: exit 3 when it must be written (with the
                       admin token), 0 when it is in place, none applies, or the repository has
@@ -61,6 +62,12 @@ RULESET_NAMES = {
     "tag": "Mirror: only the mirror identity pushes tags",
 }
 PUSH_MIRROR_INTERVAL = "1h0m0s"
+# Forgejo's GitHub migration before 16.0 reads GitHub's issue list (issues and pull requests
+# together) 45 at a time (999 SQL parameters / the 22 columns of its issue table), and stops at the
+# first page of fewer: with a non-zero multiple of 45, its last page is full and it reads the first
+# one again, whose issues then fail as duplicates ("UNIQUE constraint failed: issue.repo_id,
+# issue.index"). Fixed in Forgejo 16.0 only: https://codeberg.org/forgejo/forgejo/pulls/13331
+GITHUB_ISSUE_PAGE, ISSUE_PAGE_FIXED_IN = 45, 16
 EXIT_FAILED, EXIT_RULESET, EXIT_ALREADY = 1, 3, 4
 
 
@@ -238,6 +245,23 @@ class Migration:
                         f"changed on the forge on {item.get('updated_at')}, after the import")
         return ""
 
+    def importable(self):
+        """Fails when Forgejo's migration would fail on GitHub's issue list (see GITHUB_ISSUE_PAGE),
+        before anything is deleted or imported."""
+        version = (self.forge.get("/version") or {}).get("version") or ""
+        major = re.match(r"v?(\d+)\.", version)
+        if major and int(major.group(1)) >= ISSUE_PAGE_FIXED_IN:
+            return
+        items = len(self.github.pages(f"/repos/{self.args.github_owner}/{self.repo}/issues?state=all",
+                                      "per_page"))
+        if items and items % GITHUB_ISSUE_PAGE == 0:
+            raise Fail(
+                f"GitHub lists {items} issues and pull requests on {self.args.github_owner}/{self.repo}, "
+                f"a multiple of {GITHUB_ISSUE_PAGE}: Forgejo {version or '(unknown version)'} would read "
+                "the first page of issues twice and fail on a duplicate issue number (a bug of its "
+                f"GitHub migration before Forgejo {ISSUE_PAGE_FIXED_IN}). Nothing was changed on the forge. "
+                "Open one more issue on GitHub (close it at once if it is not needed), then run again")
+
     def import_repo(self, github_repo):
         log(f"  importing {self.args.github_owner}/{self.repo} from GitHub (code, issues, pull requests, "
             "labels, milestones, releases): this can take a few minutes")
@@ -291,16 +315,20 @@ class Migration:
             self.result["import"] = "already on the forge: not touched (--resync to sync it again)"
             log(f"  {self.result['import']}")
             return EXIT_ALREADY
+        reimport = repo is None
         if repo is not None:
             reason = self.own_work_on_forge(repo)
             if reason:
                 self.result["import"] = f"kept: the forge copy has work of its own ({reason})"
                 log(f"  {self.result['import']}")
             else:
+                reimport = True
+        if reimport:
+            # Before the forge copy is deleted: it stays when the import would fail.
+            self.importable()
+            if repo is not None:
                 log("  the forge copy has nothing GitHub lacks: deleting it to import it again")
                 self.forge.call("DELETE", f"/repos/{self.org}/{self.repo}", ok404=False)
-                repo = None
-        if repo is None:
             self.import_repo(github_repo)
         self.ruleset_before_mirror()
         self.mirror()
