@@ -596,7 +596,7 @@ own branch prefixes was checked on Forgejo 15 (2026-12-27, issue #71): Forgejo f
 or force-pushing any protected branch, whitelist or not, so the agents' prefixes (`feat/`, `fix/`,
 `tune/`, `renovate/`) stay unprotected and every other branch is protected by glob rules that
 match their complement; no agent can push the default branch, a tag or a branch outside the four
-prefixes, and each agent keeps to its own prefixes by its instructions (**Proposed**; details in
+prefixes, and each agent keeps to its own prefixes by its instructions (**Decided**, owner, 2026-12-27; details in
 [forge.md](forge.md#how-the-protections-work)). The pull request unit turned off for Ops hides
 the pull requests of a private repository from it, which the same tests check. The Dev and Ops tokens live in
 Infisical; they need no copy in the owner's password manager, since the forge's admin can issue

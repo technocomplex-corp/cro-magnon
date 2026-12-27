@@ -159,9 +159,10 @@ On every repository of the organization (an archived one is left as it is, its t
 
 What the forge does not enforce, and why:
 
-- **One agent's prefixes against another's**: Dev may push `renovate/*` and Renovate `feat/*`,
-  since both prefixes are unprotected; each agent keeps to its own by its instructions. No agent
-  pushes outside the four prefixes, to the default branch or a tag.
+- **One agent's prefixes against another's** (**Decided**, owner, 2026-12-27): Dev may push
+  `renovate/*` and Renovate `feat/*`, since both prefixes are unprotected; each agent keeps to its
+  own by its instructions. No agent pushes outside the four prefixes, to the default branch or a
+  tag.
 - **Branches of the owners**: a branch outside the agents' prefixes is protected, so even an owner
   cannot delete or force-push it; an owner who needs to uses one of the prefixes.
 - **Commit statuses**: an account that writes code may set a commit status, so Dev could report a
