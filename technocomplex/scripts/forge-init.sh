@@ -12,7 +12,7 @@
 # Each step is skipped when it is already done, so running it again only does what is left:
 #   1. secrets: forge-secrets.sh --without-backup writes the forge's secrets that are missing from
 #      the store; it generates them all and asks nothing but the Infisical login when no session is
-#      kept;
+#      kept, and whether to show the new values to copy into KeePass when it wrote some;
 #   2. the forge: the ExternalSecrets of the forge's namespaces are refreshed (so that new secrets
 #      are read now, not at the next refresh), then the Applications forgejo, buildkit and
 #      forgejo-runner must be Synced and Healthy;

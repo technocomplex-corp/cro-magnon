@@ -22,7 +22,7 @@ fail() {
 # Tools the installer may use, without docker: each test picks its docker stub.
 tools="$work/tools"
 mkdir -p "$tools"
-for cmd in bash git ssh mkdir dirname sed grep mktemp chmod mv cat env rm rmdir uname; do
+for cmd in bash git ssh mkdir dirname sed grep mktemp chmod mv cat env rm rmdir uname tail; do
   path=$(command -v "$cmd") || continue
   ln -s "$path" "$tools/$cmd"
 done
@@ -213,6 +213,12 @@ HOME="$home" PATH="$work/docker-ok:$tools" TECHNOCOMPLEX_REPO="$upstream" /bin/b
   || fail "the second update failed"
 grep -qF "already has a kubeconfigSecret block" "$out" || fail "no warning about the existing block"
 cmp -s "$config" "$work/after-ks.yaml" || fail "an existing kubeconfigSecret block was changed"
+# A config file without a line break at its end: the block starts on a line of its own.
+printf 'context: "prod"' >"$config"
+HOME="$home" PATH="$work/docker-ok:$tools" TECHNOCOMPLEX_REPO="$upstream" /bin/bash "$installer" \
+  --kubeconfig-secret-domain https://infisical.example.com --kubeconfig-secret-project project-4 >"$out" 2>&1 \
+  || fail "the update of a config file without a final line break failed"
+grep -qx 'context: "prod"' "$config" || fail "the block was glued to the last line: $(cat "$config")"
 cp "$work/with-kubeconfig.yaml" "$config"
 expect_failure "needs --kubeconfig-secret-domain" docker-ok --kubeconfig-secret-project p
 expect_failure "need --kubeconfig-secret-project" docker-ok --kubeconfig-secret-domain https://infisical.example.com

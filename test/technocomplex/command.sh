@@ -369,6 +369,16 @@ printf 'kubeconfigSecret: {projectId: p}\n' >"$work/bad.yaml"
 if tc --config "$work/bad.yaml" install </dev/null >"$out" 2>&1; then fail "kubeconfigSecret without its domain accepted"; fi
 expect "without kubeconfigSecret.domain"
 
+echo "==> shell: the current directory, and a kubeconfig of Infisical that cannot be read"
+rm -f "$session/infisical-config.json"
+# $elsewhere is under /tmp: mounted at /run/technocomplex/work, mapped back by the docker stub.
+tc --config "$work/infisical-config.yaml" shell pwd </dev/null >"$out" 2>&1 || { cat "$out"; fail "shell without an Infisical login"; }
+expect "warning: running without the cluster's kubeconfig."
+grep -qx "$elsewhere" "$out" || fail "shell did not run in the current directory: $(cat "$out")"
+grep '^run ' "$STUB_STATE/docker.log" | tail -n 1 | grep -qF "src=$elsewhere,dst=/run/technocomplex/work" \
+  || fail "a current directory under /tmp is not mounted at /run/technocomplex/work"
+echo '{"loggedInUser": "owner"}' >"$session/infisical-config.json"
+
 echo "==> status and forge init run their script"
 tc --config "$work/infisical-config.yaml" status </dev/null >"$out" 2>&1 || { cat "$out"; fail "status"; }
 expect "Applications: "

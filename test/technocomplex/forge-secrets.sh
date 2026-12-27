@@ -118,6 +118,8 @@ cp -r "$store" "$work/before"
 run </dev/null >"$work/out2" 2>&1 || { cat "$work/out2"; fail "second run failed"; }
 diff -r "$work/before" "$store" >/dev/null || fail "the second run changed the store"
 grep -q 'Nothing to write' "$work/out2" || fail "second run: $(cat "$work/out2")"
+grep -q 'Their copy in KeePass: technocomplex forge-secrets --show' "$work/out2" || fail "second run: no KeePass hint"
+if grep -q 'Copy these into KeePass' "$work/out2"; then fail "the second run listed the KeePass keys again"; fi
 if grep -q 'S3 API URL' "$work/out2"; then fail "the second run asked for the R2 values"; fi
 
 # 3. --replace one key: only that one changes.

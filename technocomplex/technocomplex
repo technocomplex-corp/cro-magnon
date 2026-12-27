@@ -55,16 +55,15 @@ Commands:
   update               Update this command (git pull --ff-only of its ai-factory clone; refuses
                        on local changes or a divergence), then rebuild the toolbox if it changed.
   status               The state of the factory and of its forge, in a few lines: the Kubernetes
-                       API, the Argo CD Applications, the forge's Applications, its runner, the
-                       age of the last backup and restore test. Reads only. Exits non-zero when
-                       something needs attention.
+                       API, the Argo CD Applications, the forge's Applications, its runner, when
+                       the accounts were last applied; the backup is not set up for now. Reads
+                       only. Exits non-zero when an Application is not Synced and Healthy.
   forge init [--timeout SECONDS]
-                       Bring the forge from turned on to backed up and tested, in one guided run;
-                       each step is skipped when already done: the forge's secrets (forge-secrets),
-                       the forge's Applications and backup secret ready, the accounts' tokens
-                       (forge-accounts, once the accounts are on), a first backup and a first
-                       restore test (Jobs from their CronJobs, waited for). Ends with a short
-                       summary and the one next action. Run it again until it says ready.
+                       Bring the forge from turned on to running with its secrets and tokens, in
+                       one guided run; each step is skipped when already done: the forge's
+                       secrets (forge-secrets --without-backup), the forge's Applications Synced
+                       and Healthy, the accounts' tokens (forge-accounts, once the accounts are
+                       on). Ends with a short summary and the one next action. No backup for now.
   forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]
                        Generate the forge's secrets and write them to the Infisical project of the
                        platform store (the instance's values/secret-stores/values.yaml), with your
@@ -84,8 +83,10 @@ Commands:
                        --replace NAME issues or asks one again (dev, ops, renovate, MIRROR,
                        RENOVATE_GITHUB). Never prints a value.
   shell [CMD...]       Open a shell in the toolbox, or run CMD in it (debugging). The current
-                       directory is mounted read-write, the kubeconfig read-only (or read from
-                       Infisical, see kubeconfigSecret below).
+                       directory is mounted read-write (at its own path, or at
+                       /run/technocomplex/work when it is under /tmp), the kubeconfig read-only
+                       (or read from Infisical, see kubeconfigSecret below; a failure to read it
+                       is only a warning here).
   logout               End the Infisical session kept on this machine: revoked on the server when
                        it can be, and its directory removed.
 
@@ -417,9 +418,16 @@ find_instance() {
 cmd_shell() {
   load_config
   require_docker
+  local dir=$PWD
+  # The toolbox's /tmp is its own tmpfs: a current directory under /tmp is mounted elsewhere.
+  case $PWD in
+    /tmp | /tmp/*) dir=$run/work ;;
+  esac
   if kube_available; then toolbox_opts kube; else toolbox_opts; fi
   [ "$#" -gt 0 ] || set -- bash
-  run_toolbox "${tb_opts[@]}" --mount "type=bind,src=$PWD,dst=$PWD" --workdir "$PWD" -- "$tb_env" "$@"
+  # A kubeconfig of Infisical that cannot be read is no error here: the shell may not need it.
+  run_toolbox "${tb_opts[@]}" --env TECHNOCOMPLEX_KUBECONFIG_OPTIONAL=1 \
+    --mount "type=bind,src=$PWD,dst=$dir" --workdir "$dir" -- "$tb_env" "$@"
 }
 
 cmd_install() {
@@ -629,6 +637,10 @@ docker group. technocomplex never installs anything on the host."
 kubeconfigSecret to read it from Infisical."
     else
       toolbox_opts kube
+      kube_infisical_hint=''
+      if [ "$kube_source" = infisical ]; then
+        kube_infisical_hint=$'\nFrom Infisical: log in once in a terminal (technocomplex shell true), or give --kubeconfig.'
+      fi
       # shellcheck disable=SC2016 # Expanded in the toolbox.
       if out=$(run_toolbox "${tb_opts[@]}" -- "$tb_env" bash -c \
         'kubectl ${TECHNOCOMPLEX_CONTEXT:+--context "$TECHNOCOMPLEX_CONTEXT"} --request-timeout 10s get --raw /readyz' 2>&1 </dev/null); then
@@ -637,7 +649,7 @@ kubeconfigSecret to read it from Infisical."
         report FAIL "Kubernetes API does not answer (kubeconfig $kubeconfig${context:+, context $context})" "install" \
           "$(tail -n 3 <<<"$out")
 Check the context, and that this machine is on the LAN or the VPN of the cluster.${ks_project:+
-From Infisical: log in once in a terminal (technocomplex shell true), or give --kubeconfig.}"
+}${kube_infisical_hint}"
       fi
     fi
   fi

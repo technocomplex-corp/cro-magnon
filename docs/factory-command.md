@@ -138,7 +138,7 @@ its `bootstrap/` and `values/`.
 | `technocomplex logout` | Ends the Infisical session kept on this machine |
 | `technocomplex forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]`, `--show` | Generates the forge's secrets and writes the missing ones to the secret store, with the owner's own Infisical login: see below |
 | `technocomplex forge-accounts [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate and stores them, with the GitHub tokens the owner types: see below |
-| `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write, the kubeconfig read-only |
+| `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write (at `/run/technocomplex/work` when it is under `/tmp`, the toolbox's own tmpfs), the kubeconfig read-only; a kubeconfig of Infisical that cannot be read is only a warning here |
 | `technocomplex help` | The usage |
 
 The other subcommands of the product specification (`validate`, `status`, `upgrade`, `backup`,
@@ -199,7 +199,8 @@ order, each step skipped when it is already done, so running it again only does 
 
 1. **Secrets**: `forge-secrets --without-backup`, which generates and writes the forge's secrets
    that are missing from the store; it asks nothing but the Infisical login when no session is
-   kept. The backup's keys are left out: the forge has no backup for now (owner, 2026-12-28; K8up
+   kept, and, when it wrote new values, whether to show those to copy into the password manager
+   (Enter: later, with `forge-secrets --show`). The backup's keys are left out: the forge has no backup for now (owner, 2026-12-28; K8up
    comes later, in a transformation of its own).
 2. **The forge running**: the ExternalSecrets of the forge's namespaces are refreshed, so that new
    secrets are read now rather than at their next refresh; then it waits (`--timeout`, 1800 seconds

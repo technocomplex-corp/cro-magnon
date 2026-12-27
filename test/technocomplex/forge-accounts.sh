@@ -49,6 +49,11 @@ case "\$1 \${2:-}" in
   'user get') echo fake.session.token ;;
   'export '*)
     dir=\$store/\$(project "\$@")
+    # RACE_KEY: stored by someone else at the RACE_AT-th read of the project platform.
+    if [ -n "\${RACE_KEY:-}" ] && [ "\$(project "\$@")" = id-platform ]; then
+      echo x >>"$work/platform-reads"
+      [ "\$(wc -l <"$work/platform-reads")" != "\$RACE_AT" ] || printf 'github_pat_someone_else_0123456789abcd' >"\$dir/\$RACE_KEY"
+    fi
     [ -d "\$dir" ] || { echo "no project" >&2; exit 1; }
     json=\$(mktemp)
     yq -n -oj '[]' >"\$json"
@@ -223,6 +228,18 @@ run </dev/null >"$work/out7" 2>&1 || { cat "$work/out7"; fail "the run with skip
 grep -q 'Skipped: FORGE_MIRROR_GITHUB_TOKEN' "$work/out7" || fail "no skip message: $(cat "$work/out7")"
 [ -s "$store/id-ops/FORGE_OPS_TOKEN" ] || fail "Ops's token was not issued with the skip"
 no_value_printed "$work/out7"
+
+# 6b. A GitHub token stored by someone else during the run, after the forge tokens were issued:
+# that one is not written, the forge tokens are (issuing revoked the previous ones).
+rm -f "$store/id-platform/FORGE_MIRROR_GITHUB_TOKEN" "$work/platform-reads"
+old=$(value id-dev FORGE_DEV_TOKEN)
+printf '%s\n' "$mirror" | RACE_KEY=FORGE_MIRROR_GITHUB_TOKEN RACE_AT=3 run --replace dev >"$work/out6b" 2>&1 \
+  || { cat "$work/out6b"; fail "the run with a concurrent GitHub token failed"; }
+grep -q 'FORGE_MIRROR_GITHUB_TOKEN was stored in Infisical during this run' "$work/out6b" || fail "no warning: $(cat "$work/out6b")"
+[ "$(value id-platform FORGE_MIRROR_GITHUB_TOKEN)" = github_pat_someone_else_0123456789abcd ] || fail "the concurrent token was overwritten"
+if [ "$(value id-dev FORGE_DEV_TOKEN)" = "$old" ] || [ "$(value id-dev FORGE_DEV_TOKEN)" != "$(cat "$work/issued/dev")" ]; then
+  fail "the issued forge token was not written"
+fi
 
 # 7. Options are checked.
 if run --replace FORGE_DEV_TOKEN </dev/null >/dev/null 2>&1; then fail "unknown --replace accepted"; fi

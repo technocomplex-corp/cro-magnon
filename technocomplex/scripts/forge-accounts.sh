@@ -289,29 +289,24 @@ fi
 
 total=$((${#new_platform[@]} + ${#new_agents_dev[@]} + ${#new_agents_ops[@]}))
 if [ "$total" -gt 0 ]; then
-  # Never overwrite a GitHub token stored meanwhile by someone else, unless it is replaced. The
-  # forge tokens are written whatever happened: the ones just issued are the only valid ones.
+  # Never overwrite a GitHub token stored meanwhile by someone else, unless it is replaced: that
+  # one is left out, with a warning. The forge tokens are written whatever happened: the ones just
+  # issued are the only valid ones (issuing revoked the previous ones).
   read_all
-  for store in platform agents-dev agents-ops; do
-    case $store in
-      platform) keys=("${new_platform[@]}") ;;
-      agents-dev) keys=("${new_agents_dev[@]}") ;;
-      agents-ops) keys=("${new_agents_ops[@]}") ;;
+  kept=()
+  for key in "${new_platform[@]}"; do
+    case $key in
+      FORGE_MIRROR_GITHUB_TOKEN) name=MIRROR ;;
+      RENOVATE_GITHUB_COM_TOKEN) name=RENOVATE_GITHUB ;;
+      *) kept+=("$key"); continue ;;
     esac
-    for key in "${keys[@]}"; do
-      replaced=''
-      for entry in "${forge_tokens[@]}"; do
-        read -r role k _ <<<"$entry"
-        [ "$k" != "$key" ] || ! in_list "$role" "${replace[@]}" || replaced=1
-      done
-      [ "$key" != FORGE_MIRROR_GITHUB_TOKEN ] || ! in_list MIRROR "${replace[@]}" || replaced=1
-      [ "$key" != RENOVATE_GITHUB_COM_TOKEN ] || ! in_list RENOVATE_GITHUB "${replace[@]}" || replaced=1
-      in_list "$key" "${github_keys[@]}" || continue
-      if exists "$store" "$key" && [ -z "$replaced" ]; then
-        fail "$key was stored in Infisical during this run: nothing was written. Run $rerun again."
-      fi
-    done
+    if exists platform "$key" && ! in_list "$name" "${replace[@]}"; then
+      echo "warning: $key was stored in Infisical during this run: the one typed here is not written." >&2
+      continue
+    fi
+    kept+=("$key")
   done
+  new_platform=("${kept[@]}")
   for store in platform agents-dev agents-ops; do
     case $store in
       platform) keys=("${new_platform[@]}") ;;

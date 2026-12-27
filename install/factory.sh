@@ -275,6 +275,8 @@ write_config() {
         tmp=$(mktemp "$(dirname "$file")/.config.XXXXXX")
         {
           sed 's/^kubeconfig:/# kubeconfig (replaced by kubeconfigSecret below):/' "$file"
+          # A file that does not end with a line break would glue the block to its last line.
+          [ -z "$(tail -c 1 "$file")" ] || echo
           kubeconfig_secret_block
         } >"$tmp"
         chmod 644 "$tmp"

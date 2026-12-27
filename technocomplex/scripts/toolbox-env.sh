@@ -16,6 +16,9 @@
 #                          kubeconfigSecret): its value is read with the owner's login (asked in the
 #                          terminal when no session is kept) into a file of the tmpfs, and KUBECONFIG
 #                          points at it. Unset: KUBECONFIG is left as it is.
+#   TECHNOCOMPLEX_KUBECONFIG_OPTIONAL
+#                          set (by shell): a kubeconfig that cannot be read is a warning, and the
+#                          command runs without it.
 #
 # The Infisical CLI keeps under HOME its config (logged-in user, domain), its file keyring (the
 # login token) and an offline backup of every secret it fetched, encrypted with a key of the
@@ -88,18 +91,26 @@ if [ -n "$project" ]; then
   [[ $project =~ ^[A-Za-z0-9-]+$ ]] || fail "kubeconfigSecret.projectId is not a project ID: $project"
   [[ $environment =~ ^[a-z0-9-]+$ ]] || fail "kubeconfigSecret.environment is not an environment slug: $environment"
   [[ $key =~ ^[A-Za-z0-9_.-]+$ ]] || fail "kubeconfigSecret.key is not a secret name: $key"
-  if ! infisical login status --domain "$domain" >/dev/null 2>&1; then
-    [ -t 0 ] || fail "not logged in to Infisical ($domain): run technocomplex in a terminal to log in (for example technocomplex shell true)"
-    echo "Log in to Infisical ($domain) with your own account, to read the cluster's kubeconfig." >&2
-    echo "With the browser login, open the address it prints on this machine (it answers on 127.0.0.1)." >&2
-    echo "The session is kept on this machine (technocomplex logout ends it)." >&2
-    infisical login --domain "$domain" >&2 || fail "the Infisical login failed"
-  fi
   dir=$(mktemp -d /tmp/kube.XXXXXX)
-  infisical secrets get "$key" --plain --silent --domain "$domain" --projectId "$project" \
-    --env "$environment" --path / >"$dir/config" \
-    || fail "cannot read $key from the Infisical project $project ($environment): does it exist, and is your account a member?"
-  [ -s "$dir/config" ] || fail "$key is empty in the Infisical project $project ($environment)"
+  # In a subshell: with TECHNOCOMPLEX_KUBECONFIG_OPTIONAL (shell), a failure is only a warning, and
+  # the command runs without the kubeconfig.
+  if ! (
+    if ! infisical login status --domain "$domain" >/dev/null 2>&1; then
+      [ -t 0 ] || fail "not logged in to Infisical ($domain): run technocomplex in a terminal to log in (for example technocomplex shell true)"
+      echo "Log in to Infisical ($domain) with your own account, to read the cluster's kubeconfig." >&2
+      echo "With the browser login, open the address it prints on this machine (it answers on 127.0.0.1)." >&2
+      echo "The session is kept on this machine (technocomplex logout ends it)." >&2
+      infisical login --domain "$domain" >&2 || fail "the Infisical login failed"
+    fi
+    infisical secrets get "$key" --plain --silent --domain "$domain" --projectId "$project" \
+      --env "$environment" --path / >"$dir/config" \
+      || fail "cannot read $key from the Infisical project $project ($environment): does it exist, and is your account a member?"
+    [ -s "$dir/config" ] || fail "$key is empty in the Infisical project $project ($environment)"
+  ); then
+    [ -n "${TECHNOCOMPLEX_KUBECONFIG_OPTIONAL:-}" ] || exit 1
+    echo "warning: running without the cluster's kubeconfig." >&2
+    exec "$@"
+  fi
   export KUBECONFIG=$dir/config
 fi
 exec "$@"

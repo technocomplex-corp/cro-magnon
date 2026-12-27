@@ -341,6 +341,11 @@ fi
 # --- KeePass -----------------------------------------------------------------------------------------
 
 read_project
+if [ "${#new[@]}" -eq 0 ]; then
+  # Nothing new: nothing new to copy, and nothing asked.
+  echo "Their copy in KeePass: technocomplex forge-secrets --show, in a terminal."
+  exit 0
+fi
 echo
 echo "Copy these into KeePass: they cannot be recreated once the forge or its backups depend on them:"
 for key in "${keepass_keys[@]}"; do
