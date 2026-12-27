@@ -41,7 +41,8 @@ persistence:
 
 gitea:
   # Local admin account, from the Secret `forgejo-admin` (keys `username` and `password`), kept
-  # in sync with it at each start. Until single sign-on (Dex), it is the owner's login.
+  # in sync with it at each start. It keeps its password login with single sign-on, for
+  # break-glass (values/forgejo/sso.yaml, docs/single-sign-on.md).
   admin:
     existingSecret: forgejo-admin
     # Placeholder: the instance sets the owner's address.

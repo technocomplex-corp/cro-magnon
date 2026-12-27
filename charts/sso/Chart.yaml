@@ -1,0 +1,8 @@
+apiVersion: v2
+name: sso
+description: >-
+  The single sign-on Secret of one factory tool (Forgejo today): its Cloudflare
+  Access OIDC client from the secret store, with the issuer and endpoints built from the
+  instance's team domain.
+type: application
+version: 0.1.0

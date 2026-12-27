@@ -1,0 +1,15 @@
+# The single sign-on Secret of one factory tool (docs/single-sign-on.md). The app-of-apps chart
+# adds this chart to the Application of each tool whose `sso` is on, and sets `tool` and the
+# values below from its own `sso` values: an instance never sets them here.
+
+# The tool, by Application name: forgejo.
+tool: ""
+
+# The instance's Cloudflare Zero Trust team domain, for example example.cloudflareaccess.com.
+cloudflareAccess:
+  teamDomain: ""
+
+# The ClusterSecretStore that holds the client IDs and secrets, and how often it is read again.
+# A changed value reaches the Secret within that delay; Forgejo reads it at start.
+store: platform
+refreshInterval: 1h

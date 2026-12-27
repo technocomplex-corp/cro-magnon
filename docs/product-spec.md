@@ -228,7 +228,6 @@ packages:                    # enabled packages, on the factory's defaults; abse
   monitoring: {size: medium} # a size per package overrides the default
   grafana-mcp: {}
   renovate: {}
-  dex: {}                    # single sign-on of the factory's tools
 secrets:
   infisical:
     host: https://eu.infisical.com
@@ -239,9 +238,10 @@ mirror:
   github: example-org        # GitHub organization that receives the mirrors
 backup:
   bucket: example-forge-backup   # off-site bucket of the forge dump (R2 by default)
-sso:                         # single sign-on through Dex (Proposed fields)
-  upstream: cloudflare-access   # Dex connector; issuer and client credentials are in Infisical
-  admin: <subject>           # upstream subject of the owner, given the admin role in each tool
+sso:                         # single sign-on through Cloudflare Access (Proposed fields)
+  teamDomain: example.cloudflareaccess.com   # Zero Trust team domain; each tool's client is in Infisical
+  tools: [argocd, grafana, forgejo]          # the tools that use it, each with its own client
+  admin: <subject>           # Cloudflare Access user ID of the owner, given the admin role in each tool
 ```
 
 Rules (**Proposed**):
@@ -262,7 +262,7 @@ Rules (**Proposed**):
   `packages.<name>.values` for what the schema does not cover yet. A value that more than one
   instance needs, or that stays, becomes a schema field in `ai-factory` instead.
 - **Secrets are not in it**: `factory.yaml` holds only names and references; every value that
-  is a secret, and the identity provider's issuer and client credentials, lives in Infisical
+  is a secret, and the single sign-on client of each tool, lives in Infisical
   (see [Secrets](#secrets)).
 - **What depends on the cluster**: a package setting that depends on the node OS (the host path
   of local volumes, for example) is a schema field whose default suits the recommended node OS
@@ -664,43 +664,48 @@ turning it on.
 | GitOps | The only actor that deploys | Argo CD | **Decided** |
 | Renovate | Update pull requests: Renovate everywhere, same preset, self-hosted on the forge, since the hosted app works only on GitHub; nothing on the GitHub mirrors, where Dependabot security alerts may stay on as information | Self-hosted Renovate as a CronJob, a package of the factory | **Decided** (owner, 2026-12-23, follows from the forge); Dependabot on the mirrors **Proposed** |
 | Secrets | Agent tokens, publication keys, application credentials | An external secret store read by External Secrets Operator, Infisical (Cloud) as the default provider, for every secret; no SOPS; Vault / OpenBao (target) ([details](#secrets)) | **Decided** (owner, 2026-12-23) |
-| Single sign-on | Owner login to the factory's tools (Argo CD, Grafana, Forgejo and the other factory UIs); not the projects, not the agents | [Dex](https://dexidp.io/), an identity broker, as a factory package; upstream identity provider chosen by the instance, Cloudflare Access by default ([details](#single-sign-on)) | **Decided** (owner, 2026-12-23) |
+| Single sign-on | Owner login to the factory's tools (Argo CD, Grafana, Forgejo and the other factory UIs); not the projects, not the agents | Cloudflare Access as the OIDC provider of each tool, one Cloudflare Access SaaS (OIDC) application per tool; no broker (Dex dropped); each tool keeps its local admin login for break-glass ([details](#single-sign-on)) | **Decided** (owner, 2026-12-28; replaces Dex, decided 2026-12-23) |
 | Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel; every factory host name gets a publicly trusted Let's Encrypt certificate from cert-manager, with the DNS-01 challenge through Cloudflare's API, so that clients inside the network trust it with no private CA ([certificates](certificates.md)) | **Proposed**; Let's Encrypt with DNS-01 Cloudflare **Decided** (owner, 2026-12-28) |
 | Storage | Volumes for monitoring | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
 | Backup | Repositories, volumes, cluster | v1: the forge only, with a daily dump to off-site object storage and the GitHub mirror ([Forge](#forge), **Decided**, owner, 2026-12-23); no backup of the other volumes (**Decided**, owner, 2026-12-22); copies of key secrets in the owner's password manager ([Secrets](#secrets), **Decided**, owner, 2026-12-22, #63); restic of the other volumes to off-site object storage after v1; Velero (target) | **Decided** (v1); **Proposed** (after v1) |
 
 ### Single sign-on
 
-The factory's tools share one login through [Dex](https://dexidp.io/), a lightweight identity
-broker shipped as a factory package (**Decided**, owner, 2026-12-23):
+Each factory tool logs the owner in through Cloudflare Access, used directly as its OIDC
+provider, with **one Cloudflare Access application of type SaaS (OIDC) per tool** (**Decided**,
+owner, 2026-12-28). There is no identity broker: Dex, decided on 2026-12-23, is dropped. How to
+turn it on: [single-sign-on.md](single-sign-on.md).
 
-- **Scope**: the factory's own tools only: Argo CD, Grafana, Forgejo and the other factory web
-  interfaces. Projects (a public site, a game) are out of scope and handle their own users. The
-  agents do not use single sign-on: they authenticate with their own tokens.
-- **Clients**: each tool is an OIDC client of Dex. Their client secrets, and Dex's own
-  credentials at the upstream provider, live in the secret store and reach the cluster through
-  External Secrets ([Secrets](#secrets)); no single sign-on secret is in Git.
-- **Upstream identity provider**: one, chosen by the instance; Cloudflare Access by default
-  (**Decided**, owner, 2026-12-23), as an OIDC provider for Dex. In Cloudflare Zero Trust, an
-  Access application of type SaaS with the OIDC protocol gives an issuer
+- **Scope**: the factory's own tools only: Argo CD, Grafana, Forgejo, and later factory web
+  interfaces the same way. Projects (a public site, a game) are out of scope and handle their
+  own users. The agents do not use single sign-on: they authenticate with their own tokens.
+- **Clients**: in Cloudflare Zero Trust, each tool has its own Access application of type SaaS
+  with the OIDC protocol, whose redirect URL is the tool's callback. Each gives an issuer
   (`https://<team>.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client-id>`), a client ID and a
-  client secret; its redirect URL is Dex's `/callback`. The free plan of Zero Trust includes it
-  (checked 2026-12-23 on Cloudflare's plan page: "Protect self-hosted, SaaS, and non-web apps"
-  and identity providers are included, with a limit of 50 users). Dex uses its generic OIDC
-  connector, so another provider (Google, GitHub, a self-hosted one) is a change of connector,
-  not of the tools.
-- **Roles** (**Proposed**): Dex's OIDC connector does not pass groups by default, so each tool
-  gives its admin role to the owner's identity, the `sso.admin` subject of `factory.yaml`; every
-  other identity gets no role.
-- **Break-glass** (**Proposed**): each tool keeps a local admin account, turned off in normal
-  use, whose credentials are in the secret store with a copy in the owner's password manager, so
-  that Dex or the upstream provider being down never locks the owner out. Turning it on needs the
-  cluster's kubeconfig and is recorded in an incident issue.
-- **Exposure**: Dex's issuer URL is reached by the owner's browser and by the tools; it sits
-  behind the instance's web access path like the tools, under a flat subdomain of the domain.
+  client secret. The client ID and secret live in the secret store, where `technocomplex
+  secrets` writes them, and reach the cluster through External Secrets ([Secrets](#secrets)); the
+  issuer is built from the instance's team domain and the client ID. The free plan of Zero Trust
+  includes it (checked 2026-12-23 on Cloudflare's plan page: "Protect self-hosted, SaaS, and
+  non-web apps" and identity providers are included, with a limit of 50 users). Another provider
+  would be a change of each tool's client settings.
+- **Who gets in**: the Access policy of each application admits the owner only; each tool then
+  gives its admin role to the owner's identity, their Cloudflare Access user ID (the `sub`
+  claim, `sso.admin` of `factory.yaml`), and no role to anyone else (**Proposed**). Forgejo,
+  whose registration stays off, links the identity to an existing account at the first login.
+- **Break-glass**: each tool keeps its local admin login for when Cloudflare Access or the store
+  is down, documented in [single-sign-on.md](single-sign-on.md#break-glass): Argo CD's
+  `argocd admin dashboard` with the cluster's kubeconfig, Forgejo's local admin, whose
+  credentials are in the secret store with a copy in the owner's password manager, and, for
+  Grafana, which has no local account, the built-in UIs of VictoriaMetrics and VictoriaLogs
+  through the kubeconfig. Each use needs the kubeconfig and is recorded in an incident issue.
+- **Where it stands**: Argo CD and Grafana already have their Cloudflare Access applications,
+  configured in the instance's values, their client secrets in SOPS until step 5 of the
+  [migration](#migration-to-the-three-layers) moves them to the store; Forgejo's comes from the
+  factory (`applications.forgejo.sso`), its client in the store.
 
-Superseded (owner, 2026-12-23): each tool registered on its own at the upstream provider, with
-its single sign-on secret in SOPS.
+Superseded (owner, 2026-12-28): [Dex](https://dexidp.io/) as a broker between the tools and
+Cloudflare Access, with one Cloudflare application for Dex (decided 2026-12-23, which had itself
+superseded each tool's client secret in SOPS).
 
 ### Secrets
 
@@ -716,7 +721,7 @@ encrypted: no SOPS, no age key, no ksops.
   never written to disk or to Git.
 - **Everything else**, the secrets that used to be bootstrap secrets included, is in the store:
   the forge's own secrets (secret key, admin credentials, off-site bucket credentials, restic
-  password), the client secrets of single sign-on ([Dex](#single-sign-on)) and the local admin
+  password), the single sign-on client of each tool ([Single sign-on](#single-sign-on)) and the local admin
   credentials of the tools, the agents' and Renovate's forge tokens,
   the mirror token, image pull secrets and the projects' secrets. `technocomplex install` installs
   External Secrets first, so that each of them is synced before the component that needs it.
@@ -1169,7 +1174,7 @@ later phases build on the forge.
 1. **Foundation**: repositories `ai-factory` (public), instance and cluster (private), a
    one-node Kubernetes cluster created by the cluster layer, Argo CD installed by
    `technocomplex install`, root application rendered from `factory.yaml`, External Secrets with the
-   instance's secret store for every secret, single sign-on through Dex.
+   instance's secret store for every secret, single sign-on through Cloudflare Access.
 2. **Forge and publication**: Forgejo in the cluster with its runner, the agents' forge
    accounts, branch and tag protections, mirrors to GitHub, daily dump to off-site object
    storage and the restore test, secret scan, publication by making the GitHub mirror public
@@ -1233,12 +1238,15 @@ ApplicationSet, `technocomplex install`) adopts it.
    `factory.yaml` from GitHub until Argo CD switches to the forge. The Application of the
    instance's remaining manifests (its SOPS Secrets and project Applications) stays, applied by
    `technocomplex install`, until steps 5 and 12 empty it.
-4. **Single sign-on**: the Dex package, its upstream application at the provider, and each tool
-   switched to Dex, with its local admin account kept off for break-glass.
+4. **Single sign-on**: Cloudflare Access as the OIDC provider of each tool, one Cloudflare
+   Access SaaS (OIDC) application per tool, each tool keeping its local admin login for
+   break-glass ([Single sign-on](#single-sign-on)). Argo CD and Grafana already have theirs;
+   Forgejo gets its own: the owner creates its Cloudflare application, stores its client with
+   `technocomplex secrets`, and the instance turns `applications.forgejo.sso` on.
 5. **Secrets out of SOPS**: every SOPS-encrypted secret of the instance repository is created
    in the secret store, and each SOPS file is removed only once its replacement is live (an
-   `ExternalSecret`, or nothing when its user is gone, such as the single sign-on secrets after
-   step 4), since Argo CD prunes what leaves Git; the store credentials are kept from being
+   `ExternalSecret`, such as the single sign-on clients of Argo CD and Grafana, or nothing when
+   its user is gone), since Argo CD prunes what leaves Git; the store credentials are kept from being
    pruned and from then on are owned by `technocomplex install`, and Argo CD's GitHub deploy key
    moves to the store until step 11. Then `.sops.yaml`, ksops in Argo CD and the `sops-age` Secret
    are removed, and the age key is retired from the password manager once no SOPS file is in use,
