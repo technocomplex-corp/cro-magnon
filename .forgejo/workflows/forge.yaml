@@ -102,7 +102,9 @@ jobs:
 
   accounts:
     name: Accounts and protections
-    runs-on: docker
+    # host: the tools image, whose work directory and /tmp the runner's Docker daemon sees at the
+    # same paths, so that the containers this job starts mount them and publish on 127.0.0.1.
+    runs-on: host
     timeout-minutes: 20
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -111,20 +113,20 @@ jobs:
       - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
-      - run: scripts/ci/runner-tools.sh docker shellcheck python3 openssl yq
       - name: Permission tests against a throwaway Forgejo
         run: test/forge/accounts.sh
 
   image:
     name: Tools image and BuildKit build
-    runs-on: docker
+    # host: the tools image, whose work directory and /tmp the runner's Docker daemon sees at the
+    # same paths, so that the containers this job starts mount them and publish on 127.0.0.1.
+    runs-on: host
     timeout-minutes: 30
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: scripts/ci/runner-tools.sh docker yq
       - name: The image's VERSION changes with its content
         if: github.event_name == 'pull_request'
         env:

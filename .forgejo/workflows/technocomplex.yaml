@@ -83,13 +83,14 @@ jobs:
 
   toolbox:
     name: Toolbox image builds and runs
-    runs-on: docker
+    # host: the tools image, whose work directory and /tmp the runner's Docker daemon sees at the
+    # same paths, so that the containers this job starts mount them and publish on 127.0.0.1.
+    runs-on: host
     timeout-minutes: 20
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/ci/runner-tools.sh docker
       - name: Help works without the image
         run: technocomplex/technocomplex help
       - name: Build the image through the command, and run every tool

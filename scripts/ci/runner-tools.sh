@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Installs, in a job of the forge's CI, the tools that GitHub's Ubuntu runner image has and the
-# forge runner's job image (Debian, as root, label `docker`) does not. The workflows of
-# .forgejo/workflows/ call it as their first step with the tools they need.
+# forge runner's job image (label `docker`: Debian, as root) does not. The workflows of
+# .forgejo/workflows/ call it as their first step with the tools they need. A tool already on
+# the PATH is left as it is (label `host`: the factory's tools image, which has most of them, as
+# UID 1000 on a read-only root filesystem: the downloads go to ~/.local/bin there).
 #
 # Usage: scripts/ci/runner-tools.sh TOOL...
 #   Debian packages: shellcheck, python3, pipx, jq, openssl, docker (the client and buildx)
@@ -27,6 +29,7 @@ as_root=()
 
 packages=() downloads=()
 for tool in "$@"; do
+  if command -v "$tool" >/dev/null 2>&1; then continue; fi
   case $tool in
     shellcheck | python3 | pipx | jq | openssl) packages+=("$tool") ;;
     docker) packages+=(docker-cli docker-buildx) ;;
@@ -36,11 +39,23 @@ for tool in "$@"; do
 done
 
 if [ "${#packages[@]}" -gt 0 ]; then
+  if [ "$(id -u)" != 0 ] && ! command -v sudo >/dev/null 2>&1; then
+    echo "error: ${packages[*]} missing, and no root to install them (use runs-on: docker)" >&2
+    exit 1
+  fi
   export DEBIAN_FRONTEND=noninteractive
   "${as_root[@]}" apt-get update -qq
   "${as_root[@]}" apt-get install -y -qq --no-install-recommends "${packages[@]}" >/dev/null
 fi
 
+bin=/usr/local/bin
+if [ ! -w "$bin" ] && [ "$(id -u)" != 0 ]; then
+  bin=$HOME/.local/bin
+  as_root=()
+  mkdir -p "$bin"
+  [ -z "${GITHUB_PATH:-}" ] || echo "$bin" >>"$GITHUB_PATH"
+  export PATH=$bin:$PATH
+fi
 fetch() { # URL SHA256 DESTINATION [MEMBER]: MEMBER of the .tar.gz at URL, or the file itself
   local tmp dir
   tmp=$(mktemp)
@@ -57,9 +72,9 @@ fetch() { # URL SHA256 DESTINATION [MEMBER]: MEMBER of the .tar.gz at URL, or th
 }
 for tool in "${downloads[@]}"; do
   case $tool in
-    yq) fetch "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" "$YQ_SHA256" /usr/local/bin/yq ;;
-    helm) fetch "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" "$HELM_SHA256" /usr/local/bin/helm linux-amd64/helm ;;
-    kubectl) fetch "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" "$KUBECTL_SHA256" /usr/local/bin/kubectl ;;
+    yq) fetch "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" "$YQ_SHA256" "$bin/yq" ;;
+    helm) fetch "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz" "$HELM_SHA256" "$bin/helm" linux-amd64/helm ;;
+    kubectl) fetch "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" "$KUBECTL_SHA256" "$bin/kubectl" ;;
   esac
 done
-echo "Installed: $*"
+echo "Tools: $*"
