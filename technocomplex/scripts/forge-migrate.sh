@@ -12,7 +12,9 @@
 #              has nothing of its own, else kept; their mirror, ruleset and protections set again
 #   --dry-run  says what would be done; changes nothing (asks no token)
 #
-# For each repository, in order, it stops at the first failure:
+# For each repository, in order (a repository that fails its import, ruleset or mirror is reported
+# and the run goes on with the next, which do not depend on it; a failure of the protections, which
+# the accounts' CronJob applies to every repository, stops the run):
 #   1. imports it with Forgejo's migration from GitHub (code, issues, pull requests, labels,
 #      milestones, releases) into the forge's organization (scripts/forge/forge-migrate.py of the
 #      same clone); a repository already on the forge is left untouched, unless --resync;
@@ -277,7 +279,7 @@ if [ "${#rulesets[@]}" -gt 0 ] && [ -z "$dry_run" ]; then
       "  Expiration:         1 day (delete it after this run)" \
       "  Repository access:  Only select repositories: ${rulesets[*]}" \
       "  Permissions:        Repository permissions: Administration: Read and write; nothing else" >&2
-    printf 'GitHub admin token (Enter: those repositories stop the run): ' >&2
+    printf 'GitHub admin token (Enter: those repositories fail after their import): ' >&2
   fi
   answer=''
   IFS= read -r -s answer || true
@@ -291,7 +293,7 @@ fi
 
 # --- Each repository, in order --------------------------------------------------------------------
 
-moved=() count=0 failed=''
+moved=() failed=() count=0 stopped=''
 for repo in "${repos[@]}"; do
   count=$((count + 1))
   step "$repo ($count/${#repos[@]})"
@@ -309,10 +311,11 @@ for repo in "${repos[@]}"; do
     continue
   fi
   if [ "$status" != 0 ]; then
+    # Its own import, GitHub rulesets or push mirror: the next repositories do not depend on it.
     note "$repo: FAILED: $(result "$repo" error)"
-    next_action "fix the error above, then run technocomplex forge migrate $repo again (with --resync if it was imported)"
-    failed=$repo
-    break
+    next_action "fix the error of $repo above, then run technocomplex forge migrate $repo --resync"
+    failed+=("$repo")
+    continue
   fi
   if [ -z "$dry_run" ]; then
     # The repository is on the forge and mirrored: the CronJob protects it at its next successful
@@ -321,14 +324,14 @@ for repo in "${repos[@]}"; do
       note "$repo: $(result "$repo" import); mirror: $(result "$repo" mirror)"
       note "    protections: FAILED: the accounts' Job did not succeed"
       next_action "see why the forge-config Job failed (kubectl -n forgejo logs job/<its name>); once a run succeeds (every five minutes), run technocomplex forge migrate again for the next repositories"
-      failed=$repo
+      failed+=("$repo") stopped=$repo
       break
     fi
     if ! mover check "$repo"; then
       note "$repo: $(result "$repo" import); mirror: $(result "$repo" mirror)"
       note "    protections: $(result "$repo" protections)"
       next_action "see the logs of the forge-config CronJob (kubectl -n forgejo logs), which protects every repository of the organization; once it has, run technocomplex forge migrate again for the next repositories"
-      failed=$repo
+      failed+=("$repo") stopped=$repo
       break
     fi
   fi
@@ -352,17 +355,20 @@ for repo in "${moved[@]}"; do
     esac
   fi
 done
-if [ -n "$failed" ]; then
+if [ -n "$stopped" ]; then
   left=()
   seen=''
   for repo in "${repos[@]}"; do
     [ -z "$seen" ] || left+=("$repo")
-    [ "$repo" != "$failed" ] || seen=1
+    [ "$repo" != "$stopped" ] || seen=1
   done
   [ "${#left[@]}" -eq 0 ] || note "Not started: ${left[*]}"
-  finish 1
 fi
 if [ "${#moved[@]}" -gt 0 ] && [ -z "$dry_run" ]; then
   next_action "point the agents at the forge (step 10): pushes to a private GitHub mirror are overwritten by the next mirror sync"
+fi
+if [ "${#failed[@]}" -gt 0 ]; then
+  note "Failed: ${failed[*]}"
+  finish 1
 fi
 finish 0

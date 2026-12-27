@@ -5,8 +5,10 @@
 # the fake APIs, the accounts' CronJob), and fake-forge-github.py, a fake Forgejo API and a fake
 # GitHub API whose Git repositories are local bare repositories. Checks the order, the import, the
 # push mirrors (every branch and tag, public or private, with no branch filter), the protections,
-# the rulesets, that a repository already moved is not touched, --resync, the refusals, and that
-# no token is printed. Needs bash, git, yq and python3.
+# the rulesets, that a repository already moved is not touched, --resync, the refusals, Forgejo 15's
+# failed import of an issue list that is a multiple of 45, that a failed repository does not stop
+# the next ones but a failure of the protections does, and that no token is printed. Needs bash,
+# git, yq and python3.
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -130,7 +132,7 @@ case " \$* " in
   *' create job --from=cronjob/forge-config '*)
     # The accounts' CronJob protects every repository of the organization.
     for r in "$state"/forge/example/*.git; do [ -e "\$r" ] && touch "$state/protected-\$(basename "\$r" .git)"; done ;;
-  *' get job '*) echo '1/' ;;
+  *' get job '*) if [ -e "$work/job-fails" ]; then echo '/1'; else echo '1/'; fi ;;
   *) echo "unexpected kubectl: \$*" >&2; exit 1 ;;
 esac
 EOF
@@ -238,15 +240,17 @@ grep -q 'kept: the forge copy has work of its own (refs/heads/feat/2-forge-only'
 [ "$(yq -p json -oy '.created_at' "$state/forge-meta-beta.json")" = "$old" ] || fail "beta was imported again despite its own work"
 git --git-dir="$state/github/acme/beta.git" rev-parse --verify -q refs/heads/feat/2-forge-only >/dev/null || fail "the mirror did not push it"
 
-# 9. GitHub has work the forge lacks: the push mirror is refused (it would erase it), and the run
-# stops there; the next repositories are not started.
+# 9. GitHub has work the forge lacks: the push mirror is refused (it would erase it); the next
+# repository, which does not depend on it, still moves.
 git --git-dir="$state/github/acme/alpha.git" update-ref refs/heads/fix/3-on-github \
   "$(git --git-dir="$state/github/acme/alpha.git" commit-tree -m 'fix: on GitHub' \
     "$(git --git-dir="$state/github/acme/alpha.git" rev-parse 'main^{tree}')" -p main)"
 touch "$state/activity-alpha"
 if run alpha factory --resync </dev/null >"$work/out7" 2>&1; then fail "the mirror erased GitHub's work"; fi
 grep -q 'GitHub has work the forge does not (refs/heads/fix/3-on-github)' "$work/out7" || fail "refusal: $(cat "$work/out7")"
-grep -q 'Not started: factory' "$work/out7" || fail "the run went on after a failure"
+grep -q 'Failed: alpha' "$work/out7" || fail "alpha is not reported as failed: $(cat "$work/out7")"
+if grep -q 'Not started' "$work/out7"; then fail "the run stopped at alpha: $(cat "$work/out7")"; fi
+grep -q '^factory: imported' "$work/out7" || fail "factory did not move after alpha failed: $(cat "$work/out7")"
 git --git-dir="$state/github/acme/alpha.git" rev-parse --verify -q refs/heads/fix/3-on-github >/dev/null || fail "GitHub's branch was erased"
 no_token_printed "$work/out7"
 
@@ -281,4 +285,74 @@ if diff "$work/calls-before" "$state/calls.log" | grep -E '^> (POST|PUT|DELETE) 
 [ "$(refs "$state/forge/example/gamma.git")" = "$(refs "$state/github/acme/gamma.git")" ] || fail "gamma: GitHub differs"
 grep -q 'push mirror of every branch and tag, synced' "$work/out9" || fail "gamma summary: $(cat "$work/out9")"
 no_token_printed "$work/out9"
+
+# 11. Forgejo 15's GitHub migration reads GitHub's issue list (issues and pull requests) 45 at a
+# time: with a multiple of 45, it reads the first page again and fails on a duplicate issue number
+# (the fake has the bug). The command refuses before it deletes or imports anything, and goes on
+# with the next repository.
+seed delta private
+seed epsilon private
+printf 'github:\n  owner: acme\nrepositories: [delta, epsilon]\n' >"$instance/values/forge-config/mirrors.yaml"
+echo 90 >"$state/github/delta.issues"
+# The failure as the owner saw it, by Forgejo's import itself.
+code=$(python3 -I - "http://127.0.0.1:$port/api/v1/repos/migrate" "file://$state/github/acme/delta.git" "$read_token" <<'PY'
+import base64, json, sys, urllib.error, urllib.request
+url, clone, token = sys.argv[1:]
+body = json.dumps({"clone_addr": clone, "service": "github", "auth_token": token, "repo_owner": "example",
+                   "repo_name": "delta", "issues": True}).encode()
+request = urllib.request.Request(url, data=body, method="POST", headers={
+    "Authorization": "Basic " + base64.b64encode(b"forge-admin:Admin-Password-0123456789").decode(),
+    "Content-Type": "application/json"})
+try:
+    urllib.request.urlopen(request)
+    print("no error")
+except urllib.error.HTTPError as e:
+    print(e.code, e.read().decode())
+PY
+)
+[[ $code == '500 '*'UNIQUE constraint failed: issue.repo_id, issue.index'* ]] || fail "the fake has not Forgejo's bug: $code"
+[ ! -e "$state/forge/example/delta.git" ] || fail "the failed import was left on the forge"
+# The first import: refused before it starts; epsilon moves all the same.
+if run delta epsilon </dev/null >"$work/out10" 2>&1; then fail "delta was imported with 90 issues and pull requests"; fi
+grep -q 'delta: FAILED: GitHub lists 90 issues and pull requests on acme/delta, a multiple of 45' "$work/out10" \
+  || fail "delta: $(cat "$work/out10")"
+grep -q 'Open one more issue on GitHub' "$work/out10" || fail "delta: no way out: $(cat "$work/out10")"
+[ ! -e "$state/migrate-delta.json" ] || fail "delta: the import was asked"
+grep -q '^epsilon: imported' "$work/out10" || fail "epsilon did not move after delta failed: $(cat "$work/out10")"
+grep -q 'Failed: delta' "$work/out10" || fail "the summary does not name delta: $(cat "$work/out10")"
+grep -q 'technocomplex forge migrate delta --resync' "$work/out10" || fail "no next action for delta"
+grep -q 'point the agents at the forge' "$work/out10" || fail "no step 10 for epsilon, which moved"
+# One more issue on GitHub: imported. Then 90 again, and --resync: the forge copy is kept as it is.
+echo 91 >"$state/github/delta.issues"
+run delta </dev/null >"$work/out11" 2>&1 || { cat "$work/out11"; fail "delta with 91 issues and pull requests"; }
+echo 90 >"$state/github/delta.issues"
+old=$(yq -p json -oy '.created_at' "$state/forge-meta-delta.json")
+cp "$state/calls.log" "$work/calls-before"
+if run delta --resync </dev/null >"$work/out12" 2>&1; then fail "delta was imported again with 90 issues and pull requests"; fi
+grep -q 'a multiple of 45' "$work/out12" || fail "delta resync: $(cat "$work/out12")"
+if diff "$work/calls-before" "$state/calls.log" | grep -E '^> (POST|PUT|DELETE) /api/v1/repos/'; then
+  fail "the forge copy of delta was changed"
+fi
+[ "$(yq -p json -oy '.created_at' "$state/forge-meta-delta.json")" = "$old" ] || fail "delta was deleted"
+# Forgejo 16 has the fix: no refusal.
+echo '16.0.0+gitea-1.22.0' >"$state/forge-version"
+sleep 1
+run delta --resync </dev/null >"$work/out13" 2>&1 || { cat "$work/out13"; fail "delta on Forgejo 16"; }
+grep -q 'deleting it to import it again' "$work/out13" || fail "delta was not imported again: $(cat "$work/out13")"
+rm "$state/forge-version"
+echo 91 >"$state/github/delta.issues"
+
+# A repository without issues on GitHub: its issue list is not read (GitHub answers 410).
+touch "$state/github/epsilon.no-issues"
+run epsilon --resync </dev/null >"$work/out15" 2>&1 || { cat "$work/out15"; fail "epsilon without issues"; }
+rm "$state/github/epsilon.no-issues"
+
+# 12. A failure of the protections, which the accounts' CronJob applies to every repository, stops
+# the run: the next repositories are not started.
+touch "$work/job-fails"
+if run delta epsilon --resync </dev/null >"$work/out14" 2>&1; then fail "the run succeeded without protections"; fi
+rm "$work/job-fails"
+grep -q 'protections: FAILED' "$work/out14" || fail "protections: $(cat "$work/out14")"
+grep -q 'Not started: epsilon' "$work/out14" || fail "the run went on after the protections failed: $(cat "$work/out14")"
+for out in out10 out11 out12 out13 out14; do no_token_printed "$work/$out"; done
 echo "forge-migrate: all tests passed"
