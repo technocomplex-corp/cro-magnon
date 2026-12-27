@@ -46,8 +46,9 @@ spec:
               type: RuntimeDefault
           initContainers:
             # Copies the runner binary and writes its registration file from the shared secret
-            # (no call to Forgejo: Forgejo registered the same secret on its side).
-            - name: runner
+            # (no call to Forgejo: Forgejo registered the same secret on its side). Container names
+            # are unique across initContainers and containers.
+            - name: install-runner
               image: {{ printf "%s:%s" .Values.runnerImage.repository .Values.runnerImage.tag | quote }}
               command:
                 - /bin/sh

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Render every manifest of the bootstrap and validate it offline-style with kubeconform.
+# Render every manifest of the bootstrap and validate it offline-style with kubeconform, then
+# check the pod templates for the API server's rules that schemas do not carry
+# (test/lib/pod_rules.py: a container name used twice in a pod, ...).
 #
-# Requires: helm, yq (v4), kubeconform. Needs network access to the chart repositories
+# Requires: helm, yq (v4), kubeconform, python3. Needs network access to the chart repositories
 # and to the CRD schema catalog.
 set -euo pipefail
 
@@ -9,15 +11,8 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-kubeconform_args=(
-  -strict
-  -summary
-  # The default schema catalog has no schema for CRDs themselves.
-  -skip CustomResourceDefinition
-  -schema-location default
-  # Schemas of custom resources (Argo CD Application, ...), pinned to a commit.
-  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/d2e317b7e8745be8edec578f8fab731be1a4a345/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
-)
+# shellcheck source=test/lib/kubeconform-args.sh
+source "$root/test/lib/kubeconform-args.sh"
 
 echo "==> Root application"
 kubeconform "${kubeconform_args[@]}" "$root/bootstrap/root-app.yaml"
@@ -98,6 +93,13 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
     kubeconform "${kubeconform_args[@]}" "$out/$name-secrets.yaml"
   fi
 done
+
+echo "==> Pod templates"
+python3 "$root/test/lib/pod_rules.py" --self-test
+for file in "$out"/*.yaml; do
+  yq -o=json -I=0 '.' "$file"
+done > "$out/all.json"
+python3 "$root/test/lib/pod_rules.py" "$out/all.json"
 
 echo "==> Image versions"
 # Every image must carry an explicit tag or digest, never `latest`.

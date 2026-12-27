@@ -328,7 +328,10 @@ these subcommands drive what this package ships:
 On pull requests, the `forge` workflow (nothing runs on a cluster):
 
 - [`test/forge/check.sh`](../test/forge/check.sh): renders every Application of the forge,
-  checks the CronJobs the command needs, applies [`test/forge/policies.yaml`](../test/forge/policies.yaml)
+  checks the CronJobs the command needs, validates the manifests with kubeconform (strict) and
+  [`test/lib/pod_rules.py`](../test/lib/pod_rules.py) (rules of the API server that schemas do
+  not carry: unique container, volume and port names in a pod, volume mounts that resolve; a
+  name used twice is refused when Argo CD syncs), applies [`test/forge/policies.yaml`](../test/forge/policies.yaml)
   (no privileged container or host namespace; Pod Security `restricted` for `forgejo`,
   `forgejo-runner` and `renovate`, `baseline` for `buildkit`) with the Kyverno CLI and checks that
   a privileged pod is refused, checks that pinned versions agree, that no template workflow uses
@@ -342,5 +345,6 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   `kernel.apparmor_restrict_unprivileged_userns` is set to `0`: Ubuntu 24.04 blocks the user
   namespaces of rootlesskit otherwise.
 
-`test/bootstrap/render.sh` also renders and validates the five Applications with the others. The
+`test/bootstrap/render.sh` also renders and validates the five Applications with the others,
+`test/lib/pod_rules.py` included. The
 first real backup and restore test run when the forge is turned on (step 7).
