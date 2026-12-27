@@ -2,9 +2,10 @@ name: forge
 
 # Checks of the forge package (docs/forge.md#tests): rendering and policies, the permission tests of
 # the accounts against a throwaway Forgejo in a container, the runner's tools image, a test
-# build through rootless BuildKit and the runner's Docker-in-Docker sidecar in Docker. Nothing
-# runs on a cluster. On main, the tools image is published to GHCR when its VERSION has no image
-# yet.
+# build through rootless BuildKit and the runner's Docker-in-Docker sidecar in Docker, with the
+# runner's Docker daemon. Nothing runs on a cluster. Publishing the tools image to GHCR needs a
+# GitHub token, which the forge's Actions secrets would hand to any workflow of a branch: it is
+# not done here (see docs/forge.md, Repositories move).
 
 on:
   pull_request:
@@ -26,7 +27,8 @@ on:
       - template/**
       - test/forge/**
       - test/lib/**
-      - .github/workflows/forge.yaml
+      - .forgejo/workflows/forge.yaml
+      - scripts/ci/**
   push:
     branches: [main]
     paths:
@@ -47,14 +49,15 @@ on:
       - template/**
       - test/forge/**
       - test/lib/**
-      - .github/workflows/forge.yaml
+      - .forgejo/workflows/forge.yaml
+      - scripts/ci/**
 
 permissions:
   contents: read
 
 concurrency:
   group: forge-${{ github.ref }}
-  # Never cancel runs on main: every merged commit is validated, and may publish the image.
+  # Never cancel runs on main: every merged commit is validated.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -72,57 +75,56 @@ env:
 jobs:
   check:
     name: Render, policies and scripts
-    runs-on: ubuntu-24.04
+    runs-on: docker
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      - run: scripts/ci/runner-tools.sh shellcheck python3 openssl yq
       - name: Install the Kyverno CLI
         run: |
           curl -fsSLo /tmp/kyverno.tar.gz \
             "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VERSION}/kyverno-cli_${KYVERNO_VERSION}_linux_x86_64.tar.gz"
           echo "${KYVERNO_SHA256}  /tmp/kyverno.tar.gz" | sha256sum -c -
-          sudo tar -xzf /tmp/kyverno.tar.gz -C /usr/local/bin kyverno
+          tar -xzf /tmp/kyverno.tar.gz -C /usr/local/bin kyverno
       - name: Install kubeconform
         run: |
           curl -fsSLo /tmp/kubeconform.tar.gz \
             "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
           echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
-          sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
+          tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
       - name: Check the forge package
         run: test/forge/check.sh
 
   accounts:
     name: Accounts and protections
-    runs-on: ubuntu-24.04
+    runs-on: docker
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      - run: scripts/ci/runner-tools.sh docker shellcheck python3 openssl yq
       - name: Permission tests against a throwaway Forgejo
         run: test/forge/accounts.sh
 
   image:
     name: Tools image and BuildKit build
-    runs-on: ubuntu-24.04
+    runs-on: docker
     timeout-minutes: 30
-    permissions:
-      contents: read
-      # Publication of the tools image, on main only.
-      packages: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: scripts/ci/runner-tools.sh docker yq
       - name: The image's VERSION changes with its content
         if: github.event_name == 'pull_request'
         env:
@@ -153,41 +155,13 @@ jobs:
       - name: Test build through rootless BuildKit
         run: |
           # Ubuntu 24.04 forbids user namespaces to unconfined processes, which rootlesskit
-          # creates (BuildKit's rootless documentation); the cluster's nodes are not Ubuntu.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          # creates (BuildKit's rootless documentation); other hosts have no such setting.
+          if [ -w /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
           test/forge/buildkit-build.sh "$TOOLS_IMAGE:$VERSION"
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
       - name: The runner's Docker-in-Docker sidecar
         run: test/forge/dind.sh "$TOOLS_IMAGE:$VERSION"
-      - name: Publish the tools image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          ACTOR: ${{ github.actor }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          # Pushed only when GHCR answers that the tag does not exist; any other answer stops
-          # here, so that a published version is never replaced.
-          repository="${TOOLS_IMAGE#ghcr.io/}"
-          status="$(curl -sS -o /dev/null -w '%{http_code}' --head \
-            -H "Authorization: Bearer $(printf '%s' "$GITHUB_TOKEN" | base64 -w0)" \
-            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-            "https://ghcr.io/v2/$repository/manifests/$VERSION")"
-          if [[ "$status" == 401 || "$status" == 403 ]]; then
-            # GHCR refuses to read a package that does not exist yet: the first publication.
-            if GH_TOKEN="$GITHUB_TOKEN" gh api "/orgs/$OWNER/packages/container/${repository#*/}" 2>&1 \
-              | grep -q 'HTTP 404'; then
-              status=404
-            fi
-          fi
-          case "$status" in
-            200) echo "$TOOLS_IMAGE:$VERSION exists: nothing to publish." ;;
-            404)
-              printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-              docker push "$TOOLS_IMAGE:$VERSION"
-              docker logout ghcr.io
-              ;;
-            *) echo "::error::GHCR answered $status for $TOOLS_IMAGE:$VERSION"; exit 1 ;;
-          esac

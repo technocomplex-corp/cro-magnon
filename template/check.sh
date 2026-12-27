@@ -28,11 +28,17 @@ for file in factory.yaml chart/Chart.yaml; do
     fail "$file is named '$(field name "$file")', .copier-answers.yml '$name'"
 done
 
-for workflow in checks release; do
-  grep -qsE "^ +uses: technocomplex-corp/cro-magnon/\.github/workflows/project-$workflow\.yaml@[0-9a-f]{40}( |\$)" \
-    ".github/workflows/$workflow.yaml" ||
-    fail ".github/workflows/$workflow.yaml does not call project-$workflow at a fixed commit"
-done
+# The checks run on the forge, from ai-factory's public mirror, at one fixed commit given twice.
+checks=.forgejo/workflows/checks.yaml
+ref=$(sed -nE "s#^ +uses: https://github\.com/technocomplex-corp/cro-magnon/\.forgejo/workflows/project-checks\.yaml@([0-9a-f]{40})( .*)?\$#\1#p" "$checks" 2>/dev/null | head -n 1)
+if [ -z "$ref" ]; then
+  fail "$checks does not call project-checks at a fixed commit"
+elif ! grep -qsE "^ +factory-ref: $ref( |\$)" "$checks"; then
+  fail "$checks does not give the commit it calls as factory-ref"
+fi
+grep -qsE "^ +uses: technocomplex-corp/cro-magnon/\.github/workflows/project-release\.yaml@[0-9a-f]{40}( |\$)" \
+  .github/workflows/release.yaml ||
+  fail ".github/workflows/release.yaml does not call project-release at a fixed commit"
 
 [ "$errors" -eq 0 ] || { echo "$errors problem(s): see template/README.md in cro-magnon"; exit 1; }
 echo "OK: the project follows the template"

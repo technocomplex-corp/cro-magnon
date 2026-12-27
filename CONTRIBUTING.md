@@ -48,10 +48,12 @@ requests are not tied to an issue.
 
 ## Tests
 
+- CI runs on the forge (`.forgejo/workflows/`, runner label `docker`); GitHub Actions keeps only
+  the macOS run of the installer test (`.github/workflows/installer.yaml`), on the GitHub mirror.
 - Fast checks run on pull requests: gitleaks and commitlint on every one, rendering and
   schema validation (`bootstrap` workflow) when the manifests change.
 - End-to-end tests on a cluster are never part of pull request CI. They run only by hand
-  (`workflow_dispatch`, from the Actions tab), when a change needs them, for example the
+  (`workflow_dispatch`, from the forge's Actions tab), when a change needs them, for example the
   `bootstrap-e2e` workflow.
 - Do not add a new end-to-end job unless an issue asks for it.
 

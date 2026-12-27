@@ -14,7 +14,8 @@ on:
       - scripts/forge/**
       - apps/**
       - bootstrap/root-app.yaml
-      - .github/workflows/technocomplex.yaml
+      - .forgejo/workflows/technocomplex.yaml
+      - scripts/ci/**
   push:
     branches: [main]
     paths:
@@ -23,7 +24,8 @@ on:
       - scripts/forge/**
       - apps/**
       - bootstrap/root-app.yaml
-      - .github/workflows/technocomplex.yaml
+      - .forgejo/workflows/technocomplex.yaml
+      - scripts/ci/**
 
 permissions:
   contents: read
@@ -36,16 +38,16 @@ concurrency:
 jobs:
   lint:
     name: shellcheck and hadolint
-    runs-on: ubuntu-24.04
+    runs-on: docker
     timeout-minutes: 5
     env:
       # renovate: datasource=github-releases depName=hadolint/hadolint
       HADOLINT_VERSION: v2.16.1
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # shellcheck is preinstalled on the Ubuntu runner image.
+      - run: scripts/ci/runner-tools.sh shellcheck
       - run: shellcheck technocomplex/technocomplex technocomplex/scripts/*.sh test/technocomplex/*.sh test/technocomplex/stubs/*
       - name: Install hadolint
         # The checksum comes from the release's checksums.sha256.
@@ -54,22 +56,22 @@ jobs:
           curl -sSfL -o hadolint-linux-x86_64 "${base}/hadolint-linux-x86_64"
           curl -sSfL -o checksums.sha256 "${base}/checksums.sha256"
           grep ' \*\?hadolint-linux-x86_64$' checksums.sha256 | sed 's/ \*/  /' | sha256sum -c -
-          sudo install hadolint-linux-x86_64 /usr/local/bin/hadolint
+          install hadolint-linux-x86_64 /usr/local/bin/hadolint
           rm hadolint-linux-x86_64 checksums.sha256
       - run: hadolint technocomplex/toolbox/Dockerfile
 
   test:
     name: Command test (stubs)
-    runs-on: ubuntu-24.04
+    runs-on: docker
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # git, yq (v4), kubectl and helm are preinstalled on the Ubuntu runner image; the test uses
-      # kubectl only for `kustomize` and helm only for `template`.
+      # The test uses kubectl only for `kustomize` and helm only for `template`; openssl and
+      # python3 serve the forge scripts' tests.
+      - run: scripts/ci/runner-tools.sh yq kubectl helm openssl python3
       - run: test/technocomplex/command.sh
-      # openssl and python3 are preinstalled too.
       - name: forge init skips what is done and ends with the next action; status in a few lines
         run: test/technocomplex/forge-init.sh
       - name: forge-secrets writes only what is missing, and prints no value
@@ -81,12 +83,13 @@ jobs:
 
   toolbox:
     name: Toolbox image builds and runs
-    runs-on: ubuntu-24.04
+    runs-on: docker
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: scripts/ci/runner-tools.sh docker
       - name: Help works without the image
         run: technocomplex/technocomplex help
       - name: Build the image through the command, and run every tool

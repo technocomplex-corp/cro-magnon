@@ -1,7 +1,9 @@
 name: bootstrap-e2e
 
-# End-to-end test of the bootstrap on a throwaway kind cluster. It never runs on pull
-# requests: start it by hand from the Actions tab, on the branch to test, when needed.
+# End-to-end test of the bootstrap on a throwaway kind cluster, in the runner's Docker daemon. It
+# never runs on pull requests: start it by hand from the Actions tab, when needed. Argo CD, in
+# kind, reads the factory from its public GitHub mirror (it cannot reach the forge), so it tests
+# a commit of main or a tag: the mirror has no other branch.
 on:
   workflow_dispatch:
 
@@ -27,34 +29,33 @@ env:
 jobs:
   e2e:
     name: Bootstrap on kind
-    runs-on: ubuntu-24.04
+    runs-on: docker
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: ${{ env.HELM_VERSION }}
+      - run: scripts/ci/runner-tools.sh docker yq
       - name: Install sops and age
         run: |
           curl -fsSLo /tmp/sops \
             "https://github.com/getsops/sops/releases/download/${SOPS_VERSION}/sops-${SOPS_VERSION}.linux.amd64"
           echo "${SOPS_SHA256}  /tmp/sops" | sha256sum -c -
-          sudo install -m 0755 /tmp/sops /usr/local/bin/sops
+          install -m 0755 /tmp/sops /usr/local/bin/sops
           curl -fsSLo /tmp/age.tar.gz \
             "https://github.com/FiloSottile/age/releases/download/${AGE_VERSION}/age-${AGE_VERSION}-linux-amd64.tar.gz"
           echo "${AGE_SHA256}  /tmp/age.tar.gz" | sha256sum -c -
-          sudo tar -xzf /tmp/age.tar.gz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
-      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+          tar -xzf /tmp/age.tar.gz -C /usr/local/bin --strip-components=1 age/age age/age-keygen
+      - uses: https://github.com/helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: ${{ env.KIND_VERSION }}
           cluster_name: factory-bootstrap
       - name: Run the bootstrap end-to-end test
         env:
-          # Test the commit the run was started on, from this repository.
-          FACTORY_REPO_URL: https://github.com/${{ github.repository }}.git
+          # Test the commit the run was started on, from the public mirror.
+          FACTORY_REPO_URL: https://github.com/technocomplex-corp/cro-magnon.git
           FACTORY_REVISION: ${{ github.sha }}
-          # Read-only token, needed while the repository is private. Never stored.
-          GIT_TOKEN: ${{ github.token }}
         run: test/bootstrap/e2e.sh

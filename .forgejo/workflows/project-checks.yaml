@@ -1,0 +1,162 @@
+name: project-checks
+
+# Reusable: the checks of every project generated from template/, on the forge. Called by the
+# project's own .forgejo/workflows/checks.yaml on pull requests and on main, by the URL of this
+# file on the public GitHub mirror at a fixed commit, given again as `factory-ref`:
+#
+#   uses: https://github.com/technocomplex-corp/cro-magnon/.forgejo/workflows/project-checks.yaml@<commit>
+#   with: {factory-ref: <commit>}
+#
+# Forgejo 15 finds a reusable workflow of another repository only when that repository is public,
+# and the forge's repositories are private: the runner fetches this file from the public mirror,
+# without a token. Forgejo has no `job.workflow_sha`, hence `factory-ref`. The rules (commitlint
+# preset, gitleaks configuration, template check) are read from the same commit of the mirror,
+# never from the pull request under test.
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: Build the Dockerfile at the root of the project
+        type: boolean
+        default: true
+      factory-ref:
+        description: The commit of ai-factory the project calls (the one after `@` in `uses:`)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # Versions paired with a checksum are updated by hand, together with their checksum.
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  # renovate: datasource=github-releases depName=helm/helm
+  HELM_VERSION: v4.3.3
+  # The public mirror of ai-factory, where the rules are read.
+  FACTORY_URL: https://github.com/technocomplex-corp/cro-magnon.git
+
+jobs:
+  title:
+    name: Pull request title (commitlint)
+    if: github.event_name == 'pull_request'
+    runs-on: docker
+    timeout-minutes: 10
+    steps:
+      - name: The factory's rules, at the commit the project calls
+        env:
+          FACTORY_REF: ${{ inputs.factory-ref }}
+        run: |
+          git init -q factory
+          git -C factory fetch -q --depth 1 "$FACTORY_URL" "$FACTORY_REF"
+          git -C factory checkout -q FETCH_HEAD
+      - uses: https://github.com/actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --prefix factory/presets/commitlint --ignore-scripts --no-audit --no-fund
+      # Passed through the environment: a crafted title cannot inject shell commands.
+      - name: Lint the title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          printf '%s\n' "$PR_TITLE" | factory/presets/commitlint/node_modules/.bin/commitlint \
+            --config factory/presets/commitlint/index.js --verbose
+
+  secrets:
+    name: Secret scan (gitleaks)
+    runs-on: docker
+    timeout-minutes: 10
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: project
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The factory's rules, at the commit the project calls
+        env:
+          FACTORY_REF: ${{ inputs.factory-ref }}
+        run: |
+          git init -q factory
+          git -C factory fetch -q --depth 1 "$FACTORY_URL" "$FACTORY_REF"
+          git -C factory checkout -q FETCH_HEAD
+      - name: Install gitleaks
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSLo "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+      # As in secret-scan.yaml: nothing in the pull request can silence its own leak.
+      - name: Scan the history
+        run: |
+          rm -f project/.gitleaksignore
+          mkdir -p "$RUNNER_TEMP/no-gitleaksignore"
+          "$RUNNER_TEMP/gitleaks" git --config factory/.github/gitleaks.toml \
+            --gitleaks-ignore-path "$RUNNER_TEMP/no-gitleaksignore" --ignore-gitleaks-allow \
+            --log-opts=HEAD --redact --verbose --exit-code 1 project
+
+  template:
+    name: Template
+    runs-on: docker
+    timeout-minutes: 5
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: project
+          persist-credentials: false
+      - name: The factory's rules, at the commit the project calls
+        env:
+          FACTORY_REF: ${{ inputs.factory-ref }}
+        run: |
+          git init -q factory
+          git -C factory fetch -q --depth 1 "$FACTORY_URL" "$FACTORY_REF"
+          git -C factory checkout -q FETCH_HEAD
+      - name: Check that the project follows the template
+        run: |
+          latest=$(git ls-remote --tags --refs --sort=-v:refname "$FACTORY_URL" 'v*' | sed -n '1s|.*refs/tags/||p')
+          factory/template/check.sh project "$latest"
+
+  chart:
+    name: Chart
+    runs-on: docker
+    timeout-minutes: 10
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install kubeconform
+        run: |
+          curl -fsSLo /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
+      - run: helm lint --strict chart
+      - name: Validate the manifests
+        run: |
+          set -o pipefail
+          helm template test chart --set ingress.host=app.example.com \
+            | kubeconform -strict -ignore-missing-schemas -summary
+
+  # Built with the runner's Docker daemon, not pushed. No build cache: each job gets a new
+  # daemon.
+  image:
+    name: Image
+    if: inputs.image
+    runs-on: docker
+    timeout-minutes: 30
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Docker client
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-cli docker-buildx >/dev/null
+      - name: Build
+        run: docker buildx build --progress plain .
