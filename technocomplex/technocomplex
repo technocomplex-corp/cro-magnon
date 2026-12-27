@@ -85,6 +85,13 @@ Commands:
                        copy into KeePass and shows them once if you ask. --without-backup leaves
                        out the backup's keys (FORGE_BACKUP_*), as forge init does.
   forge-secrets --show Show the values to copy into KeePass, once, then clear the screen.
+  secrets [--replace NAME]...
+                       Store the factory's secrets that you create at a provider: today the
+                       Cloudflare API token of cert-manager (CLOUDFLARE_DNS_API_TOKEN), in the
+                       Infisical project of the platform store, with your own Infisical login.
+                       Prints the page and the permissions to create it, asks it (not shown, Enter
+                       skips it), checks it with Cloudflare's API, then writes it. Asks only what is
+                       missing: --replace CLOUDFLARE asks it again. Never prints a value.
   forge-accounts [--github-only] [--replace NAME]...
                        Issue the forge tokens of Dev, Ops and Renovate (accounts created by the
                        forge-config package) and write them to Infisical (the projects of the
@@ -477,7 +484,8 @@ cmd_install() {
     -- "$tb_env" "$run/ai-factory/technocomplex/scripts/install.sh" "$run/instance" "$run/ai-factory" "$run/scratch"
 }
 
-# The forge's secrets and tokens into Infisical (scripts/forge-secrets.sh, scripts/forge-accounts.sh),
+# The forge's secrets and tokens, and the factory's typed secrets, into Infisical
+# (scripts/forge-secrets.sh, scripts/forge-accounts.sh, scripts/secrets.sh),
 # with the owner's own Infisical login, whose session is kept on this machine (toolbox-env.sh).
 # HOME of the image is /tmp, a tmpfs here: every value stays in memory and goes away with the
 # container. The instance, this clone and the kubeconfig are mounted read-only at fixed paths under
@@ -559,7 +567,7 @@ report() {
 
 cmd_doctor() {
   [ "$#" -eq 0 ] || usage_error "doctor takes no arguments"
-  local docker_cmds="install, status, forge init, forge migrate, forge-secrets, forge-accounts, doctor (config and cluster checks), shell, logout"
+  local docker_cmds="install, status, forge init, forge migrate, forge-secrets, forge-accounts, secrets, doctor (config and cluster checks), shell, logout"
   local docker_ok=0 image_ok=0 out config_ok=0 repo found
   echo "Command: $cmd_dir/technocomplex"
 
@@ -784,7 +792,7 @@ case ${command:-help} in
   update) cmd_update "$@" ;;
   shell) cmd_shell "$@" ;;
   logout) cmd_logout "$@" ;;
-  forge-secrets | forge-accounts) cmd_forge "$command" "$@" ;;
+  forge-secrets | forge-accounts | secrets) cmd_forge "$command" "$@" ;;
   forge)
     case ${1:-} in
       init | secrets | accounts | migrate) name=forge-$1; shift; cmd_forge "$name" "$@" ;;

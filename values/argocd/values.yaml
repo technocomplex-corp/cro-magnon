@@ -43,6 +43,14 @@ configs:
       hs.message = "Ingress created (its address is not checked)"
       return hs
 
+# The instance enables the Ingress and sets its host. With `server.ingress.tls: true`, the host
+# gets a Let's Encrypt certificate from cert-manager, when the instance runs it
+# (docs/certificates.md); without cert-manager, this annotation does nothing.
+server:
+  ingress:
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+
 # SSO is an instance choice: Dex stays off until an instance enables it.
 dex:
   enabled: false

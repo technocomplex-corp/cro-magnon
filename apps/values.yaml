@@ -109,6 +109,36 @@ applications:
     syncOptions:
       - ServerSideApply=true
 
+  # cert-manager: certificates of the factory's host names from Let's Encrypt, so that clients
+  # trust them with no private CA (docs/certificates.md). Off by default: the instance turns it on
+  # with `cluster-issuers` once its DNS provider's token is in its secret store. Its CRDs come
+  # with the chart (values/cert-manager/values.yaml).
+  cert-manager:
+    enabled: false
+    syncWave: -10
+    namespace: cert-manager
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    chart:
+      repoURL: https://charts.jetstack.io
+      name: cert-manager
+      version: v1.21.4
+    # Its CRDs are too large for the annotation of a client-side apply.
+    syncOptions:
+      - ServerSideApply=true
+
+  # The ClusterIssuers of cert-manager (charts/cluster-issuers): Let's Encrypt, staging and
+  # production, with the DNS-01 challenge through Cloudflare's API by default. After cert-manager,
+  # whose CRDs they need; their DNS API token comes from the secret store
+  # (values/cluster-issuers/external-secrets.yaml), in cert-manager's namespace, where cert-manager
+  # reads the Secrets of ClusterIssuers.
+  cluster-issuers:
+    enabled: false
+    externalSecrets: true
+    syncWave: -5
+    namespace: cert-manager
+    path: charts/cluster-issuers
+
   # The ClusterSecretStores of the instance, rendered from its values (see docs/secrets.md).
   # After external-secrets, whose CRDs and webhook they need; before every component that
   # reads a secret from them.

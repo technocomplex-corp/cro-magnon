@@ -110,9 +110,9 @@ Set as Helm parameters on the root application, as above. See
 | `infra.repoURL` | Placeholder | Yes |
 | `infra.targetRevision` | `main` | Optional |
 | `infra.valuesDir` | `values` | Optional |
-| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), and for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)) | Optional, to turn a component on or off |
+| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it ([certificates](certificates.md)) | Optional, to turn a component on or off |
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
-| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`) | Optional, `false` to keep one component on its SOPS Secret |
+| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, the forge's) | Optional, `false` to keep one component on its SOPS Secret |
 | `applications.<name>.pruneOnDisable` | `true` for the stateless and job-only components listed in [turn a component off](#turn-a-component-off) | Optional; `false` to keep a component's resources when it is turned off |
 | `project` | `default` | Optional |
 
@@ -150,6 +150,7 @@ cluster-scoped.
 | `forgejo`, `monitoring` | `false` | Persistent volumes: the forge's data, the metrics and logs |
 | `argocd`, `local-path-provisioner`, `traefik` | `false` | Foundations: Argo CD itself, the volumes of every component, the only way in |
 | `external-secrets`, `secret-stores` | `false` | Foundations: deleting their CRDs or stores deletes or stalls the Secrets of every component |
+| `cert-manager`, `cluster-issuers` | `false` | Foundations: deleting cert-manager's CRDs deletes every certificate, and without the issuers no certificate renews |
 
 A new component follows the same rule; adding it to the list means adding it to the expected
 list of `render.sh` too.

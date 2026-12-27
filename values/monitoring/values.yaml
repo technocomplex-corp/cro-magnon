@@ -63,6 +63,12 @@ grafana:
   # No local administrator is ever created: this value only replaces the random one the chart
   # would generate at each render. People log in through the instance's SSO.
   adminPassword: unused
+  # The instance enables the Ingress and sets its host. Listing that host under `ingress.tls`
+  # too gets it a Let's Encrypt certificate from cert-manager, when the instance runs it
+  # (docs/certificates.md); without cert-manager, this annotation does nothing.
+  ingress:
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
   grafana.ini:
     security:
       disable_initial_admin_creation: true

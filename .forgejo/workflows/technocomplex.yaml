@@ -1,9 +1,9 @@
 name: technocomplex
 
 # Checks the factory command (technocomplex/): shellcheck and hadolint, the command test with
-# stubs of docker, kubectl, helm and sops (no cluster), the forge-secrets, forge-accounts and
-# forge-migrate scripts against a stubbed Infisical and fake Forgejo and GitHub APIs, and the
-# toolbox image, built and run.
+# stubs of docker, kubectl, helm and sops (no cluster), the forge-secrets, forge-accounts,
+# forge-migrate and secrets scripts against a stubbed Infisical and fake Forgejo, GitHub and
+# Cloudflare APIs, and the toolbox image, built and run.
 # No job reaches a cluster.
 
 on:
@@ -78,6 +78,8 @@ jobs:
         run: test/technocomplex/forge-secrets.sh
       - name: forge-accounts writes each token to its project, only what is missing, and prints no value
         run: test/technocomplex/forge-accounts.sh
+      - name: secrets checks the Cloudflare token before writing it, only what is missing, and prints no value
+        run: test/technocomplex/secrets.sh
       - name: forge migrate moves the repositories in order, mirrors them, touches no moved one, and prints no token
         run: test/technocomplex/forge-migrate.sh
 

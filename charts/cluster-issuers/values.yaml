@@ -1,0 +1,31 @@
+# ClusterIssuers of cert-manager (docs/certificates.md). An Ingress asks for a certificate with
+# the annotation `cert-manager.io/cluster-issuer: <name>` and a `tls` entry listing its host.
+
+# ACME account of every issuer below. The e-mail is optional: Let's Encrypt sends no expiry
+# notice any more, and cert-manager renews 30 days before expiry. The account's private key is
+# kept in the Secret `<issuer>-account-key`, created by cert-manager on the first registration.
+acme:
+  email: ""
+
+# One ClusterIssuer per entry; the key is its name. `server` is the ACME directory. `solvers`, when
+# set, replaces the default solvers below for that issuer only, as cert-manager's ACME solvers
+# list, used as is.
+issuers:
+  # Untrusted certificates, with far higher rate limits: to try a new host or solver first.
+  letsencrypt-staging:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+  # Trusted certificates, the default of the factory's Ingresses.
+  letsencrypt-prod:
+    server: https://acme-v02.api.letsencrypt.org/directory
+
+# Default solver of every issuer: the DNS-01 challenge through Cloudflare's API, which needs no
+# inbound connection and works for a host reached only on the LAN or through a tunnel. The token
+# needs Zone: DNS: Edit on the zones it serves, nothing else; it is read from this Secret in
+# cert-manager's namespace (values/cluster-issuers/external-secrets.yaml: store key
+# CLOUDFLARE_DNS_API_TOKEN).
+cloudflare:
+  apiTokenSecret:
+    name: cloudflare-dns-api-token
+    key: api-token
+  # Optional: the DNS zones this solver serves (for example [example.com]). Empty: every zone.
+  dnsZones: []
