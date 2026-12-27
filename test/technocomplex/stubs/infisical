@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Stub of the Infisical CLI for the technocomplex tests. The session is the file
+# $HOME/.infisical/infisical-config.json, which toolbox-env.sh links to the session directory of
+# the host; `secrets get` prints $STUB_STATE/kubeconfig-from-infisical. Every call is logged to
+# $STUB_STATE/infisical.log.
+set -euo pipefail
+printf '%s\n' "$*" >>"$STUB_STATE/infisical.log"
+session=$HOME/.infisical/infisical-config.json
+case "$1 ${2:-}" in
+  'login status') [ -s "$session" ] ;;
+  'login --domain') echo '{"loggedInUser": "owner"}' >"$session" ;;
+  'secrets get') cat "$STUB_STATE/kubeconfig-from-infisical" ;;
+  'logout --all')
+    rm -f "$session"
+    echo "Logged out: revoked its session on the server." ;;
+  *) echo "infisical stub: unexpected: $*" >&2; exit 1 ;;
+esac

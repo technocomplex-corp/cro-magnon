@@ -22,7 +22,7 @@ fail() {
 # Tools the installer may use, without docker: each test picks its docker stub.
 tools="$work/tools"
 mkdir -p "$tools"
-for cmd in bash git ssh mkdir dirname sed grep mktemp chmod mv cat env rm rmdir uname; do
+for cmd in bash git ssh mkdir dirname sed grep mktemp chmod mv cat env rm rmdir uname tail; do
   path=$(command -v "$cmd") || continue
   ln -s "$path" "$tools/$cmd"
 done
@@ -181,6 +181,48 @@ mkdir -p "$work/rel"
 }
 grep -qxF "  file: \"$work/rel/instance/factory.yaml\"" "$work/xdg-rel/technocomplex/config.yaml" || fail "relative instance.file"
 grep -qxF 'kubeconfig: "~/kube"' "$work/xdg-rel/technocomplex/config.yaml" || fail "~ not kept"
+
+echo "==> the kubeconfig in Infisical: a new config file, then one that had a kubeconfig"
+HOME="$home" XDG_CONFIG_HOME="$work/xdg-ks" PATH="$work/docker-ok:$tools" TECHNOCOMPLEX_REPO="$upstream" \
+  /bin/bash "$installer" --kubeconfig-secret-domain https://infisical.example.com \
+  --kubeconfig-secret-project project-1 >"$out" 2>&1 || {
+  cat "$out" >&2
+  fail "the installer failed"
+}
+ks_config="$work/xdg-ks/technocomplex/config.yaml"
+grep -qx 'kubeconfigSecret:' "$ks_config" || fail "no kubeconfigSecret block"
+grep -qx '  projectId: "project-1"' "$ks_config" || fail "projectId"
+if grep -q '^kubeconfig:' "$ks_config"; then fail "a kubeconfig line next to kubeconfigSecret"; fi
+cp "$config" "$work/with-kubeconfig.yaml"
+printf 'kubeconfig: "/x/kube"\n' >>"$config"
+HOME="$home" PATH="$work/docker-ok:$tools" TECHNOCOMPLEX_REPO="$upstream" /bin/bash "$installer" \
+  --kubeconfig-secret-domain https://infisical.example.com --kubeconfig-secret-project project-2 \
+  --kubeconfig-secret-environment dev >"$out" 2>&1 || {
+  cat "$out" >&2
+  fail "the update with the kubeconfig-secret options failed"
+}
+grep -qF "kubeconfigSecret added" "$out" || fail "no message about the added block"
+grep -qx '# kubeconfig (replaced by kubeconfigSecret below): "/x/kube"' "$config" || fail "the kubeconfig line was not commented out"
+grep -qx '  environment: "dev"' "$config" || fail "environment"
+if command -v yq >/dev/null 2>&1; then
+  [ "$(yq eval '.kubeconfigSecret.projectId' "$config")" = project-2 ] || fail "config: not valid YAML"
+fi
+cp "$config" "$work/after-ks.yaml"
+HOME="$home" PATH="$work/docker-ok:$tools" TECHNOCOMPLEX_REPO="$upstream" /bin/bash "$installer" \
+  --kubeconfig-secret-domain https://infisical.example.com --kubeconfig-secret-project project-3 >"$out" 2>&1 \
+  || fail "the second update failed"
+grep -qF "already has a kubeconfigSecret block" "$out" || fail "no warning about the existing block"
+cmp -s "$config" "$work/after-ks.yaml" || fail "an existing kubeconfigSecret block was changed"
+# A config file without a line break at its end: the block starts on a line of its own.
+printf 'context: "prod"' >"$config"
+HOME="$home" PATH="$work/docker-ok:$tools" TECHNOCOMPLEX_REPO="$upstream" /bin/bash "$installer" \
+  --kubeconfig-secret-domain https://infisical.example.com --kubeconfig-secret-project project-4 >"$out" 2>&1 \
+  || fail "the update of a config file without a final line break failed"
+grep -qx 'context: "prod"' "$config" || fail "the block was glued to the last line: $(cat "$config")"
+cp "$work/with-kubeconfig.yaml" "$config"
+expect_failure "needs --kubeconfig-secret-domain" docker-ok --kubeconfig-secret-project p
+expect_failure "need --kubeconfig-secret-project" docker-ok --kubeconfig-secret-domain https://infisical.example.com
+expect_failure "not both" docker-ok --kubeconfig /k --kubeconfig-secret-domain https://i.example.com --kubeconfig-secret-project p
 
 echo "==> local changes are kept"
 echo local >"$clone/VERSION"

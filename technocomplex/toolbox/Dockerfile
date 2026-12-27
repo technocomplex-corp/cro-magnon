@@ -3,7 +3,8 @@
 # directory, so any change here triggers a rebuild.
 #
 # Versions are tracked by Renovate: base images by digest, ARGs through their `# renovate:`
-# annotation. kubectl, helm and yq serve install, doctor and shell; git fetches ai-factory at
+# annotation. kubectl, helm and yq serve install, doctor and shell; the Infisical CLI,
+# openssl and python3 (of the base image) serve forge-secrets and forge-accounts; git fetches ai-factory at
 # the version the instance pins; sops and age decrypt the bootstrap secrets of an instance that
 # still keeps them in SOPS, until SOPS is retired (step 5 of the migration to the three layers,
 # docs/product-spec.md).
@@ -37,6 +38,8 @@ ARG HELM_VERSION=v4.3.3
 ARG SOPS_VERSION=v3.13.3
 # renovate: datasource=github-releases depName=mikefarah/yq
 ARG YQ_VERSION=v4.55.1
+# renovate: datasource=github-releases depName=Infisical/cli
+ARG INFISICAL_VERSION=v0.45.14
 
 # Packages of the pinned Debian base image; the image digest fixes their versions.
 # hadolint ignore=DL3008
@@ -79,6 +82,15 @@ RUN TARGETARCH="${TARGETARCH:-$(dpkg --print-architecture)}" \
  && test -n "${column}" \
  && awk -v f="${file}" -v c="${column}" '$1 == f { print $c "  " f }' yq.checksums | sha256sum -c - \
  && install -m 0755 "${file}" /usr/local/bin/yq \
+ \
+ && version="${INFISICAL_VERSION#v}" \
+ && base="https://github.com/Infisical/cli/releases/download/${INFISICAL_VERSION}" \
+ && file="cli_${version}_linux_${TARGETARCH}.tar.gz" \
+ && fetch "${file}" "${base}/${file}" \
+ && fetch infisical.checksums.txt "${base}/checksums.txt" \
+ && grep " ${file}\$" infisical.checksums.txt | sha256sum -c - \
+ && tar -xzf "${file}" infisical \
+ && install -m 0755 infisical /usr/local/bin/infisical \
  \
  && cd / && rm -rf "${tmp}"
 

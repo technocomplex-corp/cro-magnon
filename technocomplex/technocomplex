@@ -54,8 +54,41 @@ Commands:
                        --wait-timeout 0 does not wait).
   update               Update this command (git pull --ff-only of its ai-factory clone; refuses
                        on local changes or a divergence), then rebuild the toolbox if it changed.
+  status               The state of the factory and of its forge, in a few lines: the Kubernetes
+                       API, the Argo CD Applications, the forge's Applications, its runner, when
+                       the accounts were last applied; the backup is not set up for now. Reads
+                       only. Exits non-zero when an Application is not Synced and Healthy.
+  forge init [--timeout SECONDS]
+                       Bring the forge from turned on to running with its secrets and tokens, in
+                       one guided run; each step is skipped when already done: the forge's
+                       secrets (forge-secrets --without-backup), the forge's Applications Synced
+                       and Healthy, the accounts' tokens (forge-accounts, once the accounts are
+                       on). Ends with a short summary and the one next action. No backup for now.
+  forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]
+                       Generate the forge's secrets and write them to the Infisical project of the
+                       platform store (the instance's values/secret-stores/values.yaml), with your
+                       own Infisical login; asks only for the R2 bucket and its token (Enter skips
+                       them for now). Writes only the keys that are missing: --replace NAME writes
+                       one again (a key, BUILDKIT or R2). Never prints a value; tells which ones to
+                       copy into KeePass and shows them once if you ask. --without-backup leaves
+                       out the backup's keys (FORGE_BACKUP_*), as forge init does.
+  forge-secrets --show Show the values to copy into KeePass, once, then clear the screen.
+  forge-accounts [--replace NAME]...
+                       Issue the forge tokens of Dev, Ops and Renovate (accounts created by the
+                       forge-config package) and write them to Infisical (the projects of the
+                       instance's values/forge-config/tokens.yaml, and platform), with your own
+                       Infisical login; reaches Forgejo's API with kubectl port-forward (the
+                       kubeconfig and context of the configuration). Asks for the GitHub tokens of
+                       the mirrors and of Renovate (Enter skips them). Writes only what is missing:
+                       --replace NAME issues or asks one again (dev, ops, renovate, MIRROR,
+                       RENOVATE_GITHUB). Never prints a value.
   shell [CMD...]       Open a shell in the toolbox, or run CMD in it (debugging). The current
-                       directory is mounted read-write, the kubeconfig read-only.
+                       directory is mounted read-write (at its own path, or at
+                       /run/technocomplex/work when it is under /tmp), the kubeconfig read-only
+                       (or read from Infisical, see kubeconfigSecret below; a failure to read it
+                       is only a warning here).
+  logout               End the Infisical session kept on this machine: revoked on the server when
+                       it can be, and its directory removed.
 
 Options, before or after the command (for shell, before it only). An option wins over the
 config file, and the config file over the defaults:
@@ -69,7 +102,19 @@ config file, and the config file over the defaults:
                        Instance repository to clone when there is no local clone; repeat it to
                        give fallbacks, tried in order (config: instance.repositories).
   --kubeconfig PATH    The kubeconfig of the cluster (config: kubeconfig; default: the first
-                       file of \$KUBECONFIG, else ~/.kube/config).
+                       file of \$KUBECONFIG, else ~/.kube/config). It wins over kubeconfigSecret.
+  --kubeconfig-secret-project ID
+                       Read the kubeconfig from this Infisical project instead of a file, with
+                       your own Infisical login, kept on this machine
+                       (\${XDG_STATE_HOME:-~/.local/state}/technocomplex/infisical) between runs
+                       (config: kubeconfigSecret.projectId). The kubeconfig stays in memory.
+  --kubeconfig-secret-domain URL
+                       The Infisical instance of that project (config: kubeconfigSecret.domain).
+  --kubeconfig-secret-environment SLUG
+                       Its environment (config: kubeconfigSecret.environment; default: prod).
+  --kubeconfig-secret-key NAME
+                       The secret that holds the kubeconfig (config: kubeconfigSecret.key;
+                       default: KUBECONFIG).
   --context NAME       The kubeconfig context (config: context; default: its current context).
   -h, --help           Show this help.
 
@@ -167,9 +212,15 @@ mount_ro() { printf 'type=bind,src=%s,dst=%s,readonly' "$1" "$1"; }
 # (instance_file, instance_repositories, kubeconfig, context).
 opt_config='' opt_instance_file='' opt_kubeconfig='' opt_context=''
 opt_repositories=() opt_repositories_set=0
+opt_ks_project='' opt_ks_domain='' opt_ks_environment='' opt_ks_key=''
 cfg_file='' cfg_instance_file='' cfg_kubeconfig='' cfg_context='' cfg_repositories=()
+cfg_ks_project='' cfg_ks_domain='' cfg_ks_environment='' cfg_ks_key=''
 instance_file='' kubeconfig='' context='' instance_repositories=()
+# Where the kubeconfig comes from: file (kubeconfig) or infisical (the ks_* project).
+kube_source=file ks_project='' ks_domain='' ks_environment='' ks_key=''
 config_loaded=0
+# Where the toolbox sees this clone and the other mounts that are not at their host path.
+run=/run/technocomplex
 
 # A path given by the user: `~` expanded; relative paths resolved against BASE.
 resolve_path() {
@@ -203,16 +254,17 @@ load_config_file() {
   case $top in
     '!!null') return 0 ;;
     '!!map') ;;
-    *) fail "invalid config file $file: the top level must be a map of keys (instance, kubeconfig, context)" ;;
+    *) fail "invalid config file $file: the top level must be a map of keys (instance, kubeconfig, kubeconfigSecret, context)" ;;
   esac
   while IFS=$'\t' read -r path tag value; do
     [ "$tag" != '!!null' ] || continue
     case $path in
       instance.file | kubeconfig | context) ;;
+      kubeconfigSecret.projectId | kubeconfigSecret.domain | kubeconfigSecret.environment | kubeconfigSecret.key) ;;
       instance.repositories.*)
         [[ $path =~ ^instance\.repositories\.[0-9]+$ ]] \
           || fail "invalid config file $file: unknown key or wrong type: $path (instance.repositories is a list of strings)" ;;
-      *) fail "invalid config file $file: unknown key or wrong type: $path (keys: instance.file, instance.repositories, kubeconfig, context)" ;;
+      *) fail "invalid config file $file: unknown key or wrong type: $path (keys: instance.file, instance.repositories, kubeconfig, kubeconfigSecret.projectId, kubeconfigSecret.domain, kubeconfigSecret.environment, kubeconfigSecret.key, context)" ;;
     esac
     [ "$tag" = '!!str' ] || fail "invalid config file $file: $path must be a string"
     case $path in
@@ -220,8 +272,15 @@ load_config_file() {
       instance.repositories.*) cfg_repositories+=("$value") ;;
       kubeconfig) cfg_kubeconfig=$(resolve_path "$value" "$dir") ;;
       context) cfg_context=$value ;;
+      kubeconfigSecret.projectId) cfg_ks_project=$value ;;
+      kubeconfigSecret.domain) cfg_ks_domain=$value ;;
+      kubeconfigSecret.environment) cfg_ks_environment=$value ;;
+      kubeconfigSecret.key) cfg_ks_key=$value ;;
     esac
   done < <(tail -n +2 <<<"$out")
+  if [ -n "$cfg_kubeconfig" ] && [ -n "$cfg_ks_project" ]; then
+    fail "invalid config file $file: set kubeconfig (a file) or kubeconfigSecret (Infisical), not both"
+  fi
 }
 
 # Resolve every parameter: option, then config file, then default. The config file is read
@@ -242,7 +301,17 @@ load_config() {
     instance_repositories=("${cfg_repositories[@]}")
   fi
   kubeconfig=${opt_kubeconfig:+$(resolve_path "$opt_kubeconfig" "$PWD")}
-  kubeconfig=${kubeconfig:-$cfg_kubeconfig}
+  ks_project=${opt_ks_project:-$cfg_ks_project}
+  ks_domain=${opt_ks_domain:-$cfg_ks_domain}
+  ks_environment=${opt_ks_environment:-${cfg_ks_environment:-prod}}
+  ks_key=${opt_ks_key:-${cfg_ks_key:-KUBECONFIG}}
+  # --kubeconfig wins over kubeconfigSecret, which wins over a kubeconfig of the config file.
+  if [ -z "$kubeconfig" ] && [ -n "$ks_project" ]; then
+    kube_source=infisical
+    [ -n "$ks_domain" ] || fail "kubeconfigSecret.projectId is set without kubeconfigSecret.domain (the Infisical instance)"
+    kubeconfig="Infisical project $ks_project ($ks_environment, $ks_key)"
+  fi
+  [ "$kube_source" = infisical ] || kubeconfig=${kubeconfig:-$cfg_kubeconfig}
   if [ -z "$kubeconfig" ]; then
     if [ -n "${KUBECONFIG:-}" ]; then
       kubeconfig=$(resolve_path "${KUBECONFIG%%:*}" "$PWD")
@@ -253,11 +322,62 @@ load_config() {
   context=${opt_context:-$cfg_context}
 }
 
-# Docker options that give the toolbox the kubeconfig and the context.
-kube_opts=()
-set_kube_opts() {
-  kube_opts=(--mount "$(mount_ro "$kubeconfig")" --env "KUBECONFIG=$kubeconfig")
-  [ -z "$context" ] || kube_opts+=(--env "TECHNOCOMPLEX_CONTEXT=$context")
+# Whether the cluster's kubeconfig can be given to the toolbox: a readable file, or Infisical.
+kube_available() {
+  [ "$kube_source" = infisical ] || { [ -f "$kubeconfig" ] && [ -r "$kubeconfig" ]; }
+}
+
+# The directory of the owner's Infisical session on this machine (mode 0700, owned by the calling
+# user, not a link), created when missing; printed.
+session_dir() {
+  local dir=${XDG_STATE_HOME:-}
+  case $dir in /?*) ;; *) dir=$HOME/.local/state ;; esac
+  dir=${dir%/}/technocomplex/infisical
+  case $dir in
+    *,*) fail "the Infisical session directory has a comma, which a Docker mount cannot take: $dir" ;;
+  esac
+  (umask 077 && mkdir -p -- "$dir")
+  if [ -L "$dir" ] || [ ! -d "$dir" ] || [ ! -O "$dir" ]; then
+    fail "$dir must be a directory owned by $(id -un), not a link"
+  fi
+  chmod 700 -- "$dir"
+  printf '%s' "$dir"
+}
+
+# Docker options of a toolbox run through scripts/toolbox-env.sh (tb_env, its path in the
+# toolbox), in tb_opts: this clone read-only at $run/ai-factory, /tmp (HOME) on a tmpfs; with
+# `session`, the owner's Infisical session; with `kube`, the kubeconfig (a file read-only at
+# $run/kubeconfig, or the Infisical project to read it from, with the session) and the context.
+tb_opts=()
+tb_env=$run/ai-factory/technocomplex/scripts/toolbox-env.sh
+toolbox_opts() {
+  local want session=''
+  # shellcheck disable=SC2054 # Commas inside docker options, not between elements.
+  tb_opts=(
+    --mount "type=bind,src=$repo_root,dst=$run/ai-factory,readonly"
+    --tmpfs /tmp:rw,nosuid,nodev,size=64m,mode=1777
+  )
+  for want in "$@"; do
+    case $want in
+      session) session=1 ;;
+      kube)
+        if [ "$kube_source" = infisical ]; then
+          session=1
+          tb_opts+=(
+            --env "TECHNOCOMPLEX_KUBECONFIG_PROJECT=$ks_project"
+            --env "TECHNOCOMPLEX_KUBECONFIG_DOMAIN=$ks_domain"
+            --env "TECHNOCOMPLEX_KUBECONFIG_ENVIRONMENT=$ks_environment"
+            --env "TECHNOCOMPLEX_KUBECONFIG_KEY=$ks_key"
+          )
+        else
+          tb_opts+=(--mount "type=bind,src=$kubeconfig,dst=$run/kubeconfig,readonly" --env "KUBECONFIG=$run/kubeconfig")
+        fi
+        [ -z "$context" ] || tb_opts+=(--env "TECHNOCOMPLEX_CONTEXT=$context") ;;
+    esac
+  done
+  if [ -n "$session" ]; then
+    tb_opts+=(--mount "type=bind,src=$(session_dir),dst=$run/infisical-session" --env "INFISICAL_SESSION_DIR=$run/infisical-session")
+  fi
 }
 
 # The instance repository: the root of the local clone that holds instance.file, or a fresh
@@ -298,13 +418,16 @@ find_instance() {
 cmd_shell() {
   load_config
   require_docker
-  local opts=(--mount "type=bind,src=$PWD,dst=$PWD" --workdir "$PWD")
-  if [ -f "$kubeconfig" ]; then
-    set_kube_opts
-    opts+=("${kube_opts[@]}")
-  fi
+  local dir=$PWD
+  # The toolbox's /tmp is its own tmpfs: a current directory under /tmp is mounted elsewhere.
+  case $PWD in
+    /tmp | /tmp/*) dir=$run/work ;;
+  esac
+  if kube_available; then toolbox_opts kube; else toolbox_opts; fi
   [ "$#" -gt 0 ] || set -- bash
-  run_toolbox "${opts[@]}" -- "$@"
+  # A kubeconfig of Infisical that cannot be read is no error here: the shell may not need it.
+  run_toolbox "${tb_opts[@]}" --env TECHNOCOMPLEX_KUBECONFIG_OPTIONAL=1 \
+    --mount "type=bind,src=$PWD,dst=$dir" --workdir "$dir" -- "$tb_env" "$@"
 }
 
 cmd_install() {
@@ -322,26 +445,90 @@ cmd_install() {
   [[ $wait_timeout =~ ^[0-9]+$ ]] || usage_error "--wait-timeout takes a number of seconds"
   load_config
   require_docker
-  if [ ! -f "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; then
-    fail "cannot read the kubeconfig $kubeconfig"
-  fi
+  kube_available || fail "cannot read the kubeconfig $kubeconfig"
   work=$(mktemp -d)
   # shellcheck disable=SC2064 # $work is expanded now, on purpose.
   trap "rm -rf '$work'" EXIT
   find_instance "$work"
-  set_kube_opts
-  # The instance and this clone read-only; a private scratch directory for the toolbox.
+  toolbox_opts kube
+  # The instance read-only; a private scratch directory for the toolbox.
   mkdir "$work/scratch"
   run_toolbox \
     --interactive \
-    --mount "$(mount_ro "$instance_dir")" \
-    --mount "$(mount_ro "$repo_root")" \
-    --mount "type=bind,src=$work/scratch,dst=$work/scratch" \
-    "${kube_opts[@]}" \
+    "${tb_opts[@]}" \
+    --mount "type=bind,src=$instance_dir,dst=$run/instance,readonly" \
+    --mount "type=bind,src=$work/scratch,dst=$run/scratch" \
     --env "TECHNOCOMPLEX_DRY_RUN=$dry_run" \
     --env "TECHNOCOMPLEX_WAIT_TIMEOUT=$wait_timeout" \
-    --workdir "$work/scratch" \
-    -- "$cmd_dir/scripts/install.sh" "$instance_dir" "$repo_root" "$work/scratch"
+    --workdir "$run/scratch" \
+    -- "$tb_env" "$run/ai-factory/technocomplex/scripts/install.sh" "$run/instance" "$run/ai-factory" "$run/scratch"
+}
+
+# The forge's secrets and tokens into Infisical (scripts/forge-secrets.sh, scripts/forge-accounts.sh),
+# with the owner's own Infisical login, whose session is kept on this machine (toolbox-env.sh).
+# HOME of the image is /tmp, a tmpfs here: every value stays in memory and goes away with the
+# container. The instance, this clone and the kubeconfig are mounted read-only at fixed paths under
+# /run/technocomplex, so that the tmpfs never hides one of them. The browser login of the
+# Infisical CLI answers on 127.0.0.1 (host network).
+cmd_forge() {
+  local name=$1 work
+  shift
+  case ${1:-} in
+    -h | --help) usage; return 0 ;;
+  esac
+  load_config
+  require_docker
+  work=$(mktemp -d)
+  # shellcheck disable=SC2064 # $work is expanded now, on purpose.
+  trap "rm -rf '$work'" EXIT
+  find_instance "$work"
+  case $name in
+    forge-init)
+      kube_available || fail "cannot read the kubeconfig $kubeconfig: forge init needs the cluster"
+      toolbox_opts session kube ;;
+    forge-accounts)
+      if kube_available; then
+        toolbox_opts session kube
+      else
+        toolbox_opts session
+        echo "No readable kubeconfig at $kubeconfig: only the GitHub tokens can be written (see --kubeconfig)." >&2
+      fi ;;
+    *) toolbox_opts session ;;
+  esac
+  run_toolbox --interactive "${tb_opts[@]}" \
+    --mount "type=bind,src=$instance_dir,dst=$run/instance,readonly" \
+    -- "$tb_env" "$run/ai-factory/technocomplex/scripts/$name.sh" "$run/instance" "$run/ai-factory" "$@"
+}
+
+# The state of the factory and of its forge, in a few lines (scripts/status.sh). Reads only.
+cmd_status() {
+  [ "$#" -eq 0 ] || usage_error "status takes no arguments"
+  load_config
+  require_docker
+  kube_available || fail "cannot read the kubeconfig $kubeconfig"
+  toolbox_opts kube
+  run_toolbox "${tb_opts[@]}" -- "$tb_env" "$run/ai-factory/technocomplex/scripts/status.sh"
+}
+
+# End the owner's Infisical session kept on this machine: revoked on the server when it can be
+# (the toolbox and Infisical reachable), its directory removed in any case.
+cmd_logout() {
+  [ "$#" -eq 0 ] || usage_error "logout takes no arguments"
+  local dir=${XDG_STATE_HOME:-}
+  case $dir in /?*) ;; *) dir=$HOME/.local/state ;; esac
+  dir=${dir%/}/technocomplex/infisical
+  if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+    echo "No Infisical session on this machine ($dir)."
+    return 0
+  fi
+  if [ -d "$dir" ] && [ ! -L "$dir" ] && [ -s "$dir/infisical-config.json" ] \
+    && command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    toolbox_opts session
+    run_toolbox "${tb_opts[@]}" -- "$tb_env" --logout </dev/null \
+      || echo "warning: not revoked on the server; the local session is removed anyway." >&2
+  fi
+  rm -rf -- "$dir"
+  echo "Removed the Infisical session of this machine ($dir)."
 }
 
 # --- doctor ---------------------------------------------------------------------------------
@@ -359,7 +546,7 @@ report() {
 
 cmd_doctor() {
   [ "$#" -eq 0 ] || usage_error "doctor takes no arguments"
-  local docker_cmds="install, doctor (config and cluster checks), shell"
+  local docker_cmds="install, status, forge init, forge-secrets, forge-accounts, doctor (config and cluster checks), shell, logout"
   local docker_ok=0 image_ok=0 out config_ok=0 repo found
   echo "Command: $cmd_dir/technocomplex"
 
@@ -444,19 +631,25 @@ docker group. technocomplex never installs anything on the host."
         "Set one in the config file, or give --instance-file or --instance-repository."
     fi
 
-    if [ ! -f "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; then
+    if ! kube_available; then
       report FAIL "kubeconfig $kubeconfig not readable" "install" \
-        "Get it from the cluster layer (whatever created the cluster), or give --kubeconfig."
+        "Get it from the cluster layer (whatever created the cluster), or give --kubeconfig, or set
+kubeconfigSecret to read it from Infisical."
     else
-      set_kube_opts
+      toolbox_opts kube
+      kube_infisical_hint=''
+      if [ "$kube_source" = infisical ]; then
+        kube_infisical_hint=$'\nFrom Infisical: log in once in a terminal (technocomplex shell true), or give --kubeconfig.'
+      fi
       # shellcheck disable=SC2016 # Expanded in the toolbox.
-      if out=$(run_toolbox "${kube_opts[@]}" -- bash -c \
+      if out=$(run_toolbox "${tb_opts[@]}" -- "$tb_env" bash -c \
         'kubectl ${TECHNOCOMPLEX_CONTEXT:+--context "$TECHNOCOMPLEX_CONTEXT"} --request-timeout 10s get --raw /readyz' 2>&1 </dev/null); then
         report ok "Kubernetes API answers (kubeconfig $kubeconfig${context:+, context $context})" "install"
       else
         report FAIL "Kubernetes API does not answer (kubeconfig $kubeconfig${context:+, context $context})" "install" \
           "$(tail -n 3 <<<"$out")
-Check the context, and that this machine is on the LAN or the VPN of the cluster."
+Check the context, and that this machine is on the LAN or the VPN of the cluster.${ks_project:+
+}${kube_infisical_hint}"
       fi
     fi
   fi
@@ -533,11 +726,15 @@ parse_args() {
     fi
     case $1 in
       -h | --help) usage; exit 0 ;;
-      --config | --instance-file | --instance-repository | --kubeconfig | --context)
+      --config | --instance-file | --instance-repository | --kubeconfig | --context | \
+        --kubeconfig-secret-project | --kubeconfig-secret-domain | --kubeconfig-secret-environment | \
+        --kubeconfig-secret-key)
         if [ "$#" -lt 2 ] || [ -z "$2" ]; then usage_error "$1 needs a value"; fi
         name=$1 value=$2
         shift 2 ;;
-      --config=* | --instance-file=* | --instance-repository=* | --kubeconfig=* | --context=*)
+      --config=* | --instance-file=* | --instance-repository=* | --kubeconfig=* | --context=* | \
+        --kubeconfig-secret-project=* | --kubeconfig-secret-domain=* | --kubeconfig-secret-environment=* | \
+        --kubeconfig-secret-key=*)
         name=${1%%=*} value=${1#*=}
         [ -n "$value" ] || usage_error "$name needs a value"
         shift ;;
@@ -557,6 +754,10 @@ parse_args() {
       --instance-repository) opt_repositories+=("$value"); opt_repositories_set=1 ;;
       --kubeconfig) opt_kubeconfig=$value ;;
       --context) opt_context=$value ;;
+      --kubeconfig-secret-project) opt_ks_project=$value ;;
+      --kubeconfig-secret-domain) opt_ks_domain=$value ;;
+      --kubeconfig-secret-environment) opt_ks_environment=$value ;;
+      --kubeconfig-secret-key) opt_ks_key=$value ;;
     esac
   done
 }
@@ -569,6 +770,14 @@ case ${command:-help} in
   install) cmd_install "$@" ;;
   update) cmd_update "$@" ;;
   shell) cmd_shell "$@" ;;
+  logout) cmd_logout "$@" ;;
+  forge-secrets | forge-accounts) cmd_forge "$command" "$@" ;;
+  forge)
+    case ${1:-} in
+      init | secrets | accounts) name=forge-$1; shift; cmd_forge "$name" "$@" ;;
+      *) usage_error "forge takes init, secrets or accounts" ;;
+    esac ;;
+  status) cmd_status "$@" ;;
   vm | cluster | check)
     echo "error: technocomplex manages the factory only: the cluster is created outside the factory
 (for the owner's installation, by the justfile of its cluster repository). Nothing was done." >&2

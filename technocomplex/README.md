@@ -9,6 +9,11 @@ commands, and the [product specification](../docs/product-spec.md#the-factory-co
 | --- | --- |
 | [`technocomplex`](technocomplex) | The command (bash 4.4 or later). It runs every tool in the toolbox |
 | [`scripts/install.sh`](scripts/install.sh) | `technocomplex install`, run in the toolbox |
+| [`scripts/toolbox-env.sh`](scripts/toolbox-env.sh) | The environment of a toolbox run: the owner's Infisical session kept on the machine, the kubeconfig read from Infisical; `technocomplex logout` |
+| [`scripts/status.sh`](scripts/status.sh) | `technocomplex status`, run in the toolbox |
+| [`scripts/forge-init.sh`](scripts/forge-init.sh) | `technocomplex forge init`, run in the toolbox |
+| [`scripts/forge-secrets.sh`](scripts/forge-secrets.sh) | `technocomplex forge-secrets`, run in the toolbox |
+| [`scripts/forge-accounts.sh`](scripts/forge-accounts.sh) | `technocomplex forge-accounts`, run in the toolbox |
 | [`toolbox/Dockerfile`](toolbox/Dockerfile) | The toolbox image, built locally, tagged with a hash of `toolbox/` |
 
 It is generic: nothing in it names an installation. Tested by

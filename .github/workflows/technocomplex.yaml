@@ -1,7 +1,8 @@
 name: technocomplex
 
 # Checks the factory command (technocomplex/): shellcheck and hadolint, the command test with
-# stubs of docker, kubectl, helm and sops (no cluster), and the toolbox image, built and run.
+# stubs of docker, kubectl, helm and sops (no cluster), the forge-secrets and forge-accounts
+# scripts against a stubbed Infisical and a fake Forgejo API, and the toolbox image, built and run.
 # No job reaches a cluster.
 
 on:
@@ -9,6 +10,7 @@ on:
     paths:
       - technocomplex/**
       - test/technocomplex/**
+      - scripts/forge/**
       - apps/**
       - bootstrap/root-app.yaml
       - .github/workflows/technocomplex.yaml
@@ -17,6 +19,7 @@ on:
     paths:
       - technocomplex/**
       - test/technocomplex/**
+      - scripts/forge/**
       - apps/**
       - bootstrap/root-app.yaml
       - .github/workflows/technocomplex.yaml
@@ -65,6 +68,13 @@ jobs:
       # git, yq (v4), kubectl and helm are preinstalled on the Ubuntu runner image; the test uses
       # kubectl only for `kustomize` and helm only for `template`.
       - run: test/technocomplex/command.sh
+      # openssl and python3 are preinstalled too.
+      - name: forge init skips what is done and ends with the next action; status in a few lines
+        run: test/technocomplex/forge-init.sh
+      - name: forge-secrets writes only what is missing, and prints no value
+        run: test/technocomplex/forge-secrets.sh
+      - name: forge-accounts writes each token to its project, only what is missing, and prints no value
+        run: test/technocomplex/forge-accounts.sh
 
   toolbox:
     name: Toolbox image builds and runs
@@ -85,6 +95,9 @@ jobs:
             git --version
             sops --version
             age --version
+            infisical --version
+            openssl version
+            python3 --version
           '
       - name: doctor reports every item and fails without a configuration
         run: |
