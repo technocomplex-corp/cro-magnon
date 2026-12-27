@@ -41,8 +41,8 @@ deletes those resources too (docs/values-contract.md#turn-a-component-off).
 {{- if not $.Values.externalSecrets.enabled }}
 {{- fail (printf "applications.%s: sso needs externalSecrets.enabled: its client comes from the secret store" $name) }}
 {{- end }}
-{{- if not $.Values.sso.cloudflareAccess.teamDomain }}
-{{- fail (printf "applications.%s: sso needs sso.cloudflareAccess.teamDomain" $name) }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.cloudflareaccess\\.com$" (toString $.Values.sso.cloudflareAccess.teamDomain)) }}
+{{- fail (printf "applications.%s: sso needs sso.cloudflareAccess.teamDomain, the team domain <team>.cloudflareaccess.com" $name) }}
 {{- end }}
 {{- end }}
 ---

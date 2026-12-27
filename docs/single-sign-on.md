@@ -56,7 +56,13 @@ it, at each start of the pod.
   owner's own account, or the local admin's); afterwards the link is the login, with that
   account's rights.
 - **Changes**: External Secrets reads the store every hour, and Forgejo applies its source at
-  start: after a new client, restart it, `kubectl -n forgejo rollout restart deployment forgejo`.
+  start only. After a new client in the store, read it at once, wait for the Secret, then restart
+  Forgejo:
+  `kubectl -n forgejo annotate externalsecret forgejo-oidc force-sync="$(date +%s)" --overwrite`,
+  then `kubectl -n forgejo rollout restart deployment forgejo`.
+- **Lists**: `deployment.env` and `gitea.oauth` of `sso.yaml` are lists, which Helm replaces
+  rather than merges: an instance that sets either in its own values must repeat the entries of
+  `sso.yaml`.
 
 ### Turn it on in an instance
 
@@ -69,6 +75,16 @@ it, at each start of the pod.
    `gitea.config.server.ROOT_URL`, which the instance already sets.
 4. Log in through Cloudflare Access and link the identity to the owner's account, then try the
    [break-glass](#break-glass) login once.
+
+### Turn it off
+
+Setting `applications.forgejo.sso` back to `false` removes the Secret and the settings, but
+Forgejo keeps the authentication source in its database, with the client it stored, and its
+button on the sign-in page. Delete it too, with the local admin: **Site administration** >
+**Identity & access** > **Authentication sources** > `cloudflare-access` > **Delete**, or
+`kubectl -n forgejo exec deployment/forgejo -c forgejo -- forgejo admin auth list`, then
+`forgejo admin auth delete --id <ID>`. To cut a leaked client at once, delete the Cloudflare
+Access application first.
 
 ## Argo CD and Grafana
 
@@ -90,7 +106,7 @@ configs:
     scopes: "[sub]"                   # policies name people by Cloudflare Access user ID
     policy.default: ""
     policy.csv: |
-      g, <owner's user ID>, role:admin
+      g, <owner-user-id>, role:admin
 ```
 
 ```yaml
@@ -109,7 +125,7 @@ grafana:
       auth_url: https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client ID>/authorization
       token_url: https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client ID>/token
       api_url: https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/<client ID>/userinfo
-      role_attribute_path: "sub == '<owner's user ID>' && 'GrafanaAdmin' || ''"
+      role_attribute_path: "sub == '<owner-user-id>' && 'GrafanaAdmin' || ''"
       role_attribute_strict: true
       allow_assign_grafana_admin: true
 ```

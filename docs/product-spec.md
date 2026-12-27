@@ -238,9 +238,10 @@ mirror:
   github: example-org        # GitHub organization that receives the mirrors
 backup:
   bucket: example-forge-backup   # off-site bucket of the forge dump (R2 by default)
-sso:                         # single sign-on through Cloudflare Access (Proposed fields)
-  teamDomain: example.cloudflareaccess.com   # Zero Trust team domain; each tool's client is in Infisical
-  tools: [argocd, grafana, forgejo]          # the tools that use it, each with its own client
+sso:                         # single sign-on through Cloudflare Access (Proposed fields); each
+                             # tool turns it on in its package, its client in Infisical
+  cloudflareAccess:
+    teamDomain: example.cloudflareaccess.com   # Zero Trust team domain
   admin: <subject>           # Cloudflare Access user ID of the owner, given the admin role in each tool
 ```
 
@@ -693,11 +694,12 @@ turn it on: [single-sign-on.md](single-sign-on.md).
   claim, `sso.admin` of `factory.yaml`), and no role to anyone else (**Proposed**). Forgejo,
   whose registration stays off, links the identity to an existing account at the first login.
 - **Break-glass**: each tool keeps its local admin login for when Cloudflare Access or the store
-  is down, documented in [single-sign-on.md](single-sign-on.md#break-glass): Argo CD's
-  `argocd admin dashboard` with the cluster's kubeconfig, Forgejo's local admin, whose
-  credentials are in the secret store with a copy in the owner's password manager, and, for
-  Grafana, which has no local account, the built-in UIs of VictoriaMetrics and VictoriaLogs
-  through the kubeconfig. Each use needs the kubeconfig and is recorded in an incident issue.
+  is down (**Decided**, owner, 2026-12-28; how, per tool, **Proposed**), documented in
+  [single-sign-on.md](single-sign-on.md#break-glass): Argo CD's `argocd admin dashboard` with the
+  cluster's kubeconfig, Forgejo's local admin, whose credentials are in the secret store with a
+  copy in the owner's password manager, and, for Grafana, which has no local account, the
+  built-in UIs of VictoriaMetrics and VictoriaLogs through the kubeconfig. Each use is recorded
+  in an incident issue.
 - **Where it stands**: Argo CD and Grafana already have their Cloudflare Access applications,
   configured in the instance's values, their client secrets in SOPS until step 5 of the
   [migration](#migration-to-the-three-layers) moves them to the store; Forgejo's comes from the

@@ -10,8 +10,13 @@
 # Forgejo asks to link it to an existing account, with that account's password; afterwards, the
 # link is the login. The local admin keeps its password login for break-glass
 # (docs/single-sign-on.md#break-glass).
+#
+# Turning `sso` off removes the Secret, not the source, which stays in Forgejo's database with
+# its client: delete it as well (docs/single-sign-on.md#turn-it-off).
 
 # The chart passes the discovery URL to the init container's shell, which expands the variable.
+# Both settings below are lists: an instance that sets `deployment.env` or `gitea.oauth` in its own
+# values replaces them, and must repeat these entries.
 deployment:
   env:
     - name: FORGEJO_SSO_DISCOVERY_URL
@@ -27,4 +32,5 @@ gitea:
       # Keys `key` (client ID) and `secret` (client secret).
       existingSecret: forgejo-oidc
       autoDiscoverUrl: "${FORGEJO_SSO_DISCOVERY_URL}"
-      scopes: email profile
+      # Comma-separated: two scopes, on top of openid.
+      scopes: email,profile
