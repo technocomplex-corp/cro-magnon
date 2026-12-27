@@ -11,15 +11,8 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-kubeconform_args=(
-  -strict
-  -summary
-  # The default schema catalog has no schema for CRDs themselves.
-  -skip CustomResourceDefinition
-  -schema-location default
-  # Schemas of custom resources (Argo CD Application, ...), pinned to a commit.
-  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/d2e317b7e8745be8edec578f8fab731be1a4a345/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
-)
+# shellcheck source=test/lib/kubeconform-args.sh
+source "$root/test/lib/kubeconform-args.sh"
 
 echo "==> Root application"
 kubeconform "${kubeconform_args[@]}" "$root/bootstrap/root-app.yaml"

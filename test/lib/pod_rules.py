@@ -4,7 +4,8 @@
 kubeconform validates against the OpenAPI schemas, which do not carry the API server's own
 rules: a container name used twice in one pod (initContainers and containers included) passes
 kubeconform and is refused by the API server ("Duplicate value"), as are a volume name used
-twice, a volume mount of an unknown volume and a mount path used twice in one container.
+twice, a volume mount of an unknown volume and a mount path used twice in one container. The check
+assumes that no mutating admission webhook adds volumes to the forge's pods.
 
 Usage: pod_rules.py MANIFEST.json...  (one JSON document per line, as from
 `yq -o=json -I=0`). With --self-test, checks that a broken pod is refused.
@@ -14,25 +15,36 @@ import json
 import sys
 
 CONTAINER_LISTS = ("initContainers", "containers", "ephemeralContainers")
+# Workloads whose spec.template is a pod template (custom resources such as an ApplicationSet
+# also have a spec.template.spec, which is not a pod).
+WORKLOADS = {
+    ("apps/v1", "Deployment"),
+    ("apps/v1", "StatefulSet"),
+    ("apps/v1", "DaemonSet"),
+    ("apps/v1", "ReplicaSet"),
+    ("batch/v1", "Job"),
+    ("v1", "ReplicationController"),
+}
+
+
+def dig(obj, *keys):
+    """obj[k1][k2]..., or {} when a level is missing or null."""
+    for key in keys:
+        obj = obj.get(key) if isinstance(obj, dict) else None
+    return obj if isinstance(obj, dict) else {}
 
 
 def pod_specs(obj):
     """Yields (path, pod spec, extra volume names) for every pod template of a resource, CronJobs
     included. A StatefulSet's volumeClaimTemplates are volumes of its pods too."""
-    kind = obj.get("kind")
-    spec = obj.get("spec") or {}
-    if kind == "Pod":
-        yield "spec", spec, []
-    elif kind == "CronJob":
-        yield (
-            "spec.jobTemplate.spec.template.spec",
-            ((spec.get("jobTemplate") or {}).get("spec") or {}).get("template", {}).get("spec") or {},
-            [],
-        )
-    elif isinstance(spec.get("template"), dict) and "spec" in spec["template"]:
-        # Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, ...
-        claims = [(c.get("metadata") or {}).get("name") for c in spec.get("volumeClaimTemplates") or []]
-        yield "spec.template.spec", spec["template"]["spec"] or {}, claims
+    kind, api = obj.get("kind"), obj.get("apiVersion")
+    if (api, kind) == ("v1", "Pod"):
+        yield "spec", dig(obj, "spec"), []
+    elif (api, kind) == ("batch/v1", "CronJob"):
+        yield "spec.jobTemplate.spec.template.spec", dig(obj, "spec", "jobTemplate", "spec", "template", "spec"), []
+    elif (api, kind) in WORKLOADS:
+        claims = [dig(c, "metadata").get("name") for c in dig(obj, "spec").get("volumeClaimTemplates") or []]
+        yield "spec.template.spec", dig(obj, "spec", "template", "spec"), claims
 
 
 def duplicates(names):
@@ -94,11 +106,12 @@ def self_test():
     if missing or check_pod(good):
         print(f"FAIL: self-test (missing {missing}, errors on a valid pod: {check_pod(good)})", file=sys.stderr)
         return 1
-    cronjob = {"kind": "CronJob", "spec": {"jobTemplate": {"spec": {"template": {"spec": bad}}}}}
+    cronjob = {"apiVersion": "batch/v1", "kind": "CronJob", "spec": {"jobTemplate": {"spec": {"template": {"spec": bad}}}}}
     if not any(check_pod(spec, claims) for _, spec, claims in pod_specs(cronjob)):
         print("FAIL: self-test (the pod template of a CronJob is not checked)", file=sys.stderr)
         return 1
     statefulset = {
+        "apiVersion": "apps/v1",
         "kind": "StatefulSet",
         "spec": {
             "template": {"spec": {"containers": [{"name": "c", "volumeMounts": [{"name": "data", "mountPath": "/d"}]}]}},
@@ -107,6 +120,11 @@ def self_test():
     }
     if any(check_pod(spec, claims) for _, spec, claims in pod_specs(statefulset)):
         print("FAIL: self-test (a StatefulSet's volumeClaimTemplates are not volumes)", file=sys.stderr)
+        return 1
+    odd = {"apiVersion": "batch/v1", "kind": "CronJob", "spec": {"jobTemplate": {"spec": {"template": None}}}}
+    appset = {"apiVersion": "argoproj.io/v1alpha1", "kind": "ApplicationSet", "spec": {"template": {"spec": bad}}}
+    if [p for o in (odd, appset) for _, spec, claims in pod_specs(o) if check_pod(spec, claims)]:
+        print("FAIL: self-test (a null template or a custom resource is checked as a pod)", file=sys.stderr)
         return 1
     return 0
 

@@ -66,10 +66,9 @@ done
 cat "$out"/*.yaml > "$out/all.yaml"
 
 echo "==> Kubernetes API rules"
-kubeconform -strict -summary \
-  -schema-location default \
-  -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/d2e317b7e8745be8edec578f8fab731be1a4a345/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
-  "$out/all.yaml"
+# shellcheck source=test/lib/kubeconform-args.sh
+source "$root/test/lib/kubeconform-args.sh"
+kubeconform "${kubeconform_args[@]}" "$out/all.yaml"
 # kubeconform validates schemas only: the API server also refuses a name used twice in a pod.
 python3 "$root/test/lib/pod_rules.py" --self-test
 yq -o=json -I=0 '.' "$out/all.yaml" > "$out/all.json"
@@ -129,7 +128,7 @@ echo "    ${#workflows[@]} workflows checked"
 
 echo "==> Scripts"
 shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forge-backup/scripts/*.sh \
-  "$root"/images/forge-runner/bin/* "$root"/test/forge/*.sh
+  "$root"/images/forge-runner/bin/* "$root"/test/forge/*.sh "$root"/test/lib/*.sh
 python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' "$root"/charts/forge-backup/scripts/*.py
 python3 "$root/test/forge/restore_layout_test.py"
 
