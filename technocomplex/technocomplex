@@ -1,0 +1,581 @@
+#!/usr/bin/env bash
+# technocomplex: the factory command. It installs and operates a factory on an existing
+# Kubernetes cluster, from the owner's machine (see docs/factory-command.md and the product
+# specification, "The factory command"). It manages the factory only, never the cluster.
+#
+# Every tool (kubectl, helm, yq, git, sops) runs in the toolbox image (toolbox/Dockerfile),
+# built locally on first use; the host needs only bash, git and Docker, and nothing is ever
+# installed on it. It is generic: one installation is described only by its configuration
+# (config file and arguments) and its instance repository.
+#
+# It runs from a clone of ai-factory, as technocomplex/technocomplex, or from any directory
+# through the launcher ~/.local/bin/technocomplex that install/factory.sh writes.
+set -euo pipefail
+shopt -s inherit_errexit 2>/dev/null || {
+  echo "error: technocomplex needs bash 4.4 or later (this is bash $BASH_VERSION)" >&2
+  exit 1
+}
+
+# The directory of this script, symbolic links followed, so that the command works from any
+# directory. The ai-factory clone is its parent.
+script_dir() {
+  local self=${BASH_SOURCE[0]} dir
+  while [ -L "$self" ]; do
+    dir=$(CDPATH='' cd -P "$(dirname "$self")" && pwd)
+    self=$(readlink "$self")
+    [[ $self == /* ]] || self=$dir/$self
+  done
+  CDPATH='' cd -P "$(dirname "$self")" && pwd
+}
+cmd_dir=$(script_dir)
+repo_root=$(dirname "$cmd_dir")
+image_name=technocomplex-toolbox
+default_config=${XDG_CONFIG_HOME:-$HOME/.config}/technocomplex/config.yaml
+
+usage() {
+  cat <<EOF
+Usage: technocomplex [OPTIONS] COMMAND [ARGS...]
+
+Installs and operates a factory on an existing Kubernetes cluster. It manages the factory
+only: the cluster is created outside the factory.
+
+Commands:
+  help                 Show this help.
+  doctor               Check this machine (bash, git, Docker, toolbox image), the configuration,
+                       the instance repository and whether the Kubernetes API answers. Changes
+                       nothing (it may build the toolbox image). Exits non-zero when a required
+                       item is missing.
+  install [--dry-run] [--wait-timeout SECONDS]
+                       Install the factory on the cluster, or complete an existing installation:
+                       today's bootstrap (Argo CD and the root application, read from GitHub).
+                       Idempotent: it creates only what is missing and leaves the rest as it is.
+                       --dry-run says what it would do and changes nothing. It then waits until
+                       every Argo CD Application is Synced and Healthy (default 900 seconds;
+                       --wait-timeout 0 does not wait).
+  update               Update this command (git pull --ff-only of its ai-factory clone; refuses
+                       on local changes or a divergence), then rebuild the toolbox if it changed.
+  shell [CMD...]       Open a shell in the toolbox, or run CMD in it (debugging). The current
+                       directory is mounted read-write, the kubeconfig read-only.
+
+Options, before or after the command (for shell, before it only). An option wins over the
+config file, and the config file over the defaults:
+  --config PATH        The config file (default: ${default_config/#$HOME/\~}).
+                       It names factory.yaml, it is not factory.yaml. Optional: without it, every
+                       parameter comes from the options below.
+  --instance-file PATH factory.yaml in a local clone of the instance repository
+                       (config: instance.file). Until factory.yaml exists, the command reads the
+                       instance repository at the root of that clone (its bootstrap/ and values/).
+  --instance-repository URL
+                       Instance repository to clone when there is no local clone; repeat it to
+                       give fallbacks, tried in order (config: instance.repositories).
+  --kubeconfig PATH    The kubeconfig of the cluster (config: kubeconfig; default: the first
+                       file of \$KUBECONFIG, else ~/.kube/config).
+  --context NAME       The kubeconfig context (config: context; default: its current context).
+  -h, --help           Show this help.
+
+Host prerequisites: bash 4.4 or later, git and Docker (user in the docker group);
+\`technocomplex doctor\` checks them.
+EOF
+}
+
+fail() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+usage_error() {
+  echo "error: $*" >&2
+  echo "Run technocomplex help for the usage." >&2
+  exit 2
+}
+
+require_docker() {
+  command -v docker >/dev/null 2>&1 \
+    || fail "Docker is required and was not found. Install Docker Engine
+(https://docs.docker.com/engine/install/) and add your user to the docker group.
+This command never installs anything on the host."
+  docker info >/dev/null 2>&1 \
+    || fail "cannot reach the Docker daemon. Is it running, and is your user in the docker group
+(log out and back in after adding it)?"
+}
+
+# --- toolbox --------------------------------------------------------------------------------
+
+# Tag of the toolbox image: a hash of every file in toolbox/.
+toolbox_tag() {
+  local file
+  {
+    while IFS= read -r -d '' file; do
+      printf '%s\n' "${file#"$cmd_dir"/}"
+      git hash-object "$file"
+    done < <(find "$cmd_dir/toolbox" -type f -print0 | LC_ALL=C sort -z)
+  } | git hash-object --stdin | cut -c1-16
+}
+
+# Remove the toolbox images of older tags (best effort: one still in use stays).
+remove_old_toolboxes() {
+  local keep=$1 old
+  while IFS= read -r old; do
+    [ "$old" = "$keep" ] || docker image rm "$old" >/dev/null 2>&1 || true
+  done < <(docker image ls "$image_name" --format '{{.Repository}}:{{.Tag}}')
+}
+
+# Build the toolbox image unless the image for the current tag already exists; print its name.
+ensure_toolbox() {
+  local image
+  image="$image_name:$(toolbox_tag)"
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "Building the toolbox image $image (first use, or toolbox/ changed)..." >&2
+    docker build --tag "$image" "$cmd_dir/toolbox" >&2 \
+      || fail "the toolbox image did not build"
+    remove_old_toolboxes "$image"
+  fi
+  printf '%s\n' "$image"
+}
+
+# Run a command in the toolbox as the calling user, with the host network (LAN and VPN routes)
+# and no capabilities. Mounts and environment come from the caller as `docker run` options,
+# followed by `--` and the command. Host paths are mounted at the same path in the container,
+# so that a path means the same thing on both sides.
+run_toolbox() {
+  local image opts=()
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do
+    opts+=("$1")
+    shift
+  done
+  shift
+  image=$(ensure_toolbox)
+  # A terminal on standard input, even when the output goes to a pipe, so that a prompt in the
+  # toolbox can turn off the echo of what is typed (the age key of install).
+  if [ -t 0 ]; then
+    opts+=(--interactive --tty)
+  fi
+  docker run --rm --init \
+    --user "$(id -u):$(id -g)" \
+    --network host \
+    --cap-drop ALL --security-opt no-new-privileges \
+    "${opts[@]}" \
+    "$image" "$@"
+}
+
+# A read-only bind mount of a host path at the same path.
+mount_ro() { printf 'type=bind,src=%s,dst=%s,readonly' "$1" "$1"; }
+
+# --- configuration --------------------------------------------------------------------------
+
+# Options given on the command line (opt_*), the config file's values (cfg_*), and the result
+# (instance_file, instance_repositories, kubeconfig, context).
+opt_config='' opt_instance_file='' opt_kubeconfig='' opt_context=''
+opt_repositories=() opt_repositories_set=0
+cfg_file='' cfg_instance_file='' cfg_kubeconfig='' cfg_context='' cfg_repositories=()
+instance_file='' kubeconfig='' context='' instance_repositories=()
+config_loaded=0
+
+# A path given by the user: `~` expanded; relative paths resolved against BASE.
+resolve_path() {
+  local path=$1 base=$2
+  case $path in
+    \~) path=$HOME ;;
+    \~/*) path=$HOME/${path#\~/} ;;
+    /*) ;;
+    *) path=$base/$path ;;
+  esac
+  printf '%s' "$path"
+}
+
+# Read the config file with yq, in the toolbox. yq prints the type of the document, then one
+# line per value: its path, its type and the value. Unknown keys and wrong types are errors.
+load_config_file() {
+  local file=$1 dir out top path tag value
+  if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+    fail "cannot read the config file $file"
+  fi
+  dir=$(CDPATH='' cd -P "$(dirname "$file")" && pwd)
+  file=$dir/$(basename "$file")
+  require_docker
+  # Built first, so that its build log is not read as yq's output.
+  ensure_toolbox >/dev/null
+  out=$(run_toolbox --mount "$(mount_ro "$file")" -- yq eval \
+    'tag, (.. | select(tag != "!!map" and tag != "!!seq") | [(path | join(".")), tag, .] | @tsv)' \
+    "$file" 2>&1 </dev/null) || fail "invalid config file $file: $out"
+  cfg_file=$file
+  top=${out%%$'\n'*}
+  case $top in
+    '!!null') return 0 ;;
+    '!!map') ;;
+    *) fail "invalid config file $file: the top level must be a map of keys (instance, kubeconfig, context)" ;;
+  esac
+  while IFS=$'\t' read -r path tag value; do
+    [ "$tag" != '!!null' ] || continue
+    case $path in
+      instance.file | kubeconfig | context) ;;
+      instance.repositories.*)
+        [[ $path =~ ^instance\.repositories\.[0-9]+$ ]] \
+          || fail "invalid config file $file: unknown key or wrong type: $path (instance.repositories is a list of strings)" ;;
+      *) fail "invalid config file $file: unknown key or wrong type: $path (keys: instance.file, instance.repositories, kubeconfig, context)" ;;
+    esac
+    [ "$tag" = '!!str' ] || fail "invalid config file $file: $path must be a string"
+    case $path in
+      instance.file) cfg_instance_file=$(resolve_path "$value" "$dir") ;;
+      instance.repositories.*) cfg_repositories+=("$value") ;;
+      kubeconfig) cfg_kubeconfig=$(resolve_path "$value" "$dir") ;;
+      context) cfg_context=$value ;;
+    esac
+  done < <(tail -n +2 <<<"$out")
+}
+
+# Resolve every parameter: option, then config file, then default. The config file is read
+# only when it exists (the default one) or is given (--config, which must exist).
+load_config() {
+  [ "$config_loaded" = 0 ] || return 0
+  config_loaded=1
+  if [ -n "$opt_config" ]; then
+    load_config_file "$(resolve_path "$opt_config" "$PWD")"
+  elif [ -e "$default_config" ]; then
+    load_config_file "$default_config"
+  fi
+  instance_file=${opt_instance_file:+$(resolve_path "$opt_instance_file" "$PWD")}
+  instance_file=${instance_file:-$cfg_instance_file}
+  if [ "$opt_repositories_set" = 1 ]; then
+    instance_repositories=("${opt_repositories[@]}")
+  else
+    instance_repositories=("${cfg_repositories[@]}")
+  fi
+  kubeconfig=${opt_kubeconfig:+$(resolve_path "$opt_kubeconfig" "$PWD")}
+  kubeconfig=${kubeconfig:-$cfg_kubeconfig}
+  if [ -z "$kubeconfig" ]; then
+    if [ -n "${KUBECONFIG:-}" ]; then
+      kubeconfig=$(resolve_path "${KUBECONFIG%%:*}" "$PWD")
+    else
+      kubeconfig=$HOME/.kube/config
+    fi
+  fi
+  context=${opt_context:-$cfg_context}
+}
+
+# Docker options that give the toolbox the kubeconfig and the context.
+kube_opts=()
+set_kube_opts() {
+  kube_opts=(--mount "$(mount_ro "$kubeconfig")" --env "KUBECONFIG=$kubeconfig")
+  [ -z "$context" ] || kube_opts+=(--env "TECHNOCOMPLEX_CONTEXT=$context")
+}
+
+# The instance repository: the root of the local clone that holds instance.file, or a fresh
+# shallow clone of the first instance repository that answers (into $work). Sets instance_dir.
+instance_dir=''
+find_instance() {
+  local work=$1 repo dir
+  if [ -n "$instance_file" ]; then
+    dir=$(dirname "$instance_file")
+    [ -d "$dir" ] || fail "the directory of instance.file does not exist: $dir"
+    # The instance repository is the root of the clone that holds instance.file.
+    instance_dir=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) \
+      || fail "instance.file is not in a Git clone: $instance_file"
+    echo "Instance: $instance_dir ($(git -C "$instance_dir" rev-parse --abbrev-ref HEAD 2>/dev/null) at $(git -C "$instance_dir" rev-parse --short HEAD 2>/dev/null || echo 'no commit'))"
+    if [ -n "$(git -C "$instance_dir" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+      echo "warning: the instance clone has uncommitted changes; they are read as they are." >&2
+    fi
+    return 0
+  fi
+  [ "${#instance_repositories[@]}" -gt 0 ] \
+    || fail "no instance: set instance.file or instance.repositories in the config file
+(${default_config}), or give --instance-file or --instance-repository."
+  for repo in "${instance_repositories[@]}"; do
+    echo "Cloning the instance repository $repo..."
+    if git clone --quiet --depth 1 "$repo" "$work/instance" </dev/null; then
+      instance_dir=$work/instance
+      echo "Instance: $repo (default branch at $(git -C "$instance_dir" rev-parse --short HEAD))"
+      return 0
+    fi
+    rm -rf "$work/instance"
+    echo "warning: cannot clone $repo; trying the next repository, if any." >&2
+  done
+  fail "no instance repository could be cloned (tried: ${instance_repositories[*]})"
+}
+
+# --- commands -------------------------------------------------------------------------------
+
+cmd_shell() {
+  load_config
+  require_docker
+  local opts=(--mount "type=bind,src=$PWD,dst=$PWD" --workdir "$PWD")
+  if [ -f "$kubeconfig" ]; then
+    set_kube_opts
+    opts+=("${kube_opts[@]}")
+  fi
+  [ "$#" -gt 0 ] || set -- bash
+  run_toolbox "${opts[@]}" -- "$@"
+}
+
+cmd_install() {
+  local dry_run='' wait_timeout=900 work
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --dry-run) dry_run=1; shift ;;
+      --wait-timeout)
+        [ "$#" -ge 2 ] || usage_error "--wait-timeout needs a value"
+        wait_timeout=$2; shift 2 ;;
+      --wait-timeout=*) wait_timeout=${1#*=}; shift ;;
+      *) usage_error "unknown argument for install: $1" ;;
+    esac
+  done
+  [[ $wait_timeout =~ ^[0-9]+$ ]] || usage_error "--wait-timeout takes a number of seconds"
+  load_config
+  require_docker
+  if [ ! -f "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; then
+    fail "cannot read the kubeconfig $kubeconfig"
+  fi
+  work=$(mktemp -d)
+  # shellcheck disable=SC2064 # $work is expanded now, on purpose.
+  trap "rm -rf '$work'" EXIT
+  find_instance "$work"
+  set_kube_opts
+  # The instance and this clone read-only; a private scratch directory for the toolbox.
+  mkdir "$work/scratch"
+  run_toolbox \
+    --interactive \
+    --mount "$(mount_ro "$instance_dir")" \
+    --mount "$(mount_ro "$repo_root")" \
+    --mount "type=bind,src=$work/scratch,dst=$work/scratch" \
+    "${kube_opts[@]}" \
+    --env "TECHNOCOMPLEX_DRY_RUN=$dry_run" \
+    --env "TECHNOCOMPLEX_WAIT_TIMEOUT=$wait_timeout" \
+    --workdir "$work/scratch" \
+    -- "$cmd_dir/scripts/install.sh" "$instance_dir" "$repo_root" "$work/scratch"
+}
+
+# --- doctor ---------------------------------------------------------------------------------
+
+doctor_failed=0
+
+# Print one line of the doctor report: STATUS (ok, warn or FAIL), what was checked, the commands
+# that need it, and an optional hint on the next lines. FAIL makes doctor exit non-zero.
+report() {
+  local status=$1 what=$2 needed_by=$3 hint=${4:-}
+  printf '[%-4s] %s\n       needed by: %s\n' "$status" "$what" "$needed_by"
+  [ -z "$hint" ] || printf '%s\n' "$hint" | sed 's/^/       /'
+  [ "$status" != FAIL ] || doctor_failed=1
+}
+
+cmd_doctor() {
+  [ "$#" -eq 0 ] || usage_error "doctor takes no arguments"
+  local docker_cmds="install, doctor (config and cluster checks), shell"
+  local docker_ok=0 image_ok=0 out config_ok=0 repo found
+  echo "Command: $cmd_dir/technocomplex"
+
+  # An older bash stops at the top of this script, with its own message.
+  report ok "bash $BASH_VERSION (4.4 or later)" "every command"
+
+  if command -v git >/dev/null 2>&1; then
+    report ok "$(git --version)" "every command (toolbox tag), update, install"
+  else
+    report FAIL "git not found" "every command (toolbox tag), update, install" \
+      "Install it: sudo apt install git"
+  fi
+
+  if ! command -v docker >/dev/null 2>&1; then
+    report FAIL "Docker not found" "$docker_cmds" \
+      "Install Docker Engine (https://docs.docker.com/engine/install/) and add your user to the
+docker group. technocomplex never installs anything on the host."
+  elif docker info >/dev/null 2>&1; then
+    docker_ok=1
+    report ok "Docker daemon reachable" "$docker_cmds"
+  else
+    report FAIL "Docker daemon not reachable" "$docker_cmds" \
+      "Start it (sudo systemctl start docker), and check that your user is in the docker group."
+  fi
+
+  # The toolbox image: built here when missing, since the checks below run in it.
+  if [ "$docker_ok" = 1 ] && command -v git >/dev/null 2>&1; then
+    if out=$(ensure_toolbox 2>&1); then
+      image_ok=1
+      report ok "toolbox image ${out##*$'\n'}" "$docker_cmds"
+    else
+      report FAIL "the toolbox image does not build" "$docker_cmds" "$(tail -n 5 <<<"$out")"
+    fi
+  else
+    report FAIL "toolbox image cannot be built: Docker or git is not usable" "$docker_cmds"
+  fi
+
+  # The configuration: config file, instance, kubeconfig.
+  if [ "$image_ok" = 0 ]; then
+    report FAIL "configuration not checked: it is read in the toolbox" "install"
+  elif out=$( (load_config) 2>&1 >/dev/null); then
+    # Read again in this shell, now that it is known to succeed.
+    load_config
+    config_ok=1
+    if [ -n "$cfg_file" ]; then
+      report ok "config file $cfg_file" "install"
+    else
+      report warn "no config file (${opt_config:-$default_config}): only options and defaults are used" "install" \
+        "Write one to avoid repeating the options (docs/factory-command.md)."
+    fi
+  else
+    report FAIL "configuration: ${out#error: }" "install"
+  fi
+
+  if [ "$config_ok" = 1 ]; then
+    if [ -n "$instance_file" ]; then
+      if repo=$(git -C "$(dirname "$instance_file")" rev-parse --show-toplevel 2>/dev/null); then
+        report ok "instance clone $repo" "install"
+      else
+        report FAIL "instance.file is not in a Git clone: $instance_file" "install" \
+          "Clone the instance repository, or set instance.repositories instead."
+      fi
+      if [ -f "$instance_file" ]; then
+        report warn "factory.yaml not validated yet: ai-factory ships its schema in step 3 of the migration" "install"
+      else
+        report ok "no factory.yaml yet: the instance repository is read as it is today (bootstrap/, values/)" "install"
+      fi
+    elif [ "${#instance_repositories[@]}" -gt 0 ]; then
+      found=0
+      for repo in "${instance_repositories[@]}"; do
+        if git ls-remote --exit-code "$repo" HEAD >/dev/null 2>&1 </dev/null; then
+          report ok "instance repository $repo readable" "install"
+          found=1
+          break
+        fi
+        report warn "instance repository $repo not readable" "install"
+      done
+      [ "$found" = 1 ] || report FAIL "no instance repository is readable" "install" \
+        "Check the URLs and your access (ssh -T git@github.com for GitHub over SSH)."
+    else
+      report FAIL "no instance: neither instance.file nor instance.repositories is set" "install" \
+        "Set one in the config file, or give --instance-file or --instance-repository."
+    fi
+
+    if [ ! -f "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; then
+      report FAIL "kubeconfig $kubeconfig not readable" "install" \
+        "Get it from the cluster layer (whatever created the cluster), or give --kubeconfig."
+    else
+      set_kube_opts
+      # shellcheck disable=SC2016 # Expanded in the toolbox.
+      if out=$(run_toolbox "${kube_opts[@]}" -- bash -c \
+        'kubectl ${TECHNOCOMPLEX_CONTEXT:+--context "$TECHNOCOMPLEX_CONTEXT"} --request-timeout 10s get --raw /readyz' 2>&1 </dev/null); then
+        report ok "Kubernetes API answers (kubeconfig $kubeconfig${context:+, context $context})" "install"
+      else
+        report FAIL "Kubernetes API does not answer (kubeconfig $kubeconfig${context:+, context $context})" "install" \
+          "$(tail -n 3 <<<"$out")
+Check the context, and that this machine is on the LAN or the VPN of the cluster."
+      fi
+    fi
+  fi
+
+  if [ "$doctor_failed" = 1 ]; then
+    echo "Something required is missing: see the FAIL lines above."
+    return 1
+  fi
+  echo "Everything required is there."
+}
+
+# --- update ---------------------------------------------------------------------------------
+
+# Fast-forward the ai-factory clone to its upstream branch, then rebuild the toolbox image if its
+# tag changed. Never discards anything: refuses on local changes, and on a divergence from
+# upstream; warns about local commits not upstream.
+cmd_update() {
+  [ "$#" -eq 0 ] || usage_error "update takes no arguments"
+  local git=(git -C "$repo_root") old_tag new_tag branch upstream changes
+  command -v git >/dev/null 2>&1 || fail "git is required (see technocomplex doctor)"
+  "${git[@]}" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+    || fail "$repo_root is not a git clone: reinstall with the installer (docs/factory-command.md)"
+  branch=$("${git[@]}" symbolic-ref --quiet --short HEAD) \
+    || fail "the clone is not on a branch (detached HEAD): git -C $repo_root switch main"
+  upstream=$("${git[@]}" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) \
+    || fail "the branch $branch follows no remote branch: git -C $repo_root switch main"
+  changes=$("${git[@]}" status --porcelain)
+  if [ -n "$changes" ]; then
+    fail "the clone has local changes; nothing was updated:
+$changes
+Remove them (or commit them through a pull request), then run technocomplex update again.
+Clone: $repo_root"
+  fi
+  old_tag=$(toolbox_tag)
+  echo "Fetching $upstream..."
+  "${git[@]}" fetch --quiet || fail "git fetch failed: is the remote reachable?"
+  if "${git[@]}" merge-base --is-ancestor '@{upstream}' HEAD; then
+    echo "Already up to date ($branch at $("${git[@]}" rev-parse --short HEAD))."
+    if [ "$("${git[@]}" rev-parse HEAD)" != "$("${git[@]}" rev-parse '@{upstream}')" ]; then
+      echo "warning: $branch has commits that are not in $upstream: the command runs them." >&2
+    fi
+  elif "${git[@]}" merge-base --is-ancestor HEAD '@{upstream}'; then
+    # What `git pull --ff-only` does, once the remote branch is fetched.
+    "${git[@]}" merge --ff-only --quiet '@{upstream}' || fail "the fast-forward failed: nothing was changed"
+    echo "Updated $branch to $("${git[@]}" rev-parse --short HEAD)."
+  else
+    fail "$branch and $upstream have diverged: local commits are not upstream. Nothing was changed.
+Move them to another branch, then run technocomplex update again. Clone: $repo_root"
+  fi
+  # This script is the one read before the update: bash keeps the old file open, since git
+  # replaces files rather than rewriting them in place.
+  new_tag=$(toolbox_tag)
+  if [ "$new_tag" = "$old_tag" ]; then
+    echo "The toolbox image is unchanged ($image_name:$new_tag)."
+    return
+  fi
+  echo "The toolbox changed ($old_tag -> $new_tag): rebuilding it."
+  require_docker
+  ensure_toolbox >/dev/null
+  echo "Toolbox image $image_name:$new_tag ready."
+}
+
+# --- main -----------------------------------------------------------------------------------
+
+# Global options anywhere on the line (for shell, only before the command), the command, and
+# its own arguments in order.
+command='' args=()
+parse_args() {
+  local name value
+  while [ "$#" -gt 0 ]; do
+    if [ "$command" = shell ]; then
+      args+=("$@")
+      break
+    fi
+    case $1 in
+      -h | --help) usage; exit 0 ;;
+      --config | --instance-file | --instance-repository | --kubeconfig | --context)
+        if [ "$#" -lt 2 ] || [ -z "$2" ]; then usage_error "$1 needs a value"; fi
+        name=$1 value=$2
+        shift 2 ;;
+      --config=* | --instance-file=* | --instance-repository=* | --kubeconfig=* | --context=*)
+        name=${1%%=*} value=${1#*=}
+        [ -n "$value" ] || usage_error "$name needs a value"
+        shift ;;
+      -*)
+        [ -n "$command" ] || usage_error "unknown option $1"
+        args+=("$1")
+        shift
+        continue ;;
+      *)
+        if [ -z "$command" ]; then command=$1; else args+=("$1"); fi
+        shift
+        continue ;;
+    esac
+    case $name in
+      --config) opt_config=$value ;;
+      --instance-file) opt_instance_file=$value ;;
+      --instance-repository) opt_repositories+=("$value"); opt_repositories_set=1 ;;
+      --kubeconfig) opt_kubeconfig=$value ;;
+      --context) opt_context=$value ;;
+    esac
+  done
+}
+
+parse_args "$@"
+set -- "${args[@]}"
+case ${command:-help} in
+  help) usage ;;
+  doctor) cmd_doctor "$@" ;;
+  install) cmd_install "$@" ;;
+  update) cmd_update "$@" ;;
+  shell) cmd_shell "$@" ;;
+  vm | cluster | check)
+    echo "error: technocomplex manages the factory only: the cluster is created outside the factory
+(for the owner's installation, by the justfile of its cluster repository). Nothing was done." >&2
+    exit 2 ;;
+  secret)
+    echo "error: secret set is gone with SOPS: create the secret in the secret store (Infisical) instead
+(docs/secrets.md). Nothing was done." >&2
+    exit 2 ;;
+  *) usage_error "unknown command '$command'" ;;
+esac

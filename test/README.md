@@ -4,7 +4,8 @@ Tests of the factory itself, run locally and in CI.
 
 | Directory | Contents |
 | --- | --- |
-| [`install/`](install/) | The installer of the `factory` command, run against a local bare repository (run on pull requests, see [docs/factory-command.md](../docs/factory-command.md#test)) |
+| [`install/`](install/) | The installer of the `technocomplex` command, run against a local bare repository (run on pull requests, see [docs/factory-command.md](../docs/factory-command.md#test)) |
+| [`technocomplex/`](technocomplex/) | The `technocomplex` command, with stubs of docker, kubectl, helm and sops instead of a cluster (run on pull requests, see [docs/factory-command.md](../docs/factory-command.md#test)) |
 | [`bootstrap/`](bootstrap/) | Rendering checks (run on pull requests) and the kind end-to-end test (run by hand only) of the Argo CD bootstrap (see [docs/bootstrap.md](../docs/bootstrap.md#test-locally)) |
 | [`forge/`](forge/) | Rendering, policy and script checks of the forge package, the permission tests of its accounts against a throwaway Forgejo in a container, and a test build through rootless BuildKit (run on pull requests, see [docs/forge.md](../docs/forge.md#tests)) |
 | [`lib/`](lib/) | Checks shared by the others: the kubeconform arguments of the render checks, and [`pod_rules.py`](lib/pod_rules.py), which checks rendered pod templates for rules the Kubernetes API server enforces and kubeconform's schemas do not (a container name used twice in a pod, ...) |

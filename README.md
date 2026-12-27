@@ -31,7 +31,7 @@ The factory is split into three layers, each in its own repository
 
 Nothing instance-specific ever goes into this repository. The instance repository pins this one
 by version tag. Until the migration is done, the instance repository is still the former
-`infra` repository, which also holds the cluster creation and the `factory` command.
+`infra` repository, with its Helm values files and SOPS-encrypted secrets.
 Secrets live in Infisical, read by External Secrets; none is in Git, even encrypted
 ([secrets](docs/product-spec.md#secrets)).
 
@@ -44,26 +44,29 @@ A new factory instance installs on an existing Kubernetes cluster in two steps:
    including itself.
 
 See [docs/bootstrap.md](docs/bootstrap.md) for the full procedure and the local test.
-Once the factory command has moved here as `technocomplex`, `technocomplex install` will
-automate these steps: it asks for the secret store credentials, installs External Secrets,
+`technocomplex install` automates these steps today, idempotently (see below). With the next
+steps of the migration, it asks for the secret store credentials and installs External Secrets,
 Argo CD and then the forge, before Argo CD deploys the rest
 ([install and recovery](docs/product-spec.md#install-and-recovery)).
 
 ## The factory command
 
-The owner operates an instance with the `factory` command, which moves into this repository,
-renamed `technocomplex`: generic, managing the factory only, on any Kubernetes cluster
-([scope and subcommands](docs/product-spec.md#the-factory-command)); until then it lives in the
-instance repository. Install it
-on your machine (bash, git and Docker needed) with the one-line installer, giving your infra
-repository:
+The owner operates an instance with `technocomplex`, the factory command, in
+[`technocomplex/`](technocomplex/): generic, managing the factory only, on any Kubernetes cluster
+([scope and subcommands](docs/product-spec.md#the-factory-command)). It replaces the `factory`
+command of the instance repository. Install it on your machine (bash, git and Docker needed)
+with the one-line installer, which clones this repository and writes the command's config file,
+naming your instance and your cluster:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/main/install/factory.sh \
-  | bash -s -- git@github.com:<org>/<instance-repo>.git
+  | bash -s -- --instance-file ~/src/<instance-repo>/factory.yaml --context <context>
+technocomplex doctor
+technocomplex install --dry-run
 ```
 
-Run it again to update. See [docs/factory-command.md](docs/factory-command.md).
+Run the installer again, or `technocomplex update`, to update it. See
+[docs/factory-command.md](docs/factory-command.md).
 
 ## Layout
 
@@ -76,7 +79,8 @@ Run it again to update. See [docs/factory-command.md](docs/factory-command.md).
 | [`policies/`](policies/) | Cluster policies that enforce the factory's guardrails |
 | [`presets/`](presets/) | Shared presets (Renovate, semantic-release, commitlint) |
 | [`template/`](template/) | The Copier template every project is generated from |
-| [`install/`](install/) | The one-line installer of the owner's `factory` command |
+| [`technocomplex/`](technocomplex/) | The factory command, `technocomplex`, and its toolbox image |
+| [`install/`](install/) | The one-line installer of `technocomplex` |
 | [`docs/`](docs/) | Factory documentation, starting with the [product specification](docs/product-spec.md) |
 | [`test/`](test/) | Tests of the factory itself (for example the bootstrap) |
 

@@ -1,39 +1,56 @@
 #!/usr/bin/env bash
-# Installs the `factory` command of a factory instance on the owner's machine.
+# Installs `technocomplex`, the factory command, on the owner's machine.
 #
 #   curl -fsSL https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/main/install/factory.sh \
-#     | bash -s -- git@github.com:<org>/<instance-repo>.git
+#     | bash -s -- [--instance-file PATH] [--instance-repository URL]... [--kubeconfig PATH] [--context NAME]
 #
-# The instance repository can also be given in FACTORY_REPO instead of the argument.
+# The options only fill the config file the installer writes when there is none: they name the
+# instance (a local clone, or the repositories to clone) and the cluster. A lone argument is an
+# instance repository, as for the former `factory` installer.
 #
-# It installs nothing on the host: it checks the prerequisites (bash, git, Docker, access to
-# the repository) and stops with what to do when one is missing. Then it clones the instance
-# repository into ~/.local/share/factory/<repo name>, or updates the clone with
-# `git pull --ff-only`, and writes the launcher ~/.local/bin/factory, which runs
-# <clone>/factory with its arguments. Running it again updates both. It never discards local
+# It installs nothing on the host: it checks the prerequisites (git, Docker, access to
+# ai-factory) and stops with what to do when one is missing. Then it clones ai-factory, which
+# holds the command, into ~/.local/share/technocomplex/<repo name>, or updates the clone with
+# `git pull --ff-only`; writes the launcher ~/.local/bin/technocomplex, which runs
+# <clone>/technocomplex/technocomplex with its arguments (and removes the launcher of the former
+# `factory` command, ~/.local/bin/factory, when its installer wrote it); and writes the config file
+# ${XDG_CONFIG_HOME:-~/.config}/technocomplex/config.yaml when none exists. Running it again
+# updates the clone and the launcher, and keeps the config file. It never discards local
 # changes: it stops when the clone has uncommitted changes or has diverged.
+#
+# TECHNOCOMPLEX_REPO sets the repository to clone instead of ai-factory on GitHub (a fork, or
+# the forge once ai-factory lives there).
 #
 # Compatible with bash 3.2 (macOS). Everything runs from main, called on the last line, so
 # that `curl | bash` reads the whole script before running any of it.
 set -euo pipefail
 
+DEFAULT_REPO='https://github.com/technocomplex-corp/cro-magnon.git'
+# The command, relative to the root of the clone.
+COMMAND_PATH='technocomplex/technocomplex'
+
 # Written on the launcher's second line, so that the installer only ever overwrites its own
 # launcher.
-LAUNCHER_MARKER='# Launcher written by the factory installer (cro-magnon install/factory.sh).'
+LAUNCHER_MARKER='# Launcher written by the technocomplex installer (cro-magnon install/factory.sh).'
+# The marker of the launcher of the former `factory` command, which ran an instance clone.
+OLD_LAUNCHER_MARKER='# Launcher written by the factory installer (cro-magnon install/factory.sh).'
 
 usage() {
   cat <<'EOF'
-Usage: install/factory.sh <instance repository>
-       FACTORY_REPO=<instance repository> install/factory.sh
+Usage: install/factory.sh [--instance-file PATH] [--instance-repository URL]...
+                          [--kubeconfig PATH] [--context NAME] [INSTANCE_REPOSITORY]
 
-Installs or updates the `factory` command of a factory instance:
-  - clones the repository into ~/.local/share/factory/<repo name>, or updates it with
+Installs or updates technocomplex, the factory command:
+  - clones ai-factory into ~/.local/share/technocomplex/<repo name>, or updates it with
     `git pull --ff-only`;
-  - writes the launcher ~/.local/bin/factory.
+  - writes the launcher ~/.local/bin/technocomplex;
+  - writes the config file ${XDG_CONFIG_HOME:-~/.config}/technocomplex/config.yaml when none
+    exists, with the options given here (INSTANCE_REPOSITORY is one more
+    --instance-repository); an existing config file is kept as it is.
 
-Example, with your instance repository:
+Example:
   curl -fsSL https://raw.githubusercontent.com/technocomplex-corp/cro-magnon/main/install/factory.sh \
-    | bash -s -- git@github.com:<org>/<instance-repo>.git
+    | bash -s -- --instance-file ~/src/<instance-repo>/factory.yaml --context <context>
 EOF
 }
 
@@ -43,10 +60,6 @@ die() {
   printf 'ERROR: %s\n' "$*" >&2
   exit 1
 }
-
-# Set when GitHub refused the SSH key without a passphrase prompt (BatchMode): the key may
-# only need its passphrase, which git asks for, so the repository access check decides.
-ssh_hint=''
 
 # Collected by the checks, so that every missing prerequisite is reported at once.
 problems=''
@@ -60,15 +73,6 @@ repo_name() {
   url=${url##*/}
   url=${url##*:}
   printf '%s' "$url"
-}
-
-# The GitHub host of an SSH URL (git@github.com:org/repo.git or ssh://git@github.com/...),
-# empty for any other URL.
-github_ssh_host() {
-  case $1 in
-    git@github.com:* | ssh://git@github.com/* | ssh://git@github.com:*) printf 'github.com' ;;
-    *) ;;
-  esac
 }
 
 check_git() {
@@ -98,45 +102,17 @@ check_docker() {
   esac
 }
 
-# SSH access to GitHub, for a GitHub SSH URL. GitHub answers `ssh -T` with exit code 1 even
-# when the key is accepted, so the check reads the message instead.
-check_github_ssh() {
-  local out
-  if ! command -v ssh >/dev/null 2>&1; then
-    problem "ssh is not installed. Install the OpenSSH client (Ubuntu: sudo apt-get install openssh-client), then run the installer again."
-    return 1
-  fi
-  out=$(ssh -T -o BatchMode=yes -o ConnectTimeout=10 git@github.com 2>&1 </dev/null) || true
-  case $out in
-    *"successfully authenticated"*) return 0 ;;
-    *"Host key verification failed"*)
-      problem "github.com is not in your known SSH hosts. Run: ssh -T git@github.com, check the fingerprint against https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints, accept it, then run the installer again."
-      ;;
-    *"Permission denied"*)
-      ssh_hint=" GitHub refused your SSH key without asking for its passphrase: if your key has one, load it with ssh-add; otherwise create a key if needed (ssh-keygen -t ed25519), add the public key to your GitHub account (https://github.com/settings/keys), and check with: ssh -T git@github.com."
-      return 0
-      ;;
-    *)
-      problem "SSH access to GitHub failed (ssh -T git@github.com said: ${out:-nothing}). Check your network and SSH setup, then run the installer again."
-      ;;
-  esac
-  return 1
-}
-
 check_repo_access() {
   if ! git ls-remote --exit-code "$1" HEAD >/dev/null 2>&1 </dev/null; then
-    problem "Cannot read the repository $1. Check its URL and that your GitHub account has access to it.${ssh_hint} Then run the installer again."
+    problem "Cannot read the repository $1. Check your network (and the URL, if you set TECHNOCOMPLEX_REPO), then run the installer again."
   fi
 }
 
 check_prerequisites() {
-  local repo=$1 git_ok=1 ssh_ok=1
+  local repo=$1 git_ok=1
   check_git || git_ok=0
   check_docker
-  if [ -n "$(github_ssh_host "$repo")" ]; then
-    check_github_ssh || ssh_ok=0
-  fi
-  if [ "$git_ok" = 1 ] && [ "$ssh_ok" = 1 ]; then
+  if [ "$git_ok" = 1 ]; then
     check_repo_access "$repo"
   fi
   if [ -n "$problems" ]; then
@@ -167,8 +143,8 @@ normalize_url() {
 sync_clone() {
   local repo=$1 clone=$2 origin upstream ahead behind tmp
   if [ ! -e "$clone" ]; then
-    # Cloned aside and moved into place only once it is known to be an instance repository,
-    # so that a wrong repository leaves nothing behind.
+    # Cloned aside and moved into place only once it is known to hold the command, so that a
+    # wrong repository leaves nothing behind.
     info "Cloning $repo into $clone"
     mkdir -p "$(dirname "$clone")"
     tmp=$(mktemp -d "$(dirname "$clone")/.clone.XXXXXX")
@@ -176,9 +152,9 @@ sync_clone() {
       rm -rf "$tmp"
       die "cloning $repo failed. Nothing was installed."
     fi
-    if [ ! -x "$tmp/repo/factory" ]; then
+    if [ ! -x "$tmp/repo/$COMMAND_PATH" ]; then
       rm -rf "$tmp"
-      die "$repo has no executable factory command at its root: is it a factory instance repository? Nothing was installed."
+      die "$repo has no executable $COMMAND_PATH: is it ai-factory? Nothing was installed."
     fi
     mv "$tmp/repo" "$clone"
     rmdir "$tmp"
@@ -188,7 +164,7 @@ sync_clone() {
   [ -d "$clone/.git" ] || die "$clone exists but is not a Git clone. Move it away, then run the installer again."
   origin=$(git -C "$clone" remote get-url origin 2>/dev/null) || origin=''
   if [ -z "$origin" ] || [ "$(normalize_url "$origin")" != "$(normalize_url "$repo")" ]; then
-    die "$clone is a clone of '${origin:-no origin}', not of $repo. Move it away, or run the installer with that repository, then run it again."
+    die "$clone is a clone of '${origin:-no origin}', not of $repo. Move it away, or run the installer with TECHNOCOMPLEX_REPO set to that repository, then run it again."
   fi
   if [ -n "$(git -C "$clone" status --porcelain --untracked-files=no)" ]; then
     die "$clone has uncommitted changes. Commit or stash them (git -C '$clone' status), then run the installer again. Nothing was changed."
@@ -211,25 +187,112 @@ sync_clone() {
 }
 
 write_launcher() {
-  local clone=$1 bin_dir=$2 launcher="$2/factory" exec_line tmp
-  exec_line=$(printf 'exec %q "$@"' "$clone/factory")
+  local clone=$1 bin_dir=$2 launcher="$2/technocomplex" exec_line tmp
+  exec_line=$(printf 'exec %q "$@"' "$clone/$COMMAND_PATH")
   if [ -e "$launcher" ]; then
     sed -n 2p "$launcher" 2>/dev/null | grep -qxF "$LAUNCHER_MARKER" ||
       die "$launcher exists and was not written by this installer. Move it away, then run the installer again."
     grep -qxF "$exec_line" "$launcher" ||
-      warn "$launcher ran another instance's clone; it now runs $clone/factory."
+      warn "$launcher ran another clone; it now runs $clone/$COMMAND_PATH."
   fi
   mkdir -p "$bin_dir"
-  tmp=$(mktemp "$bin_dir/.factory.XXXXXX")
+  tmp=$(mktemp "$bin_dir/.technocomplex.XXXXXX")
   {
     printf '#!/usr/bin/env bash\n'
     printf '%s\n' "$LAUNCHER_MARKER"
-    printf '# Run the installer again to update it. It runs the instance clone'"'"'s factory command.\n'
+    printf '# Run the installer again to update it. It runs the technocomplex command of the ai-factory clone.\n'
     printf '%s\n' "$exec_line"
   } >"$tmp"
   chmod 755 "$tmp"
   mv -f "$tmp" "$launcher"
   info "Launcher written: $launcher"
+}
+
+# The launcher of the former `factory` command ran a clone of the instance repository, which no
+# longer ships the command: it is removed when this installer's predecessor wrote it (its marker
+# on the second line). The instance clone it ran is left alone: it may hold local work.
+remove_old_launcher() {
+  local old="$1/factory"
+  if [ -f "$old" ] && sed -n 2p "$old" 2>/dev/null | grep -qxF "$OLD_LAUNCHER_MARKER"; then
+    rm -f "$old"
+    info "Removed $old, the launcher of the former factory command, replaced by technocomplex."
+    if [ -d "$HOME/.local/share/factory" ]; then
+      warn "The clones of the former factory command are still in $HOME/.local/share/factory: remove them once nothing local is left in them."
+    fi
+  fi
+}
+
+# A path given to the installer, made absolute: technocomplex resolves a relative path of its
+# config file against the config file's directory, not against the current one. `~` is kept.
+absolute_path() {
+  case $1 in
+    '' | /* | \~ | \~/*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$PWD" "$1" ;;
+  esac
+}
+
+# A YAML double-quoted string.
+yaml_string() {
+  local value=$1
+  value=${value//\\/\\\\}
+  value=${value//\"/\\\"}
+  printf '"%s"' "$value"
+}
+
+# Writes the config file when none exists; an existing one is kept as it is.
+write_config() {
+  local file=$1 instance_file=$2 repositories=$3 kubeconfig=$4 context=$5 tmp repo
+  if [ -e "$file" ]; then
+    if [ -n "$instance_file$repositories$kubeconfig$context" ]; then
+      warn "$file exists and is kept as it is: the options given here are not written to it. Edit it, or give the options to technocomplex itself."
+    fi
+    info "Config file kept: $file"
+    return 0
+  fi
+  mkdir -p "$(dirname "$file")"
+  tmp=$(mktemp "$(dirname "$file")/.config.XXXXXX")
+  {
+    printf '# Config file of technocomplex, written by its installer. It names the instance and the\n'
+    printf '# cluster, and holds nothing secret. Every key can be overridden by an option of the same name\n'
+    printf '# (technocomplex help). See docs/factory-command.md in ai-factory.\n'
+    printf 'instance:\n'
+    printf '  # factory.yaml in a local clone of the instance repository. Until the instance has a\n'
+    printf '  # factory.yaml, technocomplex reads the root of that clone.\n'
+    if [ -n "$instance_file" ]; then
+      printf '  file: %s\n' "$(yaml_string "$instance_file")"
+    else
+      printf '  # file: ~/src/<instance-repo>/factory.yaml\n'
+    fi
+    printf '  # The instance repositories to clone when there is no local clone, tried in order (the\n'
+    printf '  # forge, then its GitHub mirror).\n'
+    if [ -n "$repositories" ]; then
+      printf '  repositories:\n'
+      while IFS= read -r repo; do
+        [ -z "$repo" ] || printf '    - %s\n' "$(yaml_string "$repo")"
+      done <<EOF
+$repositories
+EOF
+    else
+      printf '  # repositories:\n'
+      printf '  #   - https://forge.example.com/<org>/<instance-repo>.git\n'
+    fi
+    # shellcheck disable=SC2016 # Written as is.
+    printf '# The kubeconfig of the cluster (default: $KUBECONFIG, else ~/.kube/config).\n'
+    if [ -n "$kubeconfig" ]; then
+      printf 'kubeconfig: %s\n' "$(yaml_string "$kubeconfig")"
+    else
+      printf '# kubeconfig: ~/.kube/config\n'
+    fi
+    printf '# The kubeconfig context (default: its current context).\n'
+    if [ -n "$context" ]; then
+      printf 'context: %s\n' "$(yaml_string "$context")"
+    else
+      printf '# context: <context>\n'
+    fi
+  } >"$tmp"
+  chmod 644 "$tmp"
+  mv "$tmp" "$file"
+  info "Config file written: $file (check it before running technocomplex install)"
 }
 
 check_path() {
@@ -251,38 +314,61 @@ check_path() {
 }
 
 main() {
-  local repo name clone bin_dir
-  case ${1:-} in
-    -h | --help)
-      usage
-      return 0
-      ;;
-    *) ;;
-  esac
-  [ "$#" -le 1 ] || {
-    usage >&2
-    die "expected one argument, the instance repository."
-  }
-  repo=${1:-${FACTORY_REPO:-}}
-  if [ -z "$repo" ]; then
-    usage >&2
-    die "no instance repository given: pass it as the argument or in FACTORY_REPO."
+  local repo name clone bin_dir config instance_file='' repositories='' kubeconfig='' context=''
+  # The former installer took the instance repository in FACTORY_REPO.
+  if [ -n "${FACTORY_REPO:-}" ]; then
+    repositories=$FACTORY_REPO
   fi
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      -h | --help)
+        usage
+        return 0
+        ;;
+      --instance-file | --instance-repository | --kubeconfig | --context)
+        if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+          usage >&2
+          die "$1 needs a value."
+        fi
+        case $1 in
+          --instance-file) instance_file=$(absolute_path "$2") ;;
+          --instance-repository) repositories="${repositories:+$repositories
+}$2" ;;
+          --kubeconfig) kubeconfig=$(absolute_path "$2") ;;
+          --context) context=$2 ;;
+        esac
+        shift 2
+        ;;
+      -*)
+        usage >&2
+        die "unknown option $1."
+        ;;
+      *)
+        repositories="${repositories:+$repositories
+}$1"
+        shift
+        ;;
+    esac
+  done
   [ -n "${HOME:-}" ] || die "HOME is not set."
+  repo=${TECHNOCOMPLEX_REPO:-$DEFAULT_REPO}
   name=$(repo_name "$repo")
   case $name in
     '' | . | .. | *[!A-Za-z0-9._-]*) die "cannot read a repository name from '$repo'." ;;
     *) ;;
   esac
-  clone="$HOME/.local/share/factory/$name"
+  clone="$HOME/.local/share/technocomplex/$name"
   bin_dir="$HOME/.local/bin"
+  config="${XDG_CONFIG_HOME:-$HOME/.config}/technocomplex/config.yaml"
 
   check_prerequisites "$repo"
   sync_clone "$repo" "$clone"
-  [ -x "$clone/factory" ] || die "$clone has no executable factory command at its root after the update."
+  [ -x "$clone/$COMMAND_PATH" ] || die "$clone has no executable $COMMAND_PATH after the update."
   write_launcher "$clone" "$bin_dir"
+  write_config "$config" "$instance_file" "$repositories" "$kubeconfig" "$context"
+  remove_old_launcher "$bin_dir"
   check_path "$bin_dir"
-  info "Done. Run: factory --help"
+  info "Done. Run: technocomplex doctor"
 }
 
 main "$@"

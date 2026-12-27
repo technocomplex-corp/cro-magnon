@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Stub of docker for the technocomplex tests: `run` runs the command on the host instead of in
+# the toolbox (technocomplex mounts host paths at the same path, so they mean the same thing),
+# with the --env and --workdir options applied. Images are names in $STUB_STATE/images.
+# Every call is logged to $STUB_STATE/docker.log.
+set -euo pipefail
+printf '%s\n' "$*" >>"$STUB_STATE/docker.log"
+images=$STUB_STATE/images
+touch "$images"
+case $1 in
+  info) exit 0 ;;
+  build)
+    [ ! -e "$STUB_STATE/build-fails" ] || exit 1
+    shift
+    while [ "$#" -gt 0 ]; do
+      case $1 in
+        --tag) echo "$2" >>"$images"; shift 2 ;;
+        *) shift ;;
+      esac
+    done ;;
+  image)
+    case $2 in
+      inspect) grep -qxF "$3" "$images" ;;
+      ls) cat "$images" ;;
+      rm) grep -vxF "$3" "$images" >"$images.new" || true; mv "$images.new" "$images" ;;
+    esac ;;
+  run)
+    shift
+    envs=() workdir=''
+    while [ "$#" -gt 0 ]; do
+      case $1 in
+        --env) envs+=("$2"); shift 2 ;;
+        --workdir) workdir=$2; shift 2 ;;
+        --user | --network | --cap-drop | --security-opt | --mount | --tmpfs) shift 2 ;;
+        --rm | --init | --interactive | --tty) shift ;;
+        -*) echo "docker stub: unknown option $1" >&2; exit 125 ;;
+        *) break ;;
+      esac
+    done
+    grep -qxF "$1" "$images" || { echo "docker stub: no image $1" >&2; exit 125; }
+    shift
+    [ -z "$workdir" ] || cd "$workdir"
+    exec env "${envs[@]}" "$@" ;;
+  *) echo "docker stub: unknown command $1" >&2; exit 1 ;;
+esac

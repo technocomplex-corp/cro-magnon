@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Stub of helm for the technocomplex tests: `template` runs the real helm ($REAL_HELM); a
+# release is the file $STUB_CLUSTER/helm/<namespace>/<release>, holding the install arguments.
+# Every call that reaches the cluster is logged to $STUB_STATE/helm.log.
+set -euo pipefail
+args=() ns=default
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --kube-context) shift 2 ;;
+    --namespace) ns=$2; shift 2 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
+[ "$1" != template ] || exec "$REAL_HELM" "$@" --namespace "$ns"
+printf '%s\n' "-n $ns $*" >>"$STUB_STATE/helm.log"
+case $1 in
+  list)
+    # list --all --filter ^NAME$ -q
+    name=${4#^}
+    name=${name%$}
+    [ ! -e "$STUB_CLUSTER/helm/$ns/$name" ] || echo "$name" ;;
+  install)
+    mkdir -p "$STUB_CLUSTER/helm/$ns" "$STUB_CLUSTER/crd-application"
+    printf '%s\n' "$*" >"$STUB_CLUSTER/helm/$ns/$2" ;;
+  *) echo "helm stub: unknown command $1" >&2; exit 1 ;;
+esac

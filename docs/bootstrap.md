@@ -7,6 +7,12 @@ to test the bootstrap locally.
 > the store credentials as the only secret the owner provides, then Argo CD and the forge, and a
 > root application rendered from the instance's `factory.yaml`; no age key and no ksops. See
 > [Install](product-spec.md#install). This page describes the bootstrap as it works until then.
+>
+> `technocomplex install` already automates this page's install steps, idempotently: it creates
+> only what is missing (namespace, `sops-age`, the repository credentials an instance keeps
+> SOPS-encrypted, the Argo CD release, the root application) and leaves the rest to Argo CD
+> (see [docs/factory-command.md](factory-command.md#technocomplex-install)). The steps below stay the
+> reference and the fallback.
 
 ## Overview
 

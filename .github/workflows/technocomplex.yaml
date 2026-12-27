@@ -1,0 +1,107 @@
+name: technocomplex
+
+# Checks the factory command (technocomplex/): shellcheck and hadolint, the command test with
+# stubs of docker, kubectl, helm and sops (no cluster), and the toolbox image, built and run.
+# No job reaches a cluster.
+
+on:
+  pull_request:
+    paths:
+      - technocomplex/**
+      - test/technocomplex/**
+      - apps/**
+      - bootstrap/root-app.yaml
+      - .github/workflows/technocomplex.yaml
+  push:
+    branches: [main]
+    paths:
+      - technocomplex/**
+      - test/technocomplex/**
+      - apps/**
+      - bootstrap/root-app.yaml
+      - .github/workflows/technocomplex.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: technocomplex-${{ github.ref }}
+  # Never cancel runs on main: every merged commit is validated.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    name: shellcheck and hadolint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      # renovate: datasource=github-releases depName=hadolint/hadolint
+      HADOLINT_VERSION: v2.16.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # shellcheck is preinstalled on the Ubuntu runner image.
+      - run: shellcheck technocomplex/technocomplex technocomplex/scripts/*.sh test/technocomplex/*.sh test/technocomplex/stubs/*
+      - name: Install hadolint
+        # The checksum comes from the release's checksums.sha256.
+        run: |
+          base="https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}"
+          curl -sSfL -o hadolint-linux-x86_64 "${base}/hadolint-linux-x86_64"
+          curl -sSfL -o checksums.sha256 "${base}/checksums.sha256"
+          grep ' \*\?hadolint-linux-x86_64$' checksums.sha256 | sed 's/ \*/  /' | sha256sum -c -
+          sudo install hadolint-linux-x86_64 /usr/local/bin/hadolint
+          rm hadolint-linux-x86_64 checksums.sha256
+      - run: hadolint technocomplex/toolbox/Dockerfile
+
+  test:
+    name: Command test (stubs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # git, yq (v4), kubectl and helm are preinstalled on the Ubuntu runner image; the test uses
+      # kubectl only for `kustomize` and helm only for `template`.
+      - run: test/technocomplex/command.sh
+
+  toolbox:
+    name: Toolbox image builds and runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Help works without the image
+        run: technocomplex/technocomplex help
+      - name: Build the image through the command, and run every tool
+        run: |
+          technocomplex/technocomplex shell bash -euo pipefail -c '
+            kubectl version --client
+            helm version
+            yq --version
+            git --version
+            sops --version
+            age --version
+          '
+      - name: doctor reports every item and fails without a configuration
+        run: |
+          if technocomplex/technocomplex doctor --kubeconfig /nonexistent >doctor.out; then
+            cat doctor.out
+            echo "::error::doctor succeeded without an instance or a kubeconfig"
+            exit 1
+          fi
+          cat doctor.out
+          for item in 'bash ' 'git version' 'Docker daemon reachable' 'toolbox image' \
+            'no config file' 'no instance' 'kubeconfig /nonexistent not readable'; do
+            grep -q "$item" doctor.out || { echo "::error::doctor does not report: $item"; exit 1; }
+          done
+      - name: The config file is read in the toolbox
+        run: |
+          printf 'instance:\n  repositories: [https://example.com/none.git]\nkubeconfig: /nonexistent\n' >config.yaml
+          technocomplex/technocomplex --config config.yaml doctor >doctor.out || true
+          cat doctor.out
+          grep -q 'config file .*/config.yaml' doctor.out
+          grep -q 'instance repository https://example.com/none.git not readable' doctor.out
