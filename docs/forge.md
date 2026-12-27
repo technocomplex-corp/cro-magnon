@@ -58,6 +58,11 @@ Step 7 of the migration. In this order:
 8. **Check**: run a backup (`technocomplex backup`, or [by hand](#backup)), then a restore
    test, before any repository moves. Both alerts clear once each has succeeded once.
 
+To turn a part of the forge off again, set its `enabled` parameter to `false`. `forge-backup`,
+`forge-config`, `forgejo-runner`, `buildkit` and `renovate` delete their resources when turned off;
+`forgejo` keeps its volume and everything else
+([turn a component off](values-contract.md#turn-a-component-off)).
+
 ## Secrets
 
 Every secret of the forge comes from the store through the ExternalSecrets in

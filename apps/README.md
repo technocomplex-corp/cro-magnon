@@ -53,6 +53,7 @@ Argo CD waits for every Application of a wave to be Healthy before starting the 
        # syncOptions:                 # added to CreateNamespace=true
        #   - ServerSideApply=true
        # externalSecrets: true        # its Secrets can come from the secret store
+       # pruneOnDisable: true         # turning it off deletes its resources (stateless only)
    ```
 
 2. Put its generic defaults in `values/<name>/values.yaml` (optional). Instance values go in
@@ -61,7 +62,15 @@ Argo CD waits for every Application of a wave to be Healthy before starting the 
    ExternalSecrets when the instance uses a secret store (see
    [docs/secrets.md](../docs/secrets.md#for-a-factory-component)); its chart still reads a plain
    Secret, so that instances without a store keep providing it themselves.
-3. Run `test/bootstrap/render.sh` to render and validate the result.
+3. Decide `pruneOnDisable`: `true` only if the component holds no data (stateless or job-only,
+   no volume claim, no CRD), then add it to the expected list in `test/bootstrap/render.sh`.
+4. Run `test/bootstrap/render.sh` to render and validate the result.
 
-Applications have no resources finalizer: deleting an Application never deletes what it
-deployed.
+## Turning a component off
+
+Only the Applications marked `pruneOnDisable: true` carry Argo CD's resources finalizer: turning
+them off (`enabled: false`) deletes what they deployed. The others, the components with a volume
+and the cluster's foundations, keep their resources running when their Application is deleted.
+The root application never has the finalizer. The rule, the list and the order to follow for a
+running component are in
+[docs/values-contract.md](../docs/values-contract.md#turn-a-component-off).
