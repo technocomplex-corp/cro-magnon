@@ -1,0 +1,142 @@
+# Defaults of the forge-config chart (docs/forge.md#accounts-and-protections): the forge's
+# organization, the accounts of the agents and the factory's tools, their teams, and the branch
+# and tag protections of every repository of the organization, applied through Forgejo's API by
+# a CronJob in Forgejo's namespace. The rights follow the forge identities of the product
+# specification (product-spec.md#forge); an instance sets only what is its own (the
+# organization's name, the owners, the repositories whose checks are required yet).
+
+# The Forgejo release whose API is used (values/forgejo/values.yaml).
+forgejo:
+  url: http://forgejo-http.forgejo.svc:3000
+  # Secret with the admin account (`username`, `password`): the forge's local admin.
+  adminSecret: forgejo-admin
+
+image:
+  repository: docker.io/library/python
+  tag: 3.13.18-alpine3.25
+
+# Every five minutes: a new repository gets its protections, then its teams, within minutes.
+# A change of these values applies at the next run. `technocomplex` may start one now.
+schedule: "*/5 * * * *"
+
+# The organization that holds every repository of the factory. Only the owners create
+# repositories in it: every account below has a repository limit of 0.
+organization:
+  # Placeholder: the instance sets its own.
+  name: factory
+  fullName: ""
+  visibility: private
+
+# The accounts that may push to the default branch and push tags, and the only ones that may
+# merge and approve. Empty: the forge's local admin (the Secret adminSecret), the owner's login
+# until single sign-on.
+owners: []
+
+# Approvals of an owner needed to merge to the default branch (product-spec.md#workflows: the
+# owner's approval while mode B is disabled).
+requiredApprovals: 1
+
+# Checks that must pass before a merge to the default branch, as glob patterns of commit status
+# contexts (Forgejo Actions reports `<workflow> / <job> (<event>)`), on the repositories whose
+# name matches `repositories`. An instance lists here only the repositories whose CI runs on the
+# forge, while they move (step 9 of the migration).
+requiredChecks:
+  contexts:
+    - "*gitleaks*"
+    - "*commitlint*"
+  repositories: ["*"]
+
+# Domain of the accounts' e-mail addresses (never used to send mail).
+emailDomain: noreply.invalid
+
+# One account and one team (of the same name) per entry. The key is the role, also used by
+# scripts/forge/forge-tokens.py, which issues their tokens. `team.units` gives each unit of the
+# repositories its access (read or write); a unit not listed is off for the team.
+#   repositories       name globs of the repositories the team gets; a read team that gets
+#                      them all ("*") includes them all, new ones on creation
+#   branchPrefixes     branches the account works on; every other branch is pushed by the
+#                      owners only (docs/forge.md#how-the-protections-work)
+#   pushDefaultBranch  may push to the default branch (the release commit)
+#   tags               tag patterns it may push, besides the owners
+accounts:
+  # The builder agent: works on its branches, opens pull requests, never merges.
+  dev:
+    username: dev
+    fullName: Dev agent
+    repositories: ["*"]
+    branchPrefixes: [feat/, fix/, tune/]
+    team:
+      permission: write
+      units:
+        repo.code: write
+        repo.issues: write
+        repo.pulls: write
+        repo.wiki: write
+        repo.projects: write
+        repo.releases: read
+        repo.packages: read
+        repo.actions: read
+  # The operator agent: reads the code, writes issues; no pull request unit, so on a private
+  # repository it cannot see, comment on or open a pull request.
+  ops:
+    username: ops
+    fullName: Ops agent
+    repositories: ["*"]
+    team:
+      permission: read
+      units:
+        repo.code: read
+        repo.issues: write
+  # Self-hosted Renovate: its branches and pull requests, its dependency dashboard issue.
+  renovate:
+    username: renovate
+    fullName: Renovate
+    repositories: ["*"]
+    branchPrefixes: [renovate/]
+    team:
+      permission: write
+      units:
+        repo.code: write
+        repo.issues: write
+        repo.pulls: write
+        repo.releases: read
+        repo.packages: read
+        repo.actions: read
+  # The release job of the forge's CI: the release commit on the default branch, the version
+  # tags, releases and packages.
+  release:
+    username: release
+    fullName: Release
+    repositories: ["*"]
+    pushDefaultBranch: true
+    tags: ["v*"]
+    team:
+      permission: write
+      units:
+        repo.code: write
+        repo.releases: write
+        repo.packages: write
+        repo.actions: read
+  # Argo CD: reads every repository of the organization, new ones on creation, so that the
+  # projects ApplicationSet finds them. Its token is issued by `technocomplex install`.
+  argocd:
+    username: argocd
+    fullName: Argo CD
+    repositories: ["*"]
+    team:
+      permission: read
+      units:
+        repo.code: read
+
+# No successful run for this long raises ForgeConfigNotApplied (needs the VictoriaMetrics
+# operator).
+alerts:
+  enabled: true
+  maxAgeMinutes: 60
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi

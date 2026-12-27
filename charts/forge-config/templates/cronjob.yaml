@@ -1,0 +1,72 @@
+{{- /*
+Applies the organization, the accounts, the teams and the protections of every repository
+(scripts/forge_config.py), every few minutes: a run changes only what differs, so a new
+repository gets its protections at the next run, and a change made by hand is undone.
+`technocomplex` starts one now: a Job named forge-config-<suffix> created from this CronJob
+(docs/forge.md#accounts-and-protections).
+*/ -}}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: forge-config
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forge-config.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: forge-config
+          annotations:
+            checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: forge-config
+              image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+              command: [python3, /config/forge_config.py, /config/config.json]
+              env:
+                - name: PYTHONDONTWRITEBYTECODE
+                  value: "1"
+                - name: FORGEJO_URL
+                  value: {{ .Values.forgejo.url | quote }}
+                - name: FORGEJO_ADMIN_USERNAME
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.forgejo.adminSecret }}
+                      key: username
+                - name: FORGEJO_ADMIN_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.forgejo.adminSecret }}
+                      key: password
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              resources: {{- toYaml .Values.resources | nindent 16 }}
+              volumeMounts:
+                - name: config
+                  mountPath: /config
+                  readOnly: true
+          volumes:
+            - name: config
+              configMap:
+                name: forge-config

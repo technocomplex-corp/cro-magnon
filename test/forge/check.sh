@@ -10,6 +10,7 @@
 #   5. checks the workflow rule of the template (no `container:` or `services:`);
 #   6. lints the scripts and tests the restore layout on a synthetic dump;
 #   7. generates BuildKit certificates and checks them.
+# The permission tests of the accounts (test/forge/accounts.sh) need Docker and run apart.
 #
 # Requires: helm, yq (v4), kubeconform, kyverno, shellcheck, python3 (>= 3.12), openssl. Needs
 # network access to the chart repositories and to the CRD schema catalog.
@@ -19,7 +20,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-forge_apps=(forgejo buildkit forgejo-runner forge-backup renovate)
+forge_apps=(forgejo buildkit forgejo-runner forge-backup forge-config renovate)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "==> Render the forge's Applications"
@@ -62,6 +63,10 @@ done
   || fail "the CronJob forge-restore must be suspended"
 [[ "$(yq 'select(.kind == "CronJob") | .spec.concurrencyPolicy' "$out/forgejo-runner.yaml")" == "Forbid" ]] \
   || fail "the runner must run one job at a time"
+yq -e 'select(.kind == "CronJob" and .metadata.name == "forge-config")' "$out/forge-config.yaml" > /dev/null \
+  || fail "forge-config renders no CronJob forge-config (technocomplex creates its Jobs from it)"
+yq -e 'select(.kind == "ConfigMap" and .metadata.name == "forge-config") | .data["config.json"] | from_json | .accounts.dev' \
+  "$out/forge-config.yaml" > /dev/null || fail "forge-config renders no configuration with the accounts"
 
 cat "$out"/*.yaml > "$out/all.yaml"
 
@@ -129,7 +134,8 @@ echo "    ${#workflows[@]} workflows checked"
 echo "==> Scripts"
 shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forge-backup/scripts/*.sh \
   "$root"/images/forge-runner/bin/* "$root"/test/forge/*.sh "$root"/test/lib/*.sh
-python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' "$root"/charts/forge-backup/scripts/*.py
+python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' "$root"/charts/forge-backup/scripts/*.py \
+  "$root"/charts/forge-config/scripts/*.py "$root"/scripts/forge/*.py "$root"/test/forge/*.py
 python3 "$root/test/forge/restore_layout_test.py"
 
 echo "==> BuildKit certificates"

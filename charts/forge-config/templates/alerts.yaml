@@ -1,0 +1,35 @@
+{{- /*
+No successful run of forge-config for an hour: a new repository may be left without its
+protections (and without its agents' teams), and a change made by hand stays. From the Job
+metrics of kube-state-metrics: a Job's completion time is set only when it succeeds, and the
+CronJob keeps its last successful Job. Rendered only where the VictoriaMetrics operator is
+installed.
+*/ -}}
+{{- if and .Values.alerts.enabled (.Capabilities.APIVersions.Has "operator.victoriametrics.com/v1beta1/VMRule") }}
+{{- $ns := .Release.Namespace }}
+{{- $done := printf "kube_job_status_completion_time{namespace=%q, job_name=~\"forge-config-.+\"}" $ns }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: forge-config
+  namespace: {{ $ns }}
+  labels: {{- include "forge-config.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: forge-config
+      rules:
+        - alert: ForgeConfigNotApplied
+          expr: >-
+            (time() - max({{ $done }}) > {{ mul .Values.alerts.maxAgeMinutes 60 }})
+            or absent({{ $done }})
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: The forge's accounts and protections were not applied for {{ .Values.alerts.maxAgeMinutes }} minutes
+            description: >-
+              No run of forge-config succeeded in namespace {{ $ns }} for
+              {{ .Values.alerts.maxAgeMinutes }} minutes: read the logs of its last Jobs. Until a
+              run succeeds, a new repository has no protections and no agent team, and a change
+              made by hand stays (docs/forge.md#accounts-and-protections).
+{{- end }}

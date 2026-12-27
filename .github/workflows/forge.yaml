@@ -1,8 +1,9 @@
 name: forge
 
-# Checks of the forge package (docs/forge.md#tests): rendering and policies, the runner's tools
-# image and a test build through rootless BuildKit. Nothing runs on a cluster. On main, the tools
-# image is published to GHCR when its VERSION has no image yet.
+# Checks of the forge package (docs/forge.md#tests): rendering and policies, the permission tests of
+# the accounts against a throwaway Forgejo in a container, the runner's tools image and a test
+# build through rootless BuildKit. Nothing runs on a cluster. On main, the tools image is
+# published to GHCR when its VERSION has no image yet.
 
 on:
   pull_request:
@@ -11,6 +12,7 @@ on:
       - charts/buildkit/**
       - charts/forgejo-runner/**
       - charts/forge-backup/**
+      - charts/forge-config/**
       - values/forgejo/**
       - values/forgejo-runner/**
       - values/buildkit/**
@@ -31,6 +33,7 @@ on:
       - charts/buildkit/**
       - charts/forgejo-runner/**
       - charts/forge-backup/**
+      - charts/forge-config/**
       - values/forgejo/**
       - values/forgejo-runner/**
       - values/buildkit/**
@@ -91,6 +94,20 @@ jobs:
           sudo tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
       - name: Check the forge package
         run: test/forge/check.sh
+
+  accounts:
+    name: Accounts and protections
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Permission tests against a throwaway Forgejo
+        run: test/forge/accounts.sh
 
   image:
     name: Tools image and BuildKit build
