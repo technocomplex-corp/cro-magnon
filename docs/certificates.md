@@ -155,7 +155,7 @@ when the clients that pin it are retired ([remove it](#remove-it)).
 
 | Application | Chart | Namespace | Wave | What it runs |
 | --- | --- | --- | --- | --- |
-| `traefik-default-certificate` | [`charts/traefik-default-certificate`](../charts/traefik-default-certificate/) | `traefik` | -4 | Traefik's TLSStore `default`, whose default certificate is the Secret `traefik-default-certificate`, and the ExternalSecret of that Secret |
+| `traefik-default-certificate` | [`charts/traefik-default-certificate`](../charts/traefik-default-certificate/) | `traefik` | 5 | Traefik's TLSStore `default`, whose default certificate is the Secret `traefik-default-certificate`, and the ExternalSecret of that Secret |
 
 - **The certificate**: self-signed, ECDSA P-256, valid 10 years, for the instance's host names and
   addresses. `technocomplex secrets` generates it on request and stores it in the platform store,
@@ -219,7 +219,9 @@ request of the factory, this section, the chart, its Application, its values, it
   renewal starts 30 days before expiry, which leaves time for retries.
 - **The fixed default certificate is missing from the store**: the ExternalSecret is not ready, so
   the `traefik-default-certificate` Application is Degraded; Traefik serves its self-signed default
-  meanwhile, and a pinned client fails. Store it (`technocomplex secrets`).
+  meanwhile, and a pinned client fails. The later sync waves of the root application (the agents,
+  wave 10) wait; it is in wave 5 so that the factory's tools do not. Store it (`technocomplex
+  secrets`).
 - **The fixed default certificate expires** (10 years): a client that only checks the pin keeps
   working; one that also checks the dates fails. Generate a new one and give the clients its pin.
 

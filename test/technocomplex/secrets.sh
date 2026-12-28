@@ -171,7 +171,7 @@ printf '%s\n' forgejo-client-id-0123456789 forgejo-client-secret-2 | run >"$work
 
 # 5d. Traefik's fixed default certificate (transitional). Declined (Enter): nothing generated.
 printf '\n' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "declining Traefik's certificate failed"; }
-grep -q "Traefik's fixed default certificate: not generated" "$work/out" || fail "decline: $(cat "$work/out")"
+grep -q 'Nothing to write' "$work/out" || fail "decline: $(cat "$work/out")"
 [ ! -e "$store/TRAEFIK_DEFAULT_TLS_CERT" ] && [ ! -e "$store/TRAEFIK_DEFAULT_TLS_KEY" ] || fail "declined, but written"
 # Its names come from the instance's values: Forgejo's address and Ingress, Grafana's, Argo CD's.
 mkdir -p "$work/instance/values/forgejo" "$work/instance/values/monitoring" "$work/instance/values/argocd"
@@ -223,6 +223,12 @@ cp "$cert" "$work/cert-before"
 printf '\n' | run --replace TRAEFIK_TLS >"$work/out" 2>&1 || { cat "$work/out"; fail "no name stopped the run"; }
 grep -q 'not generated: no host name or address' "$work/out" || fail "no name: $(cat "$work/out")"
 cmp -s "$cert" "$work/cert-before" || fail "a certificate without names replaced the stored one"
+# Half a pair, declined: a warning, and no pin of a certificate Traefik cannot serve.
+mv "$key" "$work/key-before"
+run </dev/null >"$work/out" 2>&1 || { cat "$work/out"; fail "half a pair stopped the run"; }
+grep -q 'has TRAEFIK_DEFAULT_TLS_CERT but not TRAEFIK_DEFAULT_TLS_KEY' "$work/out" || fail "half a pair: $(cat "$work/out")"
+grep -q 'pin sha256//' "$work/out" && fail "a pin was printed without its key"
+mv "$work/key-before" "$key"
 
 # 6. Again: nothing asked, nothing written, Cloudflare not called.
 : >"$work/curl.log"

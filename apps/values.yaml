@@ -160,14 +160,15 @@ applications:
   # kept in the secret store, so that a client that pins it keeps working across Traefik's
   # restarts (docs/certificates.md#fixed-default-certificate-transitional). Off by default: the
   # instance turns it on once `technocomplex secrets` has stored it. In Traefik's namespace, after
-  # Traefik, whose TLSStore CRD it needs, and after secret-stores, which its Secret comes from.
+  # Traefik, whose TLSStore CRD it needs, and after secret-stores, which its Secret comes from; in
+  # the late wave 5, so that a certificate missing from the store holds back no factory tool.
   # Turning it off deletes the TLSStore and its Secret: Traefik goes back to its self-signed one.
   traefik-default-certificate:
     enabled: false
     # Only a TLSStore and its Secret; the certificate itself stays in the secret store.
     pruneOnDisable: true
     externalSecrets: true
-    syncWave: -4
+    syncWave: 5
     namespace: traefik
     path: charts/traefik-default-certificate
 

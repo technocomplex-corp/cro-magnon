@@ -352,7 +352,7 @@ asks them again. No copy goes to the password manager: Cloudflare issues a new s
 
 Transitional, for Traefik's fixed default certificate
 ([certificates](certificates.md#fixed-default-certificate-transitional)): when either key is
-missing, it asks whether to generate it (Enter: no). Its names are the host names of the
+missing, it asks whether to generate it (Enter: no, and it asks again on the next run). Its names are the host names of the
 instance's values (Forgejo's `ROOT_URL` and Ingress hosts, Grafana's Ingress hosts, Argo CD's
 `global.domain`), plus the host names or IP addresses typed (the node's address, for example). It
 generates an ECDSA P-256 key and a self-signed certificate valid 10 years with openssl, into files

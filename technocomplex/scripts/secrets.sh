@@ -134,7 +134,8 @@ project_id=$(yq -p json -oy '.id // ""' "$work/project.json")
 [[ $project_id =~ ^[A-Za-z0-9-]+$ ]] || fail "no project ID for the slug $slug"
 target=(--domain "$domain" --projectId "$project_id" --env "$environment" --path /)
 
-# The keys of the project: only their names are used.
+# The keys of the project: only their names are used, and the value of TRAEFIK_DEFAULT_TLS_CERT
+# (a certificate, not a secret) to print its pin.
 read_project() {
   infisical export "${target[@]}" --silent --expand=false --include-imports=false --format json \
     >"$work/export.json" || fail "cannot read the Infisical project $slug (environment $environment)"
@@ -307,7 +308,7 @@ elif ! exists "$cert_key" || ! exists "$tls_key"; then
   IFS= read -r answer || true
   case $answer in
     y | Y | yes | YES) traefik_generate=1 ;;
-    *) traefik_note="Traefik's fixed default certificate: not generated. Only for an instance that turns on applications.traefik-default-certificate; to generate it later: technocomplex secrets." ;;
+    *) ;; # Not asked for: nothing to say, the question comes back on the next run.
   esac
 fi
 if [ -n "$traefik_generate" ]; then
@@ -346,17 +347,16 @@ if [ -n "$traefik_generate" ]; then
   fi
   if [ -z "$traefik_note" ]; then
     # The private key goes from openssl to a file on the tmpfs, never to a command line.
-    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/values/$tls_key" 2>/dev/null \
-      || fail "openssl cannot generate the key of Traefik's default certificate: nothing was written"
     san=$(IFS=,; printf '%s' "${traefik_names[*]}")
-    if openssl req -x509 -new -key "$work/values/$tls_key" -out "$work/values/$cert_key" -days 3650 \
+    if openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/values/$tls_key" 2>/dev/null \
+      && openssl req -x509 -new -key "$work/values/$tls_key" -out "$work/values/$cert_key" -days 3650 \
       -subj /CN=traefik-default-certificate -addext "subjectAltName=$san" \
       -addext basicConstraints=critical,CA:FALSE -addext keyUsage=critical,digitalSignature \
       -addext extendedKeyUsage=serverAuth 2>/dev/null; then
       new+=("$cert_key" "$tls_key")
     else
       rm -f "$work/values/$tls_key" "$work/values/$cert_key"
-      traefik_note="Traefik's fixed default certificate: not generated: openssl refuses its names (${traefik_names[*]})."
+      traefik_note="Traefik's fixed default certificate: not generated: openssl fails, with the names ${traefik_names[*]}."
     fi
   fi
 fi
@@ -377,7 +377,12 @@ if [ "${#new[@]}" -gt 0 ]; then
   infisical secrets set "${args[@]}" "${target[@]}" --type shared --silent >/dev/null \
     || fail "writing to Infisical failed; run technocomplex secrets again (it asks only what is missing)"
   echo "Written to the Infisical project $slug ($environment): ${new[*]}"
-  echo "No copy in the password manager: the provider issues a new one. External Secrets reads it within the hour."
+  if in_list "$cert_key" "${new[@]}"; then
+    echo "No copy in the password manager: a provider issues a new token, and technocomplex secrets --replace TRAEFIK_TLS"
+    echo "a new certificate (with a new pin). External Secrets reads it within the hour."
+  else
+    echo "No copy in the password manager: the provider issues a new one. External Secrets reads it within the hour."
+  fi
 elif [ "${#skipped[@]}" -eq 0 ] && [ -z "$forgejo_note" ] && [ -z "$traefik_note" ]; then
   echo "Nothing to write: every key is already in the Infisical project $slug ($environment)."
   echo "To type one again: technocomplex secrets --replace CLOUDFLARE (or FORGEJO_SSO, TRAEFIK_TLS)"
@@ -386,6 +391,8 @@ fi
 traefik_cert=''
 if in_list "$cert_key" ${new[@]+"${new[@]}"}; then
   traefik_cert=$work/values/$cert_key
+elif exists "$cert_key" && ! exists "$tls_key"; then
+  echo "warning: the store has $cert_key but not $tls_key: generate the pair again with technocomplex secrets --replace TRAEFIK_TLS" >&2
 elif exists "$cert_key"; then
   traefik_cert=$work/traefik-cert.pem
   NAME=$cert_key yq -p json -oy '.[] | select(.key == strenv(NAME)) | .value' "$work/export.json" >"$traefik_cert"
