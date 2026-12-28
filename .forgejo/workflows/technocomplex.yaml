@@ -102,7 +102,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           scripts/ci/changed.sh "$BASE_SHA" technocomplex/toolbox technocomplex/technocomplex \
-            technocomplex/scripts/toolbox-env.sh scripts/ci .forgejo/workflows/technocomplex.yaml
+            technocomplex/scripts/toolbox-env.sh scripts/ci/changed.sh .forgejo/workflows/technocomplex.yaml
       - name: Help works without the image
         if: steps.changed.outputs.run == 'true'
         run: technocomplex/technocomplex help

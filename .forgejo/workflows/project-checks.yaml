@@ -41,7 +41,9 @@ jobs:
   title:
     name: Pull request title (commitlint)
     if: github.event_name == 'pull_request'
-    runs-on: docker
+    # host: the factory's tools image, which has commitlint at the version of the preset; a warm
+    # runner keeps the preset it installed for another lock file.
+    runs-on: host
     timeout-minutes: 10
     steps:
       - name: The factory's rules, at the commit the project calls
@@ -51,7 +53,7 @@ jobs:
           git init -q factory
           git -C factory fetch -q --depth 1 "$FACTORY_URL" "$FACTORY_REF"
           git -C factory checkout -q FETCH_HEAD
-      - run: npm ci --prefix factory/presets/commitlint --ignore-scripts --no-audit --no-fund
+      - run: factory/scripts/ci/npm-ci-cached.sh factory/presets/commitlint /opt/presets/commitlint
       # Passed through the environment: a crafted title cannot inject shell commands.
       - name: Lint the title
         env:

@@ -18,7 +18,9 @@ concurrency:
 jobs:
   commitlint:
     name: commitlint
-    runs-on: docker
+    # host: the tools image, which has commitlint at the version of the preset; a warm runner keeps
+    # the preset it installed for another lock file (scripts/ci/npm-ci-cached.sh).
+    runs-on: host
     timeout-minutes: 10
     steps:
       # The preset is taken from the base branch, not from the pull request, so a pull
@@ -29,7 +31,9 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
-          sparse-checkout: presets/commitlint
+          sparse-checkout: |
+            presets/commitlint
+            scripts/ci
           persist-credentials: false
 
       # Bootstrap only: until the preset exists on the base branch, use the one of the pull
@@ -51,8 +55,14 @@ jobs:
             echo "PRESET_DIR=head/presets/commitlint" >> "$GITHUB_ENV"
           fi
 
+      # From the base branch too. Bootstrap only: before it has the script, a plain install.
       - name: Install the commitlint preset
-        run: npm ci --prefix "$PRESET_DIR" --ignore-scripts --no-audit --no-fund
+        run: |
+          if [ -x base/scripts/ci/npm-ci-cached.sh ]; then
+            base/scripts/ci/npm-ci-cached.sh "$PRESET_DIR" /opt/presets/commitlint
+          else
+            npm ci --prefix "$PRESET_DIR" --ignore-scripts --no-audit --no-fund
+          fi
 
       # The title is passed through an environment variable, never interpolated into the
       # script, so a crafted title cannot inject shell commands.

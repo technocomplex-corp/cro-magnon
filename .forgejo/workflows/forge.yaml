@@ -132,7 +132,8 @@ jobs:
         run: |
           scripts/ci/changed.sh "$BASE_SHA" images/forge-runner presets/commitlint \
             presets/semantic-release charts/buildkit scripts/forge/buildkit-certs.sh charts/forgejo-runner \
-            test/forge/buildkit-build.sh test/forge/build test/forge/dind.sh scripts/ci \
+            test/forge/buildkit-build.sh test/forge/build test/forge/dind.sh scripts/ci/changed.sh \
+            scripts/ci/runner-tools.sh \
             .forgejo/workflows/forge.yaml
       - name: The image's VERSION changes with its content
         if: github.event_name == 'pull_request' && steps.changed.outputs.run == 'true'

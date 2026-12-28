@@ -446,7 +446,13 @@ the path on its own filesystem, not in the job's container.
   down and deleted with the StatefulSet, so the next job, even after a quiet night, finds the label
   image and the images it built; its HOME (the cloned actions, npm's cache) and `/tmp` are
   `emptyDir`s kept for the life of the pod. Each job still gets a new job container, network and
-  volumes, removed after it.
+  volumes, removed after it. The commitlint jobs (`pr-title`, `project-checks`) run on `host` and
+  install nothing when they can: [`scripts/ci/npm-ci-cached.sh`](../scripts/ci/npm-ci-cached.sh)
+  links the tools image's copy of the preset when its lock file is the one under test, or the copy
+  an earlier job of the same runner installed in its HOME, read-only and under the SHA-256 of its
+  `package.json` and lock file (the last three are kept). Like the cloned actions and the daemon's
+  images, a job of the same runner could change that copy on purpose: the accepted risk of the
+  warm runners ([product spec](product-spec.md#actions-runner)).
 - **Fresh pods**, for `fresh`: a `ScaledJob` starts one pod per waiting `fresh` job, up to
   `fresh.maxJobs` (1); the pod runs `forgejo-runner one-job --wait`, takes that job and exits with
   its daemon, whose data and the runner's writable paths are `emptyDir`s: nothing a previous job
@@ -902,7 +908,8 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   dump, the warm runners' janitor against a stub `docker`
   ([`test/forge/runner-janitor.sh`](../test/forge/runner-janitor.sh): old leftovers removed, those
   of a running job kept, a prune above the bound only while no container runs) and the CI's path
-  filter ([`test/ci/changed.sh`](../test/ci/changed.sh)), and generates BuildKit certificates.
+  filter ([`test/ci/changed.sh`](../test/ci/changed.sh)) and npm cache
+  ([`test/ci/npm-ci-cached.sh`](../test/ci/npm-ci-cached.sh)), and generates BuildKit certificates.
   The helper pods of `forge-volume.sh` ([upgrade](#upgrade)) go through the same API rules and
   policies, and [`test/forge/forge-volume.sh`](../test/forge/forge-volume.sh) runs the script
   against a stub of kubectl: its refusals (Forgejo running, Argo CD's sync on, no `--confirm`, a
