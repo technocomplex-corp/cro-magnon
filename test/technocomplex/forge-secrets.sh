@@ -84,20 +84,22 @@ no_value_printed() { # OUTPUT FILE
   done
 }
 
-# 1. First run, with the R2 values: the thirteen keys.
+# 1. First run, with the R2 values: the fourteen keys.
 printf '%s\n' https://0123abcd.r2.cloudflarestorage.com/forge-backups/ AKID0123 'se/cr+et=' \
   | run >"$work/out1" 2>&1 || { cat "$work/out1"; fail "first run failed"; }
 expected="BUILDKIT_CA_CERT BUILDKIT_CLIENT_CERT BUILDKIT_CLIENT_KEY BUILDKIT_SERVER_CERT BUILDKIT_SERVER_KEY \
 FORGEJO_ADMIN_PASSWORD FORGEJO_ADMIN_USERNAME FORGEJO_RUNNER_SECRET FORGEJO_SECRET_KEY \
-FORGE_BACKUP_ACCESS_KEY_ID FORGE_BACKUP_RESTIC_PASSWORD FORGE_BACKUP_RESTIC_REPOSITORY FORGE_BACKUP_SECRET_ACCESS_KEY "
+FORGE_BACKUP_ACCESS_KEY_ID FORGE_BACKUP_RESTIC_PASSWORD FORGE_BACKUP_S3_BUCKET FORGE_BACKUP_S3_ENDPOINT \
+FORGE_BACKUP_SECRET_ACCESS_KEY "
 [ "$(keys)" = "$expected" ] || fail "first run wrote: $(keys)"
 [ "$(value FORGEJO_ADMIN_USERNAME)" = forge-admin ] || fail "admin username"
 [[ $(value FORGEJO_ADMIN_PASSWORD) =~ ^[A-Za-z0-9]{32}$ ]] || fail "admin password"
 [[ $(value FORGEJO_SECRET_KEY) =~ ^[0-9a-f]{64}$ ]] || fail "secret key"
 [[ $(value FORGEJO_RUNNER_SECRET) =~ ^[0-9a-f]{40}$ ]] || fail "runner secret: 40 hexadecimal characters"
 [[ $(value FORGE_BACKUP_RESTIC_PASSWORD) =~ ^[A-Za-z0-9]{48}$ ]] || fail "restic password"
-[ "$(value FORGE_BACKUP_RESTIC_REPOSITORY)" = s3:https://0123abcd.r2.cloudflarestorage.com/forge-backups/forgejo ] \
-  || fail "restic repository: $(value FORGE_BACKUP_RESTIC_REPOSITORY)"
+[ "$(value FORGE_BACKUP_S3_ENDPOINT)" = https://0123abcd.r2.cloudflarestorage.com ] \
+  || fail "S3 endpoint: $(value FORGE_BACKUP_S3_ENDPOINT)"
+[ "$(value FORGE_BACKUP_S3_BUCKET)" = forge-backups ] || fail "S3 bucket: $(value FORGE_BACKUP_S3_BUCKET)"
 [ "$(value FORGE_BACKUP_ACCESS_KEY_ID)" = AKID0123 ] || fail "access key id"
 [ "$(value FORGE_BACKUP_SECRET_ACCESS_KEY)" = 'se/cr+et=' ] || fail "secret access key"
 openssl verify -CAfile "$store/BUILDKIT_CA_CERT" "$store/BUILDKIT_SERVER_CERT" "$store/BUILDKIT_CLIENT_CERT" >/dev/null \
@@ -151,12 +153,13 @@ diff -r "$work/partial" "$store" >/dev/null || fail "the refused run changed the
 rm -rf "${store:?}"/*
 run </dev/null >"$work/out7" 2>&1 || { cat "$work/out7"; fail "run without R2 failed"; }
 [ "$(keys | wc -w)" = 10 ] || fail "without R2: $(keys)"
-grep -q 'Skipped: FORGE_BACKUP_RESTIC_REPOSITORY' "$work/out7" || fail "no skip message"
+grep -q 'Skipped: FORGE_BACKUP_S3_ENDPOINT' "$work/out7" || fail "no skip message"
 printf '%s\n' https://acc.r2.cloudflarestorage.com/bucket AKID 'secret' | run >"$work/out8" 2>&1 \
   || { cat "$work/out8"; fail "R2 run failed"; }
-grep -q 'Written to the Infisical project .*: FORGE_BACKUP_RESTIC_REPOSITORY FORGE_BACKUP_ACCESS_KEY_ID FORGE_BACKUP_SECRET_ACCESS_KEY$' \
+grep -q 'Written to the Infisical project .*: FORGE_BACKUP_S3_ENDPOINT FORGE_BACKUP_S3_BUCKET FORGE_BACKUP_ACCESS_KEY_ID FORGE_BACKUP_SECRET_ACCESS_KEY$' \
   "$work/out8" || fail "the R2 run wrote more: $(cat "$work/out8")"
-[ "$(value FORGE_BACKUP_RESTIC_REPOSITORY)" = s3:https://acc.r2.cloudflarestorage.com/bucket/forgejo ] || fail "repository"
+[ "$(value FORGE_BACKUP_S3_ENDPOINT)" = https://acc.r2.cloudflarestorage.com ] || fail "endpoint"
+[ "$(value FORGE_BACKUP_S3_BUCKET)" = bucket ] || fail "bucket"
 no_value_printed "$work/out8"
 
 # 8. A wrong URL, or a missing token value, writes nothing.
@@ -177,7 +180,7 @@ if run --admin-username admin >/dev/null 2>&1; then fail "the reserved admin log
 # --admin-username for an existing login is refused, not ignored.
 if run --admin-username someone </dev/null >"$work/out11" 2>&1; then fail "--admin-username ignored"; fi
 grep -q 'add --replace FORGEJO_ADMIN_USERNAME' "$work/out11" || fail "--admin-username: $(cat "$work/out11")"
-# The restic repository is always the bucket's forgejo prefix: an s3: answer is refused.
+# The answer is the bucket's S3 API URL: an s3: answer is refused.
 rm -f "$store"/FORGE_BACKUP_*
 if printf '%s\n' s3:https://acc.r2.cloudflarestorage.com/bucket A B | run >"$work/out12" 2>&1; then
   fail "an s3: answer was accepted"

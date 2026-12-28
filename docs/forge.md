@@ -7,7 +7,8 @@ implements steps 6 and 8 of the
 [migration to the three layers](product-spec.md#migration-to-the-three-layers); the decisions
 are in the product specification ([Forge](product-spec.md#forge),
 [Actions runner](product-spec.md#actions-runner), [Recovery](product-spec.md#recovery),
-[Restore test](product-spec.md#restore-test), [Secrets](product-spec.md#secrets)).
+[Restore test](product-spec.md#restore-test), [Secrets](product-spec.md#secrets)). Its backup is
+the factory's, K8up, as for any service ([backup.md](backup.md)): the forge only declares it.
 
 Until `factory.yaml` exists (step 3), the package is deployed by the current app of apps
 ([apps/](../apps/)): one Application per component, **all off by default**, with their defaults
@@ -21,7 +22,6 @@ Access is on ([single-sign-on.md](single-sign-on.md#forgejo), off by default).
 | `buildkit` | [`charts/buildkit`](../charts/buildkit/) | `buildkit` (`baseline`) | 0 | Rootless BuildKit, an optional image builder behind mutual TLS |
 | `keda` | KEDA's official chart (`kedacore/keda`) | `keda` (`restricted`) | -10 | KEDA, which starts a runner pod for each waiting CI job ([Actions runner](#actions-runner)) |
 | `forgejo-runner` | [`charts/forgejo-runner`](../charts/forgejo-runner/) | `forgejo-runner` (`privileged`) | 5 | The Actions runner, each pod with its own Docker daemon (Docker-in-Docker): warm runners for the checks, a fresh pod per job that reads a secret or publishes |
-| `forge-backup` | [`charts/forge-backup`](../charts/forge-backup/) | `forgejo` | 5 | The daily backup, the monthly restore test, the restore Job, their alerts |
 | `forge-config` | [`charts/forge-config`](../charts/forge-config/) | `forgejo` | 5 | The organization, the accounts and teams, the branch and tag protections of every repository ([accounts and protections](#accounts-and-protections)) |
 | `renovate` | Renovate's official chart | `renovate` (`restricted`) | 5 | Self-hosted Renovate as a CronJob ([renovate.md](renovate.md#self-hosted-renovate-on-the-forge)) |
 
@@ -45,9 +45,9 @@ Step 7 of the migration. In this order:
    keeps a 40 GiB cache volume, and each pod may fill 40 GiB more of the node's disk with its
    `emptyDir`s; KEDA asks for about 300 MiB; BuildKit asks for 512 MiB and may use 4 GiB.
 2. **The off-site bucket**: create a Cloudflare R2 bucket for the forge's backups, and an R2 API
-   token with *Object Read & Write* on that bucket only. The restic repository is
-   `s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>/forgejo`; the first backup creates
-   it.
+   token with *Object Read & Write* on that bucket only ([backup.md](backup.md#turn-it-on-in-an-instance),
+   steps 1 and 2). K8up's restic repository is the bucket's root,
+   `s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>`; the first backup creates it.
 3. **The secrets**, in the secret store (Infisical, project of the platform), under the keys of
    [Secrets](#secrets). `technocomplex forge init` does this step, waits for the forge and issues
    its tokens ([factory command](factory-command.md#technocomplex-forge-init)); by itself,
@@ -81,16 +81,19 @@ Step 7 of the migration. In this order:
    secret.
 7. **Turn it on**, in one pull request of the infra repository: the Helm parameters
    `applications.forgejo.enabled=true`, `applications.buildkit.enabled=true`,
-   `applications.keda.enabled=true`, `applications.forgejo-runner.enabled=true` and
-   `applications.forge-backup.enabled=true` on the root application (see [values-contract.md](values-contract.md#root-application-patch)).
+   `applications.keda.enabled=true` and `applications.forgejo-runner.enabled=true` on the root
+   application, and for its [backup](#backup) `applications.forgejo.backup=true` with
+   `applications.k8up.enabled=true` (see [values-contract.md](values-contract.md#root-application-patch)).
    `forge-config` and `renovate` wait for step 8 ([turn the accounts on](#turn-the-accounts-on)).
-8. **Check**: run a backup (`technocomplex backup`, or [by hand](#backup)), then a restore
-   test, before any repository moves. Both alerts clear once each has succeeded once. *Not for now
-   (owner, 2026-12-28): the forge has no backup until K8up comes, in a transformation of its own;
-   `forge-backup` stays off and `technocomplex forge init` neither needs nor checks it.*
+8. **Check**: run a backup ([a backup now](#a-backup-now)), then [try the restore once](#try-it-once),
+   before any repository moves. `K8upBackupMissing` clears after the first backup. `technocomplex
+   forge init` neither needs nor checks the backup (it passes `--without-backup`): the owner adds
+   its keys with `technocomplex forge-secrets` and turns `k8up` and `forgejo.backup` on when the
+   bucket exists.
 
-To turn a part of the forge off again, set its `enabled` parameter to `false`. `forge-backup`,
-`forge-config`, `forgejo-runner`, `buildkit` and `renovate` delete their resources when turned off;
+To turn a part of the forge off again, set its `enabled` parameter to `false` (`backup` to `false`
+for its backup: its Schedule goes, its snapshots stay in the bucket). `forge-config`,
+`forgejo-runner`, `buildkit` and `renovate` delete their resources when turned off;
 `forgejo` keeps its volume and everything else, and `keda` its CRDs (with them, the runner's
 ScaledJob) ([turn a component off](values-contract.md#turn-a-component-off)), and KEDA keeps
 running: the runner goes back to its CronJob with `mode: cronJob` ([Actions runner](#actions-runner)).
@@ -104,15 +107,15 @@ instance without a store can still provide them itself.
 
 | Store key | Secret (namespace) | Use | Copy in the password manager |
 | --- | --- | --- | --- |
-| `FORGEJO_ADMIN_USERNAME`, `FORGEJO_ADMIN_PASSWORD` | `forgejo-admin` (`forgejo`) | Forgejo's local admin, kept in sync at each start; the restore test reads both forges with it | Yes |
+| `FORGEJO_ADMIN_USERNAME`, `FORGEJO_ADMIN_PASSWORD` | `forgejo-admin` (`forgejo`) | Forgejo's local admin, kept in sync at each start | Yes |
 | `FORGEJO_SECRET_KEY` | `forgejo-secrets` (`forgejo`) | Forgejo's `SECRET_KEY`: decrypts the credentials stored in its database (push mirror tokens, ...). Any random string, for example `openssl rand -hex 32` | Yes |
 | `FORGEJO_RUNNER_SECRET` | `forgejo-secrets` (`forgejo`), `forgejo-runner` (`forgejo-runner`) | Shared secret of the runner's registration: exactly 40 hexadecimal characters, `openssl rand -hex 20` | No: a new one registers a new runner |
 | `FORGEJO_RUNNER_SCALER_TOKEN` | `forgejo-runner-scaler` (`forgejo-runner`) | The Forgejo token with which KEDA reads the CI queue ([tokens](#tokens)) | No: the forge issues it again |
 | `BUILDKIT_CA_CERT`, `BUILDKIT_SERVER_CERT`, `BUILDKIT_SERVER_KEY` | `buildkit-server-tls` (`buildkit`) | Server side of BuildKit's mutual TLS ([certificates](#buildkit-certificates)) | No: new ones can be generated |
 | `BUILDKIT_CA_CERT`, `BUILDKIT_CLIENT_CERT`, `BUILDKIT_CLIENT_KEY` | `buildkit-client-tls` (`forgejo-runner`) | Client side, for the runner's jobs | No |
-| `FORGE_BACKUP_RESTIC_REPOSITORY` | `forge-backup` (`forgejo`) | The restic repository in the bucket (see step 2 above) | Yes |
-| `FORGE_BACKUP_RESTIC_PASSWORD` | `forge-backup` (`forgejo`) | Encrypts the snapshots: without it, no snapshot can be read | Yes |
-| `FORGE_BACKUP_ACCESS_KEY_ID`, `FORGE_BACKUP_SECRET_ACCESS_KEY` | `forge-backup` (`forgejo`) | The bucket's API token | Yes |
+| `FORGE_BACKUP_S3_ENDPOINT`, `FORGE_BACKUP_S3_BUCKET` | `k8up-repo` (`forgejo`) | The forge's R2 bucket: the account's S3 API endpoint and the bucket's name (see step 2 above); K8up's operator reads them | Yes |
+| `FORGE_BACKUP_RESTIC_PASSWORD` | `k8up-repo` (`forgejo`) | Encrypts the snapshots: without it, no snapshot can be read | Yes |
+| `FORGE_BACKUP_ACCESS_KEY_ID`, `FORGE_BACKUP_SECRET_ACCESS_KEY` | `k8up-repo` (`forgejo`) | The bucket's API token | Yes |
 | `RENOVATE_FORGE_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | `renovate` (`renovate`) | Renovate's forge token ([tokens](#tokens)); a read-only GitHub token for release notes and the shared preset | No: the forge issues the token again |
 | `FORGE_DEV_TOKEN`, `FORGE_OPS_TOKEN` | None in the cluster while the agents run outside it | The agents' forge tokens ([tokens](#tokens)), each in the store of its agent's scope, which only that agent reads | No: the forge issues them again |
 | `FORGE_MIRROR_GITHUB_TOKEN` | None: `technocomplex forge migrate` gives it to each push mirror, which Forgejo keeps encrypted with `FORGEJO_SECRET_KEY` | The GitHub token of the mirrors: Contents and Workflows write on the mirror repositories only ([repositories move](#repositories-move)). GitHub creates it; the owner types it | No: GitHub issues it again |
@@ -675,15 +678,15 @@ The `forgejo` Application runs **Forgejo 17** (`image.tag` in
 maintainers keep the chart on the LTS. The owner chose 17 on 2026-12-28 for the
 [job logs of the API](#job-logs-through-the-api), knowing that 17 is supported until 2027-01-28:
 the forge then follows 18, and 19, the next LTS (2027-04-15). The same version is pinned for the
-sidecar `register-runner` and in [`charts/forge-backup`](../charts/forge-backup/values.yaml)
-(`forgejo dump` must match the forge); `test/forge/check.sh` fails when they differ, and Renovate
-updates the latter two together, the first by hand in its pull request.
+sidecar `register-runner`; `test/forge/check.sh` fails when they differ, and Renovate updates the
+latter, the first by hand in its pull request. The backup runs `forgejo dump` inside the running
+container, whatever its version.
 
 **A new major cannot be undone**: Forgejo migrates its database at the first start, and refuses to
 start on a database of a newer version. Read the release notes of every major in between
 ([Forgejo's upgrade guide](https://forgejo.org/docs/latest/admin/upgrade/)), and take a copy of
-the volume first: while `forge-backup` is off (no off-site bucket yet), nothing else would bring
-the forge back. [`scripts/forge/forge-volume.sh`](../scripts/forge/forge-volume.sh) takes a cold
+the volume first, even with the nightly backup on: a cold copy restores the old version as it
+was, with no import. [`scripts/forge/forge-volume.sh`](../scripts/forge/forge-volume.sh) takes a cold
 copy, Forgejo stopped: the whole volume `forgejo-data` (repositories, SQLite database, LFS,
 packages, `app.ini`) as a tar on the owner's machine, which the old version starts on again as is,
 with no import. It needs `kubectl` and `yq`, for example in the toolbox, which mounts the current
@@ -715,7 +718,7 @@ Each step can be tried first with `--dry-run`. The order:
    helper pod (Forgejo's image, read-only mount, Pod Security `restricted`), checks that the tar
    holds every entry of the volume and writes `forgejo-<old version>.tar.sha256`. Keep both off the
    cluster until the new version has run for a while. Both refuse while another pod mounts the
-   volume (a Job of `forge-backup`, once it is on). To give up here instead, `tc start`.
+   volume (a forgotten helper pod, for example). To give up here instead, `tc start`.
 3. **Instance pin bump**: merge the instance pull request that pins the root application to the
    new release, and apply it as the instance does (`kubectl apply -k <infra>/bootstrap`,
    [values contract](values-contract.md#root-application-patch)). Applying the root application
@@ -761,96 +764,121 @@ migrated repositories (17), which Forgejo no longer reads.
 
 ## Backup
 
-The CronJob `forge-backup` (namespace `forgejo`), daily at 02:17:
+The forge is backed up by K8up like any service of the factory ([backup.md](backup.md)): its
+declaration, [`values/forgejo/backup.yaml`](../values/forgejo/backup.yaml), turned on with
+`applications.forgejo.backup: true`, is all it adds. Its Schedule `forgejo` (namespace `forgejo`):
 
-1. an init container runs `forgejo dump` (Forgejo's image, same version as the forge) in a pod on
-   Forgejo's node, mounting the same ReadWriteOnce volume while Forgejo keeps running. The dump
-   is an uncompressed tar, so that restic deduplicates it from day to day; it leaves out the
-   logs, the search index and the archive cache, which Forgejo rebuilds;
-2. restic encrypts it into the repository of the off-site bucket (created on the first run),
-   dated at the start of the dump,
-   applies the retention, **7 daily and 4 weekly snapshots** (`restic forget --prune`), and
-   checks the repository.
+1. **nightly at 02:17**, K8up runs the backup command of Forgejo's pod, the annotation of the
+   declaration, in its container `forgejo`: `forgejo dump --type tar --file -`, the forge's own
+   command, whatever its version, while Forgejo keeps running. K8up streams what it prints into
+   restic, to the forge's R2 bucket, as one file `/forgejo-forgejo.tar` of host `forgejo`, tagged
+   `forgejo` and `scheduled`. The dump is an uncompressed tar, so that restic deduplicates it from
+   night to night; it holds the SQL export of the database, the repositories, LFS, attachments,
+   packages, Actions logs and artifacts, and `app.ini`; it leaves out the logs, the search index
+   and the archive cache, which Forgejo rebuilds. Its temporary files go to the pod's `/tmp`;
+2. **weekly**, `restic check` (Sundays 05:43, once the night's backup has surely ended), then the
+   retention, **7 daily and 4 weekly snapshots** of the `scheduled` ones, and `restic prune`
+   (Sundays 06:13).
 
-The SQL export of the database (`forgejo-db.sql`) is in each dump, and is what a restore imports:
-the SQLite file the dump copies as is may have been read during a write.
+Why `forgejo dump` through K8up's backup command, rather than a copy of the volume: it is a
+consistent copy of a running forge, with no downtime. The SQL export (`forgejo-db.sql`) is what a
+restore imports; the SQLite file a live copy reads may be caught mid-write. A cold copy (Forgejo
+stopped) would be consistent too, but would stop the forge every night; a copy of the volume while
+Forgejo runs could hold a torn database. The repositories are copied as they are on disk: a push
+during the dump lands in the next night's snapshot.
 
-**Alerts** (VMRule `forge-backup`, in Grafana and VMAlert), from the Job metrics of
-kube-state-metrics: `ForgeBackupMissing` (critical) when no backup Job succeeded for 36 hours or
-none is known, `ForgeBackupFailed` while a backup Job that failed after its retries is in the
-CronJob's history,
-`ForgeRestoreTestMissing` when no restore test succeeded for 35 days, `ForgeRestoreTestFailed`.
-A new forge raises `ForgeBackupMissing` until its first backup, on purpose.
+K8up's jobs run in `forgejo` at Pod Security `restricted`; the dump itself runs inside Forgejo's
+container, as Forgejo's user. A dump cut short (Forgejo stopped during the backup) fails the backup
+(`K8upJobFailed`), and the restore refuses such a snapshot before it changes anything. The alerts
+are the factory's common ones ([backup.md](backup.md#alerts)): `K8upBackupMissing` (critical) when
+no backup of `forgejo` succeeded for 36 hours, `K8upJobFailed` when the last backup, check or prune
+failed.
 
-**A backup now** (what `technocomplex backup` does):
+### A backup now
+
+What `technocomplex backup` will do ([backup.md](backup.md#a-backup-now)):
 
 ```sh
-kubectl -n forgejo create job --from=cronjob/forge-backup "forge-backup-manual-$(date +%s)"
+technocomplex shell /run/technocomplex/ai-factory/scripts/backup/backup-now.sh forgejo forgejo
 ```
 
-The name must start with `forge-backup-` for the alerts to count it. To list the snapshots, run
-`restic snapshots` with the four values of the Secret `forge-backup`.
+It prints the snapshot's ID last. Before a Forgejo upgrade, `--tag pre-upgrade --tag
+forgejo-<version>`: the weekly prune never forgets that snapshot, and the rollback restores its ID
+([restore](#restore)). To list the snapshots: `kubectl -n forgejo get snapshots.k8up.io`.
+
+### Size
+
+The forge's backup against R2's free tier (10 GB-month): **well below, a few hundred MB today and
+about 1 to 2 GB at most with container images**. Measured on 2026-12-28 through the forge's API:
+its 7 repositories take 12.5 MB; a `forgejo dump` of a test forge with the same layout (an account,
+an organization, a repository, a package of 100 kB) takes 6.6 MB, mostly Forgejo's own files. Not
+measurable from outside the cluster: the registry's packages (container images), Actions logs and
+artifacts, and the database. The owner measures them once:
+
+```sh
+kubectl -n forgejo exec deploy/forgejo -c forgejo -- du -sh /data/git /data/packages /data/actions_log /data/actions_artifacts /data/lfs /data/forgejo.db
+```
+
+The restic repository holds one full copy (compressed: the repositories, the database and the logs
+shrink, container image layers do not) plus what changed over the retention, about a month of daily
+changes. Container images are what could make it grow; the registry's cleanup rules are the lever.
+After the first backup, the real figure: `restic stats --mode raw-data` with the values of the
+Secret `k8up-repo`, or the bucket's size in Cloudflare.
 
 ## Restore
 
-`technocomplex restore-forge` restores the live forge from a snapshot ([recovery](product-spec.md#recovery)).
-The cluster side is the suspended CronJob `forge-restore`, which never runs on a schedule; the
-command drives it:
-
-1. stop Forgejo and keep it stopped: when Argo CD manages it, turn off the automatic sync of the
-   `forgejo` Application first (and keep the root application from turning it back on, as
-   `forge-rescue` does), then scale the Deployment to 0; on a new cluster, install it with
-   replicas 0. Wait until its pod is gone;
-2. create a Job from `forge-restore` with `CONFIRM=restore-forge` in the `layout`
-   container, and `SNAPSHOT=<id>` in the `fetch` init container to pick a snapshot other than the
-   latest. The Job fetches the dump, checks it holds a database export and repositories, rebuilds
-   the SQLite database from the export and checks it; only then, and only if no pod of Forgejo is
-   live (it lists them with a service account limited to that), it **empties the volume
-   `forgejo-data`**, lays the dump out on it, puts the database in place, checks again that
-   Forgejo did not start meanwhile. Nothing writes the Git hooks: since Forgejo 16 they live in
-   one place, which Forgejo writes at each start, and the repositories' own `hooks/` directories
-   are no longer read. With `DB_SOURCE=raw` it keeps
-   the dump's database file instead, a fallback if the export does not import;
-3. start Forgejo with mirroring and Actions off (Helm override), reconcile with the GitHub
-   mirrors, then return to the Application's values ([recovery](product-spec.md#recovery)).
-
-Without the command, step 2 by hand:
+The forge's restore, from a snapshot of its K8up backup, with tools of the owner's machine (in the
+toolbox) and the cold-copy script of the [upgrade](#upgrade); it replaces the whole volume
+`forgejo-data` and loses what the forge did since the snapshot. `technocomplex restore-forge` will
+drive the same steps ([recovery](product-spec.md#recovery)).
 
 ```sh
-kubectl -n forgejo create job --from=cronjob/forge-restore forge-restore-manual \
-  --dry-run=client -o yaml \
-  | yq '(.spec.template.spec.containers[] | select(.name == "layout") | .env[] | select(.name == "CONFIRM") | .value) = "restore-forge"' \
-  | kubectl apply -f -
+cd <a directory with room for the dump, twice>
+fetch() { technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh "$@"; }
+tc() { technocomplex shell /run/technocomplex/ai-factory/scripts/forge/forge-volume.sh "$@"; }
 ```
 
-## Restore test
+1. **Fetch the snapshot**: `fetch forgejo forgejo <snapshot ID or latest> forgejo-dump.tar` (a
+   helper pod in `forgejo`, restic's image, `restricted`, streams `restic dump` to the file, then
+   `forgejo-dump.tar.sha256`). The IDs: `backup-now.sh` prints one, `kubectl -n forgejo get
+   snapshots.k8up.io` lists them;
+2. **Lay it out**: `tc from-dump forgejo-dump.tar forgejo-volume.tar`, on this machine, changes
+   nothing on the cluster: [`restore_layout.py`](../scripts/forge/restore_layout.py) checks the dump
+   is a whole tar with a database export, rebuilds the SQLite database from that export (the
+   SQLite file the dump copied live may be torn; `DB_SOURCE=raw` keeps it instead, if the export
+   does not import), maps the dump onto the volume's layout, and the volume's content is written
+   as `forgejo-volume.tar` with its `.sha256`;
+3. **Stop Forgejo**: wait until CI is idle, then `tc stop` (Argo CD's automatic sync of `root` and
+   `forgejo` off, Forgejo scaled to 0);
+4. **Put it on the volume**: `tc restore forgejo-volume.tar --confirm` empties the volume and
+   extracts the tar into it, as Forgejo's user, and checks the number of entries;
+5. **Start Forgejo**: `tc start`, on the version the dump was taken with (the version of the
+   snapshot's day; a newer one migrates it), then the checks below. Before a mirror pushes the
+   restored, older state to GitHub, compare with the mirrors ([recovery](product-spec.md#recovery)).
 
-The CronJob `forge-restore-test`, monthly, restores the latest snapshot and compares it with the
-live forge:
+What comes back: the repositories, issues, pull requests, accounts and organizations, packages, LFS
+objects, attachments, Actions history, and the runners' registrations (in the database, with their
+UUIDs; the sidecar registers them again with the same secret); `app.ini` with its `SECRET_KEY`,
+which decrypts the credentials the database holds. Single sign-on comes back too: its
+authentication source is in the database, and Forgejo's init container sets it again from the
+Secret `forgejo-oidc` at each start.
 
-- the restored copy lives in **the Job's own pod**, on `emptyDir` volumes: an init container
-  fetches the dump, a second lays it out and rebuilds the database, then Forgejo starts on it as a
-  sidecar, listening on the pod's loopback only, with mirrors, webhooks, Actions, mail and
-  federation off, so the copy never pushes to GitHub or wakes an agent;
-- the check reads both forges with the admin account: every live repository created before the
-  snapshot must be in the copy; the head of `main` of each repository (or of
-  `restoreTest.repositories`) must match the live one, or be an ancestor of it whose missing
-  commits were committed at most `maxBehind` (24 h) before the snapshot;
-  the number of issues and pull requests must be within 10 % (at least 5) of the live one;
-- the Job fails when a check fails, and the pod, with the copy, is deleted with the Job.
+### Try it once
 
-This differs from the mechanism the specification proposes, a throwaway namespace: a namespace
-would need cluster-wide rights to create and delete namespaces and to run a second Forgejo with
-its own Service, for no extra isolation; the pod's volumes and loopback isolate the copy as well,
-and nothing is left behind if the test fails half-way. The full drill on a throwaway cluster
-(`technocomplex restore-test --full`) is unchanged.
+When the backups are turned on (owner, 2026-12-28: no monthly restore test), the owner tries the
+restore once, on the live forge, at a quiet moment, right after a backup, so that nothing is lost:
+CI idle, [a backup now](#a-backup-now), then the five steps above with its snapshot ID. Then
+check, and note the result in an issue of the instance repository:
 
-**A restore test now** (what `technocomplex restore-test` does):
+- the web UI: sign in through single sign-on and with the local admin; the repositories, a few
+  issues and pull requests, the organization's members, the registry's packages are there;
+- `kubectl -n forgejo logs deploy/forgejo -c register-runner` says both runners registered, and a
+  pull request's checks run (the runners kept their registration);
+- a push mirror syncs to GitHub, a Job of `forge-config` succeeds and changes nothing.
 
-```sh
-kubectl -n forgejo create job --from=cronjob/forge-restore-test "forge-restore-test-manual-$(date +%s)"
-kubectl -n forgejo logs -f -l job-name=<that name> -c check
-```
+The same steps, without a cluster, run on every pull request with Forgejo's own binary
+([tests](#tests)): the dump of a forge with content, laid out by `from-dump`, gives back the same
+repositories, branches, pull requests, issues, accounts, runners and packages.
 
 ## Rescue
 
@@ -865,17 +893,16 @@ revert is merged.
 The command is developed apart ([#67](https://github.com/technocomplex-corp/cro-magnon/issues/67));
 these subcommands drive what this package ships:
 
-- `backup`: create a Job `forge-backup-manual-<timestamp>` from the CronJob `forge-backup`,
-  follow its logs, then list the last snapshots (a `restic snapshots` in the toolbox, with the
-  Secret `forge-backup`).
-- `restore-test`: the same with `forge-restore-test`, following the container `check`.
-- `restore-forge [--snapshot <id>] [--from-mirror]`: the [restore](#restore) sequence (automatic
-  sync of the `forgejo` Application off, Forgejo scaled to 0, the Job, Forgejo started with
+- `backup`: run [`scripts/backup/backup-now.sh`](../scripts/backup/backup-now.sh) `forgejo forgejo`
+  ([a backup now](#a-backup-now)), then list the last snapshots (`kubectl -n forgejo get
+  snapshots.k8up.io`).
+- `restore-forge [--snapshot <id>] [--from-mirror]`: the [restore](#restore) sequence (the
+  snapshot fetched and laid out, Forgejo stopped, the volume replaced, Forgejo started with
   mirroring and Actions off), then the reconcile with the mirrors and the return to the
   Application's values; `install` calls it when a dump exists.
 - `forge-rescue`: the [rescue](#rescue) sequence.
-- `status`: the age of the last successful Jobs of `forge-backup`, `forge-restore-test` and
-  `forge-config`.
+- `status`: the age of the last successful backup (K8up's Backups in `forgejo`) and of the last
+  successful Job of `forge-config`.
 - `forge-config`: create a Job `forge-config-manual-<timestamp>` from the CronJob `forge-config`
   and follow its logs ([accounts and protections](#accounts-and-protections)).
 - `install`: issue Argo CD's token with `scripts/forge/forge-tokens.py argocd` (step 11). The
@@ -943,7 +970,10 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   `kernel.apparmor_restrict_unprivileged_userns` is set to `0`: Ubuntu 24.04 blocks the user
   namespaces of rootlesskit otherwise.
 
-`test/bootstrap/render.sh` also renders and validates the six Applications with the others, and
-`keda`,
-`test/lib/pod_rules.py` included. The
-first real backup and restore test run when the forge is turned on (step 7).
+`test/bootstrap/render.sh` also renders and validates the five Applications with the others, and
+`keda`, Forgejo with its backup declaration and charts/backup,
+`test/lib/pod_rules.py` included. The backup's own checks are in the `backup` workflow
+([backup.md](backup.md#tests)): K8up, the backup switch and the forge's declaration, Pod Security
+of K8up's job pods, the alerts' unit tests, and the forge's backup command and restore, run against
+Forgejo's own binary, for its pinned version and for 15. The first real backup and the restore,
+[tried once](#try-it-once), run when the forge's backup is turned on (step 7).

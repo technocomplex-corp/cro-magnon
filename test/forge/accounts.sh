@@ -13,7 +13,7 @@ name="forge-accounts-test-$$"
 trap 'docker rm -f "$name" > /dev/null 2>&1 || true; rm -rf "$out"' EXIT
 
 # The Forgejo version of the package (test/forge/check.sh checks that they agree).
-image="code.forgejo.org/forgejo/forgejo:$(yq '.forgejo.image.tag' "$root/charts/forge-backup/values.yaml")"
+image="code.forgejo.org/forgejo/forgejo:$(yq '.image.tag' "$root/values/forgejo/values.yaml")"
 
 echo "==> The configuration of the forge-config chart"
 helm template forge-config "$root/charts/forge-config" --namespace forgejo \

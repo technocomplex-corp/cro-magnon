@@ -1,0 +1,193 @@
+# Unit tests of the common K8up alerts (charts/factory-monitoring/templates/k8up.yaml), run by
+# test/backup/check.sh with vmalert-tool against the rules it renders into k8up-rules.yaml. Samples
+# every 5 minutes: 288 a day. Namespace `forgejo` is the forge; the others are made-up services.
+rule_files:
+  - k8up-rules.yaml
+evaluation_interval: 5m
+tests:
+  # A daily backup that succeeds: no alert, even 3 days on.
+  - name: daily backups
+    interval: 5m
+    input_series:
+      - series: 'k8up_schedules_gauge{namespace="forgejo"}'
+        values: '3x900'
+      - series: 'k8up_jobs_total{namespace="forgejo",jobType="backup"}'
+        values: '0x287 1x287 2x287 3x36'
+      - series: 'k8up_jobs_successful_counter{namespace="forgejo",jobType="backup"}'
+        values: '0x287 1x287 2x287 3x36'
+      - series: 'k8up_schedule_last_job_succeeded{namespace="forgejo",schedule="forge",jobType="backup"}'
+        values: '_x287 1x612'
+    alert_rule_test:
+      - eval_time: 74h
+        alertname: K8upBackupMissing
+        exp_alerts: []
+      - eval_time: 74h
+        alertname: K8upJobFailed
+        exp_alerts: []
+
+  # A new Schedule fires the alert until its first backup (after `for`, 1 h), then it clears.
+  - name: new schedule
+    interval: 5m
+    input_series:
+      - series: 'k8up_schedules_gauge{namespace="grafana"}'
+        values: '3x100'
+      - series: 'k8up_jobs_total{namespace="grafana",jobType="backup"}'
+        values: '0x48 1x51'
+      - series: 'k8up_jobs_successful_counter{namespace="grafana",jobType="backup"}'
+        values: '0x48 1x51'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: K8upBackupMissing
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: K8upBackupMissing
+        exp_alerts:
+          - exp_labels: {alertname: K8upBackupMissing, namespace: grafana, severity: critical}
+            exp_annotations:
+              summary: No backup of grafana for 36 hours
+              description: >-
+                No K8up backup succeeded in namespace grafana for 36 hours, or K8up's operator stopped
+                reporting. Check the last Backups (kubectl -n grafana get backups.k8up.io) and their Jobs'
+                logs, and the operator's pod in namespace k8up (docs/backup.md#alerts).
+      - eval_time: 5h
+        alertname: K8upBackupMissing
+        exp_alerts: []
+
+  # Backups stop: one at 1 h, none after. The alert fires once the last success is older than
+  # 36 h, plus `for`.
+  - name: backups stop
+    interval: 5m
+    input_series:
+      - series: 'k8up_schedules_gauge{namespace="forgejo"}'
+        values: '3x700'
+      - series: 'k8up_jobs_total{namespace="forgejo",jobType="backup"}'
+        values: '0x11 1x688'
+      - series: 'k8up_jobs_successful_counter{namespace="forgejo",jobType="backup"}'
+        values: '0x11 1x688'
+    alert_rule_test:
+      - eval_time: 36h
+        alertname: K8upBackupMissing
+        exp_alerts: []
+      - eval_time: 39h
+        alertname: K8upBackupMissing
+        exp_alerts:
+          - exp_labels: {alertname: K8upBackupMissing, namespace: forgejo, severity: critical}
+            exp_annotations:
+              summary: No backup of forgejo for 36 hours
+              description: >-
+                No K8up backup succeeded in namespace forgejo for 36 hours, or K8up's operator stopped
+                reporting. Check the last Backups (kubectl -n forgejo get backups.k8up.io) and their Jobs'
+                logs, and the operator's pod in namespace k8up (docs/backup.md#alerts).
+
+  # The operator stops reporting at 2 h (down, or no longer scraped) after a backup at 1 h: its
+  # last known Schedules still count, and the alert fires once that backup is too old.
+  - name: operator silent
+    interval: 5m
+    input_series:
+      - series: 'k8up_schedules_gauge{namespace="forgejo"}'
+        values: '3x24 _x600'
+      - series: 'k8up_jobs_total{namespace="forgejo",jobType="backup"}'
+        values: '0x11 1x13 _x600'
+      - series: 'k8up_jobs_successful_counter{namespace="forgejo",jobType="backup"}'
+        values: '0x11 1x13 _x600'
+    alert_rule_test:
+      - eval_time: 30h
+        alertname: K8upBackupMissing
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: K8upBackupMissing
+        exp_alerts:
+          - exp_labels: {alertname: K8upBackupMissing, namespace: forgejo, severity: critical}
+            exp_annotations:
+              summary: No backup of forgejo for 36 hours
+              description: >-
+                No K8up backup succeeded in namespace forgejo for 36 hours, or K8up's operator stopped
+                reporting. Check the last Backups (kubectl -n forgejo get backups.k8up.io) and their Jobs'
+                logs, and the operator's pod in namespace k8up (docs/backup.md#alerts).
+
+  # The operator restarts at 10 h (new pod: new series, counters from 0) after a backup at 1 h,
+  # and the next backup succeeds at 25 h: no alert.
+  - name: operator restart
+    interval: 5m
+    input_series:
+      - series: 'k8up_schedules_gauge{namespace="forgejo",pod="k8up-a"}'
+        values: '3x120 _x400'
+      - series: 'k8up_jobs_total{namespace="forgejo",jobType="backup",pod="k8up-a"}'
+        values: '0x11 1x109 _x400'
+      - series: 'k8up_jobs_successful_counter{namespace="forgejo",jobType="backup",pod="k8up-a"}'
+        values: '0x11 1x109 _x400'
+      - series: 'k8up_schedules_gauge{namespace="forgejo",pod="k8up-b"}'
+        values: '_x120 3x400'
+      - series: 'k8up_jobs_total{namespace="forgejo",jobType="backup",pod="k8up-b"}'
+        values: '_x120 0x180 1x220'
+      - series: 'k8up_jobs_successful_counter{namespace="forgejo",jobType="backup",pod="k8up-b"}'
+        values: '_x120 0x180 1x220'
+    alert_rule_test:
+      - eval_time: 30h
+        alertname: K8upBackupMissing
+        exp_alerts: []
+      - eval_time: 40h
+        alertname: K8upBackupMissing
+        exp_alerts: []
+
+  # The Schedules of a namespace are deleted (the count drops to 0): no alert, though its backup
+  # counters stay in the operator until it restarts. A namespace whose Schedule only checks has no
+  # backup counter: no alert.
+  - name: no backup schedule
+    interval: 5m
+    input_series:
+      - series: 'k8up_schedules_gauge{namespace="old"}'
+        values: '3x12 0x600'
+      - series: 'k8up_jobs_total{namespace="old",jobType="backup"}'
+        values: '0x612'
+      - series: 'k8up_jobs_successful_counter{namespace="old",jobType="backup"}'
+        values: '0x612'
+      - series: 'k8up_schedules_gauge{namespace="checks"}'
+        values: '1x612'
+      - series: 'k8up_jobs_total{namespace="checks",jobType="check"}'
+        values: '0x612'
+    alert_rule_test:
+      - eval_time: 48h
+        alertname: K8upBackupMissing
+        exp_alerts: []
+
+  # The last backup of a Schedule fails: K8upJobFailed after 5 minutes, until the next one
+  # succeeds. A failed prune fires it too.
+  - name: failed jobs
+    interval: 5m
+    input_series:
+      - series: 'k8up_schedule_last_job_succeeded{namespace="forgejo",schedule="forge",jobType="backup"}'
+        values: '1x5 0x6 1x5'
+      - series: 'k8up_schedule_last_job_succeeded{namespace="forgejo",schedule="forge",jobType="prune"}'
+        values: '1x5 0x11'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: K8upJobFailed
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: K8upJobFailed
+        exp_alerts:
+          - exp_labels: {alertname: K8upJobFailed, namespace: forgejo, schedule: forge, jobType: backup, severity: warning}
+            exp_annotations:
+              summary: The last K8up backup of forgejo/forge failed
+              description: >-
+                The last backup job of the Schedule forge in namespace forgejo failed after its retries:
+                read the logs of its pods (kubectl -n forgejo get jobs -l k8up.io/type=backup). It clears
+                once the next backup succeeds (docs/backup.md#alerts).
+          - exp_labels: {alertname: K8upJobFailed, namespace: forgejo, schedule: forge, jobType: prune, severity: warning}
+            exp_annotations:
+              summary: The last K8up prune of forgejo/forge failed
+              description: >-
+                The last prune job of the Schedule forge in namespace forgejo failed after its retries:
+                read the logs of its pods (kubectl -n forgejo get jobs -l k8up.io/type=prune). It clears
+                once the next prune succeeds (docs/backup.md#alerts).
+      - eval_time: 75m
+        alertname: K8upJobFailed
+        exp_alerts:
+          - exp_labels: {alertname: K8upJobFailed, namespace: forgejo, schedule: forge, jobType: prune, severity: warning}
+            exp_annotations:
+              summary: The last K8up prune of forgejo/forge failed
+              description: >-
+                The last prune job of the Schedule forge in namespace forgejo failed after its retries:
+                read the logs of its pods (kubectl -n forgejo get jobs -l k8up.io/type=prune). It clears
+                once the next prune succeeds (docs/backup.md#alerts).

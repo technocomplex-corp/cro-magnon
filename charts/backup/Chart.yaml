@@ -1,0 +1,9 @@
+apiVersion: v2
+name: backup
+description: >-
+  The K8up backup of one factory service to its own Cloudflare R2 bucket: a Schedule (backup,
+  check, prune), the PodConfig of its jobs at Pod Security restricted, and the ExternalSecret of
+  its repository. The app of apps adds it to an Application with `backup: true`, from the
+  service's declaration values/<name>/backup.yaml (docs/backup.md).
+type: application
+version: 0.1.0

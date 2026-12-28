@@ -7,7 +7,7 @@
 #   3. applies the forge's policies (no privileged pod but the runner's Docker-in-Docker sidecar,
 #      Pod Security level of each namespace) with the Kyverno CLI, and checks that they refuse a
 #      privileged pod elsewhere and any other privileged container in the runner's namespace;
-#   4. checks that pinned versions agree (tools image, Forgejo image of the backup and sidecar);
+#   4. checks that pinned versions agree (tools image, Forgejo image of the sidecar);
 #   5. lints the scripts, tests the restore layout on a synthetic dump, the warm runners' janitor,
 #      the CI's path filter (scripts/ci/changed.sh) and the copy of Forgejo's volume
 #      (scripts/forge/forge-volume.sh) with a stub of kubectl;
@@ -22,7 +22,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-forge_apps=(forgejo buildkit forgejo-runner forge-backup forge-config renovate)
+forge_apps=(forgejo buildkit forgejo-runner forge-config renovate)
 # As on a cluster with the `keda` Application on: the runner's default mode (auto) is then keda.
 keda_api=(--api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/ScaledObject
   --api-versions keda.sh/v1alpha1/TriggerAuthentication)
@@ -58,14 +58,6 @@ for name in "${forge_apps[@]}"; do
 done
 
 echo "==> Expected content"
-yq -e 'select(.kind == "VMRule" and .metadata.name == "forge-backup")' "$out/forge-backup.yaml" > /dev/null \
-  || fail "forge-backup renders no VMRule"
-for cronjob in forge-backup forge-restore-test forge-restore; do
-  yq -e "select(.kind == \"CronJob\" and .metadata.name == \"$cronjob\")" "$out/forge-backup.yaml" > /dev/null \
-    || fail "forge-backup renders no CronJob $cronjob (technocomplex creates its Jobs from it)"
-done
-[[ "$(yq 'select(.kind == "CronJob" and .metadata.name == "forge-restore") | .spec.suspend' "$out/forge-backup.yaml")" == "true" ]] \
-  || fail "the CronJob forge-restore must be suspended"
 # The runner in its default mode, KEDA: warm runners for the checks, a StatefulSet that KEDA scales
 # from 0 to warm.maxRunners, and fresh pods for `freshLabels`, one Job per waiting job, at most
 # fresh.maxJobs at once. The fresh pod is checked as a Job too (KEDA's jobTargetRef is a Job's spec)
@@ -274,7 +266,7 @@ tools_tag="$(yq '.toolsImage.tag' "$root/charts/forgejo-runner/values.yaml")"
 [[ "$tools_tag" == "$(cat "$root/images/forge-runner/VERSION")" ]] \
   || fail "charts/forgejo-runner toolsImage.tag ($tools_tag) differs from images/forge-runner/VERSION"
 # The forgejo Application runs the image tag of its values, ahead of the chart's appVersion (an
-# LTS release): the rendered Deployment, the backup's image and the sidecar must all run it.
+# LTS release): the rendered Deployment and the sidecar must both run it.
 forgejo_tag="$(yq '.image.tag' "$root/values/forgejo/values.yaml")"
 [[ "$forgejo_tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rootless$ ]] \
   || fail "values/forgejo/values.yaml image.tag ($forgejo_tag) is not a pinned rootless version"
@@ -282,19 +274,15 @@ deployed="$(yq 'select(.kind == "Deployment" and .metadata.name == "forgejo") | 
   "$out/forgejo.yaml")"
 [[ "$deployed" == "code.forgejo.org/forgejo/forgejo:$forgejo_tag" ]] \
   || fail "the forgejo chart deploys $deployed, not Forgejo $forgejo_tag"
-for image in \
-  "$(yq '.forgejo.image.tag' "$root/charts/forge-backup/values.yaml")" \
-  "$(yq '.extraContainers[] | select(.name == "register-runner") | .image | sub(".*:", "")' "$root/values/forgejo/values.yaml")"; do
-  [[ "$image" == "$forgejo_tag" ]] \
-    || fail "Forgejo image $image differs from the forgejo Application's ($forgejo_tag)"
-done
+image="$(yq '.extraContainers[] | select(.name == "register-runner") | .image | sub(".*:", "")' "$root/values/forgejo/values.yaml")"
+[[ "$image" == "$forgejo_tag" ]] || fail "Forgejo image $image differs from the forgejo Application's ($forgejo_tag)"
 echo "    tools image $tools_tag, Forgejo ${forgejo_tag%-rootless}"
 
 echo "==> Scripts"
-shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forge-backup/scripts/*.sh "$root"/charts/forgejo-runner/files/*.sh \
+shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forgejo-runner/files/*.sh \
   "$root"/scripts/ci/*.sh "$root"/test/ci/*.sh \
   "$root"/images/forge-runner/bin/* "$root"/test/forge/*.sh "$root"/test/lib/*.sh
-python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' "$root"/charts/forge-backup/scripts/*.py \
+python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' \
   "$root"/charts/forge-config/scripts/*.py "$root"/scripts/forge/*.py "$root"/test/forge/*.py
 python3 "$root/test/forge/restore_layout_test.py"
 bash "$root/test/forge/runner-janitor.sh"

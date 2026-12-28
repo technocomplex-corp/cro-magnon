@@ -38,7 +38,8 @@ Every Application rendered by [`apps/`](../apps/) is a multi-source Application:
 | The component's chart | Official chart (`chart`) or in-house chart of this repository (`path`) |
 | [`charts/component-secrets`](../charts/component-secrets/) | The component's ExternalSecrets, from `values/<name>/external-secrets.yaml` then `<infra.valuesDir>/<name>/external-secrets.yaml` (only when `externalSecrets.enabled` and the component is marked `externalSecrets: true`, see [secrets.md](secrets.md#for-a-factory-component)) |
 | [`charts/sso`](../charts/sso/) | The tool's single sign-on Secret (only with `applications.<name>.sso`, see [single-sign-on.md](single-sign-on.md)) |
-| This repository, ref `$factory` | Default values: `values/<name>/values.yaml`, then `values/<name>/sso.yaml` with `applications.<name>.sso` |
+| [`charts/backup`](../charts/backup/) | The service's K8up backup: Schedule, PodConfig, repository ExternalSecret, from `values/<name>/backup.yaml` then `<infra.valuesDir>/<name>/backup.yaml` (only with `applications.<name>.backup`, see [backup.md](backup.md)) |
+| This repository, ref `$factory` | Default values: `values/<name>/values.yaml`, then `values/<name>/sso.yaml` with `applications.<name>.sso`, then `values/<name>/backup.yaml` with `applications.<name>.backup` |
 | The infra repository, ref `$infra` | Instance values: `<infra.valuesDir>/<name>/values.yaml` (only when `infra.enabled`) |
 
 Value files apply in that order, so instance values override the defaults. Missing value
@@ -117,6 +118,8 @@ Set as Helm parameters on the root application, as above. See
 | `sso.cloudflareAccess.teamDomain` | Empty | With single sign-on: the Cloudflare Zero Trust team domain, `<team>.cloudflareaccess.com` ([single sign-on](single-sign-on.md)) |
 | `sso.store` | `platform` | Optional: the ClusterSecretStore of the tools' single sign-on clients |
 | `applications.<name>.sso` | `false` (only `forgejo` supports it) | Optional, `true` once the tool's client is in the store ([single sign-on](single-sign-on.md#forgejo)) |
+| `applications.<name>.backup` | `false` (only `forgejo` declares one) | Optional, `true` once the service's R2 bucket and token are in the store and `applications.k8up.enabled` is on ([backup](backup.md#turn-it-on-in-an-instance)) |
+| `backup.store` | `platform` | Optional: the ClusterSecretStore of the services' backup repositories |
 | `applications.<name>.pruneOnDisable` | `true` for the stateless and job-only components listed in [turn a component off](#turn-a-component-off) | Optional; `false` to keep a component's resources when it is turned off |
 | `project` | `default` | Optional |
 
@@ -144,7 +147,6 @@ cluster-scoped.
 
 | Component | `pruneOnDisable` | Why |
 | --- | --- | --- |
-| `forge-backup` | `true` | Job-only: it reads Forgejo's volume, which the `forgejo` Application owns, and writes to the off-site bucket; neither is deleted with it |
 | `forge-config` | `true` | Job-only: the accounts, teams and protections it applies live in Forgejo's database |
 | `forgejo-runner` | `true` | No data: the warm runners' volumes are a cache, deleted with their StatefulSet |
 | `buildkit` | `true` | Stateless: its build cache is an `emptyDir`, lost at every restart anyway |
@@ -157,6 +159,7 @@ cluster-scoped.
 | `external-secrets`, `secret-stores` | `false` | Foundations: deleting their CRDs or stores deletes or stalls the Secrets of every component |
 | `cert-manager`, `cluster-issuers` | `false` | Foundations: deleting cert-manager's CRDs deletes every certificate, and without the issuers no certificate renews |
 | `keda` | `false` | Foundation: deleting its CRDs deletes the forge runner's ScaledObject and ScaledJob, and with them CI |
+| `k8up` | `false` | Foundation: deleting its CRDs deletes every service's Schedule ([backup.md](backup.md#turn-it-off)) |
 
 A new component follows the same rule; adding it to the list means adding it to the expected
 list of `render.sh` too.
@@ -164,12 +167,11 @@ list of `render.sh` too.
 What the finalizer deletes, and what it keeps:
 
 - It deletes only the resources Argo CD tracks for that Application. The namespace, created by
-  `CreateNamespace=true`, stays, with what other Applications deployed in it (`forge-backup`,
-  `forge-config` and `forgejo` share `forgejo`).
+  `CreateNamespace=true`, stays, with what other Applications deployed in it (`forge-config`
+  and `forgejo` share `forgejo`).
 - The Secrets an ExternalSecret of the component created are deleted with it; their values stay
   in the secret store. A Secret the instance created by hand is not tracked and stays.
-- Jobs created from a CronJob of the component, running ones included, are deleted with it: do
-  not turn `forge-backup` off while `technocomplex restore-forge` runs.
+- Jobs created from a CronJob of the component, running ones included, are deleted with it.
 
 **Order for a running component**. The finalizer acts only if it is on the live Application
 when the Application is deleted. A component that was turned on before its factory release set

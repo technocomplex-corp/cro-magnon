@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests of charts/forge-backup/scripts/restore_layout.py on a synthetic forgejo dump."""
+"""Tests of scripts/forge/restore_layout.py on a synthetic forgejo dump."""
 
 import io
 import os
@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-SCRIPT = os.path.join(ROOT, "charts", "forge-backup", "scripts", "restore_layout.py")
+SCRIPT = os.path.join(ROOT, "scripts", "forge", "restore_layout.py")
 APP_INI = "APP_NAME = Forge\n\n[database]\nDB_TYPE = sqlite3\nPATH = /data/forgejo.db\n"
 SQL = ("CREATE TABLE `repository` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"
        "INSERT INTO `repository` (`id`, `name`) VALUES (1, 'cro-magnon');\n")
@@ -48,14 +48,25 @@ def check(condition, message):
         sys.exit(f"FAIL: {message}")
 
 
+def names_in(data):
+    return sqlite3.connect(os.path.join(data, "forgejo.db")).execute(
+        "SELECT name FROM repository").fetchall()
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
-        # A restore into an empty directory rebuilds the database from the SQL export.
-        dump, data = os.path.join(tmp, "dump.tar"), os.path.join(tmp, "data")
-        os.mkdir(data)
+        count = iter(range(100))
+
+        def empty_dir():
+            path = os.path.join(tmp, f"data{next(count)}")
+            os.mkdir(path)
+            return path
+
+        # A dump laid out on an empty directory, the database rebuilt from the SQL export.
+        dump, data = os.path.join(tmp, "dump.tar"), empty_dir()
         make_dump(dump)
         result = run(dump, data)
-        check(result.returncode == 0, f"restore failed: {result.stderr}")
+        check(result.returncode == 0, f"layout failed: {result.stderr}")
         check(os.path.exists(os.path.join(data, "git/gitea-repositories/org/cro-magnon.git/HEAD")),
               "repositories not under git/gitea-repositories")
         check(os.path.exists(os.path.join(data, "gitea/conf/app.ini")), "app.ini not restored")
@@ -63,19 +74,12 @@ def main():
               "attachments not restored")
         check(os.path.exists(os.path.join(data, "lfs/ab/cd/object")), "LFS not restored")
         check(not os.path.exists(os.path.join(data, "log")), "logs restored")
-        names = sqlite3.connect(os.path.join(data, "forgejo.db")).execute(
-            "SELECT name FROM repository").fetchall()
-        check(names == [("cro-magnon",)], f"database not rebuilt from the SQL export: {names}")
-        check(not os.path.exists(dump), "the dump is left behind")
+        check(names_in(data) == [("cro-magnon",)], f"database not rebuilt from the SQL export: {names_in(data)}")
+        check(os.path.exists(dump), "the dump was deleted")
 
-        # A non-empty directory is refused without --replace, and --replace needs CONFIRM.
-        make_dump(dump)
-        check(run(dump, data).returncode != 0, "restore over a non-empty directory accepted")
-        check(run(dump, data, "--replace").returncode != 0, "--replace accepted without CONFIRM")
-        open(os.path.join(data, "stale"), "w").close()
-        result = run(dump, data, "--replace", env={"CONFIRM": "restore-forge"})
-        check(result.returncode == 0, f"--replace failed: {result.stderr}")
-        check(not os.path.exists(os.path.join(data, "stale")), "--replace kept an old file")
+        # A directory that is not empty is refused.
+        result = run(dump, data)
+        check(result.returncode != 0 and "not empty" in result.stderr, "a non-empty directory was accepted")
 
         # DB_SOURCE=raw keeps the database file of the dump.
         raw = os.path.join(tmp, "raw.db")
@@ -93,46 +97,67 @@ def main():
                 info = tarfile.TarInfo(name)
                 info.size = len(content)
                 tar.addfile(info, io.BytesIO(content))
-        result = run(dump, data, "--replace", env={"CONFIRM": "restore-forge", "DB_SOURCE": "raw"})
+        data = empty_dir()
+        result = run(dump, data, env={"DB_SOURCE": "raw"})
         check(result.returncode == 0, f"DB_SOURCE=raw failed: {result.stderr}")
-        names = sqlite3.connect(os.path.join(data, "forgejo.db")).execute(
-            "SELECT name FROM repository").fetchall()
-        check(names == [("raw",)], f"DB_SOURCE=raw did not keep the dump's database: {names}")
+        check(names_in(data) == [("raw",)], f"DB_SOURCE=raw did not keep the dump's database: {names_in(data)}")
 
-        # A dump without its database export changes nothing, even with --replace.
+        # A dump without its database export changes nothing.
         incomplete = os.path.join(tmp, "incomplete.tar")
         with tarfile.open(incomplete, "w") as tar:
             for name in ("data/gitea/conf/app.ini", "repos/org/cro-magnon.git/HEAD"):
-                info = tarfile.TarInfo(name)
-                tar.addfile(info, io.BytesIO(b""))
-        result = run(incomplete, data, "--replace", env={"CONFIRM": "restore-forge"})
+                tar.addfile(tarfile.TarInfo(name), io.BytesIO(b""))
+        data = empty_dir()
+        result = run(incomplete, data)
         check(result.returncode != 0 and "forgejo-db.sql" in result.stderr,
               f"a dump without forgejo-db.sql was accepted: {result.stderr}")
-        check(os.path.exists(os.path.join(data, "forgejo.db")), "the volume was emptied anyway")
-        check(os.path.exists(incomplete), "the dump was deleted after a failure")
+        check(not os.listdir(data), "the directory changed anyway")
 
-        # An export without any table fails the restore, before the volume changes.
+        # A dump cut short (Forgejo stopped during the backup) changes nothing.
+        make_dump(dump, {"data/packages/blob": "x" * 50000})
+        cut = os.path.join(tmp, "cut.tar")
+        with open(dump, "rb") as f, open(cut, "wb") as g:
+            g.write(f.read()[:30000])
+        result = run(cut, data)
+        check(result.returncode != 0 and "not a whole tar" in result.stderr,
+              f"a dump cut short was accepted: {result.stderr}")
+        check(not os.listdir(data), "the directory changed anyway")
+
+        # An export without any table fails, before the directory changes.
         make_dump(dump, {"forgejo-db.sql": "-- empty\n"})
-        result = run(dump, data, "--replace", env={"CONFIRM": "restore-forge"})
+        result = run(dump, data)
         check(result.returncode != 0 and "no table" in result.stderr,
               f"an empty database was accepted: {result.stderr}")
-        check(os.path.exists(os.path.join(data, "forgejo.db")), "the volume was emptied anyway")
+        check(not os.listdir(data), "the directory changed anyway")
+        # The extracted SQL export (plaintext) does not stay next to the dump after a failure.
+        left = [e for e in os.listdir(tmp) if e.startswith("tmp")]
+        check(not left, f"a failed layout leaves {left} next to the dump")
 
         # DB_SOURCE=raw without the database file fails instead of creating an empty one.
         make_dump(dump, {"data/forgejo.db": None})
-        result = run(dump, data, "--replace", env={"CONFIRM": "restore-forge", "DB_SOURCE": "raw"})
+        result = run(dump, empty_dir(), env={"DB_SOURCE": "raw"})
         check(result.returncode != 0 and "no database file" in result.stderr,
               f"DB_SOURCE=raw without a database file was accepted: {result.stderr}")
 
         # A forge without any repository has no repos/ in its dump.
         make_dump(dump, {"repos/org/cro-magnon.git/HEAD": None})
-        result = run(dump, data, "--replace", env={"CONFIRM": "restore-forge"})
+        result = run(dump, empty_dir())
         check(result.returncode == 0, f"a dump without repositories was refused: {result.stderr}")
         check("0 repositories" in result.stdout, f"unexpected output: {result.stdout}")
 
-        # A member escaping the data directory is refused.
-        evil = os.path.join(tmp, "evil")
-        os.mkdir(evil)
+        # The export of Forgejo 17 escapes characters with SQLite's unistr() (3.50 and later): the
+        # import supplies it to an older SQLite, and gives the same text either way.
+        escaped = ("CREATE TABLE `repository` (`id` INTEGER PRIMARY KEY, `name` TEXT);\n"
+                   "INSERT INTO `repository` (`id`, `name`) VALUES "
+                   "(1, unistr('caf\\00e9\\000ad\\\\x\\+01F600'));\n")
+        make_dump(dump, {"forgejo-db.sql": escaped})
+        data = empty_dir()
+        result = run(dump, data)
+        check(result.returncode == 0, f"an export with unistr() was refused: {result.stderr}")
+        check(names_in(data) == [("caf\u00e9\nd\\x\U0001F600",)], f"unistr() gave {names_in(data)}")
+
+        # A member escaping the directory is refused.
+        evil = empty_dir()
         make_dump(dump, {"data/../../escaped": "x"})
         check(run(dump, evil).returncode != 0, "a member escaping the directory was extracted")
         check(not os.path.exists(os.path.join(tmp, "escaped")), "a member escaped the directory")

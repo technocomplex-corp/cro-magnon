@@ -203,8 +203,9 @@ order, each step skipped when it is already done, so running it again only does 
 1. **Secrets**: `forge-secrets --without-backup`, which generates and writes the forge's secrets
    that are missing from the store; it asks nothing but the Infisical login when no session is
    kept, and, when it wrote new values, whether to show those to copy into the password manager
-   (Enter: later, with `forge-secrets --show`). The backup's keys are left out: the forge has no backup for now (owner, 2026-12-28; K8up
-   comes later, in a transformation of its own).
+   (Enter: later, with `forge-secrets --show`). The backup's keys are left out: the forge's backup
+   is turned on apart, once its R2 bucket exists (`forge-secrets` without `--without-backup`, then
+   `applications.forgejo.backup`, [backup.md](backup.md#turn-it-on-in-an-instance)).
 2. **The forge running**: the ExternalSecrets of the forge's namespaces are refreshed, so that new
    secrets are read now rather than at their next refresh. With the `keda` Application on (and
    the runner not kept in `mode: cronJob` by the instance), it waits until `forgejo` is Synced and
@@ -285,14 +286,16 @@ and environment come from the instance repository's `values/secret-stores/values
   `BUILDKIT_*` certificates and keys from
   [`scripts/forge/buildkit-certs.sh`](../scripts/forge/buildkit-certs.sh) of the same clone
   (`ca-key.pem` is not kept).
-- **Asked** (not shown): the S3 API URL of the R2 bucket and its token, written as
-  `FORGE_BACKUP_RESTIC_REPOSITORY` (`s3:<URL>/forgejo`), `FORGE_BACKUP_ACCESS_KEY_ID` and
-  `FORGE_BACKUP_SECRET_ACCESS_KEY`. An empty answer skips them for now. `--without-backup` leaves
-  out every backup key (these three and `FORGE_BACKUP_RESTIC_PASSWORD`): neither generated nor
-  asked; `forge init` passes it.
+- **Asked** (not shown): the S3 API URL of the forge's R2 bucket
+  (`https://<account-id>.r2.cloudflarestorage.com/<bucket>`) and its token, written as
+  `FORGE_BACKUP_S3_ENDPOINT` and `FORGE_BACKUP_S3_BUCKET` (split from the URL),
+  `FORGE_BACKUP_ACCESS_KEY_ID` and `FORGE_BACKUP_SECRET_ACCESS_KEY`: the keys of the forge's K8up
+  repository ([backup.md](backup.md#declare-a-services-backup)). An empty answer skips them for
+  now. `--without-backup` leaves out every backup key (these four and
+  `FORGE_BACKUP_RESTIC_PASSWORD`): neither generated nor asked; `forge init` passes it.
 
 It writes **only the keys that are missing**: `--replace NAME` writes one again (a key above,
-`BUILDKIT` for the five certificates, `R2` for the three bucket values); replacing
+`BUILDKIT` for the five certificates, `R2` for the four bucket values); replacing
 `FORGEJO_SECRET_KEY` or `FORGE_BACKUP_RESTIC_PASSWORD` asks for a typed confirmation, since the
 running forge or the existing snapshots depend on them. A group present in part (some `BUILDKIT_*`
 or R2 keys) stops it. It never prints a value: it lists the keys to copy into the password manager

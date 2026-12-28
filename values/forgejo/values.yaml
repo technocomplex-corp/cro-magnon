@@ -8,10 +8,10 @@ image:
   # Forgejo 17, ahead of the chart, which stays on the LTS release (its appVersion, Forgejo 15):
   # the chart's README allows setting the tag of a newer Forgejo. Decided by the owner on
   # 2026-12-28 for the job logs of the API (docs/forge.md#upgrade); 17 is not an LTS, so the forge
-  # follows 18, then 19 (the next LTS). The same version as the sidecar below and as
-  # charts/forge-backup (checked by test/forge/check.sh). No repository here, on purpose:
+  # follows 18, then 19 (the next LTS). The same version as the sidecar below (checked by
+  # test/forge/check.sh). No repository here, on purpose:
   # Renovate does not see this tag, nor pin it by digest (which this chart's `-rootless` suffix
-  # check would break); when it bumps the two others, bump it in the same pull request.
+  # check would break); when it bumps the sidecar's, bump it in the same pull request.
   tag: 17.0.5-rootless
 
 # The instance enables the Ingress and sets its host. Listing that host under `ingress.tls` too
@@ -40,8 +40,8 @@ containerSecurityContext:
   runAsGroup: 1000
 
 # One volume on the default storage class, holding the repositories, the SQLite database and
-# everything else; the backup (forge-backup) reads it. The chart keeps the claim when the
-# release is deleted (helm.sh/resource-policy: keep).
+# everything else; its backup (values/forgejo/backup.yaml) dumps it through Forgejo itself. The
+# chart keeps the claim when the release is deleted (helm.sh/resource-policy: keep).
 persistence:
   enabled: true
   claimName: forgejo-data

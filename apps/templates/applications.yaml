@@ -17,10 +17,25 @@ An application with `sso: true` gets single sign-on through Cloudflare Access
 (docs/single-sign-on.md): `values/<name>/sso.yaml` after its defaults, and its Secret from
 charts/sso, as one more source.
 
+An application with `backup: true` gets its K8up backup (docs/backup.md): `values/<name>/backup.yaml`
+after its defaults (its consistent copy), and charts/backup as one more source, which renders its
+Schedule, its PodConfig and, with External Secrets, its repository's ExternalSecret from the same
+file, then the instance's `<name>/backup.yaml`.
+
 An application marked `pruneOnDisable: true` gets Argo CD's resources finalizer, so that turning
 it off deletes its resources; the others keep them. A cascading delete of the root application
 deletes those resources too (docs/values-contract.md#turn-a-component-off).
 */ -}}
+{{- /* One backed-up service per namespace: K8up reads each repository from the Secret k8up-repo. */}}
+{{- $backupNamespaces := dict }}
+{{- range $name, $app := .Values.applications }}
+{{- if and $app.enabled (eq (toString $app.backup) "true") }}
+{{- with get $backupNamespaces (toString $app.namespace) }}
+{{- fail (printf "applications.%s and applications.%s: one backed-up service per namespace (K8up's repository Secret k8up-repo), both back up in %s" . $name $app.namespace) }}
+{{- end }}
+{{- $_ := set $backupNamespaces (toString $app.namespace) $name }}
+{{- end }}
+{{- end }}
 {{- range $name, $app := .Values.applications }}
 {{- if $app.enabled }}
 {{- if and $app.chart $app.path }}
@@ -44,6 +59,10 @@ deletes those resources too (docs/values-contract.md#turn-a-component-off).
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.cloudflareaccess\\.com$" (toString $.Values.sso.cloudflareAccess.teamDomain)) }}
 {{- fail (printf "applications.%s: sso needs sso.cloudflareAccess.teamDomain, the team domain <team>.cloudflareaccess.com" $name) }}
 {{- end }}
+{{- end }}
+{{- $backup := eq (toString $app.backup) "true" }}
+{{- if and $backup (not (eq (toString (dig "k8up" "enabled" false $.Values.applications)) "true")) }}
+{{- fail (printf "applications.%s: backup needs applications.k8up.enabled: K8up runs the backups" $name) }}
 {{- end }}
 ---
 apiVersion: argoproj.io/v1alpha1
@@ -86,6 +105,9 @@ spec:
           {{- if $sso }}
           - $factory/values/{{ $name }}/sso.yaml
           {{- end }}
+          {{- if $backup }}
+          - $factory/values/{{ $name }}/backup.yaml
+          {{- end }}
           {{- if $.Values.infra.enabled }}
           - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/values.yaml
           {{- end }}
@@ -103,6 +125,27 @@ spec:
             value: {{ $.Values.sso.cloudflareAccess.teamDomain | quote }}
           - name: store
             value: {{ $.Values.sso.store | default "platform" | quote }}
+    {{- end }}
+    {{- if $backup }}
+    # The service's K8up backup (charts/backup), from its declaration.
+    - repoURL: {{ $.Values.factory.repoURL }}
+      path: charts/backup
+      targetRevision: {{ $.Values.factory.targetRevision | quote }}
+      helm:
+        releaseName: {{ $app.releaseName | default $name }}-backup
+        ignoreMissingValueFiles: true
+        valueFiles:
+          - $factory/values/{{ $name }}/backup.yaml
+          {{- if $.Values.infra.enabled }}
+          - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/backup.yaml
+          {{- end }}
+        parameters:
+          - name: service
+            value: {{ $name | quote }}
+          - name: externalSecret
+            value: {{ $.Values.externalSecrets.enabled | toString | quote }}
+          - name: store
+            value: {{ $.Values.backup.store | default "platform" | quote }}
     {{- end }}
     {{- if and $.Values.externalSecrets.enabled $app.externalSecrets }}
     - repoURL: {{ $.Values.factory.repoURL }}

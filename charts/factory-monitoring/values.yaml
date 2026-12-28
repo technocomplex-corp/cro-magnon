@@ -15,3 +15,19 @@ scrape:
     port: metrics
     podLabels:
       app.kubernetes.io/name: argocd-application-controller
+
+# K8up's metrics and the common backup alerts (docs/backup.md#alerts): rendered only where K8up's
+# CRDs are installed (the k8up Application), so nothing changes without it.
+k8up:
+  enabled: true
+  # Where K8up's operator runs (the k8up Application), the labels of its pod and its metrics port.
+  namespace: k8up
+  podLabels:
+    app.kubernetes.io/name: k8up
+  port: http
+  # K8upBackupMissing: no successful backup of a namespace for this long (every Schedule of the
+  # factory backs up at least daily), for `missingFor`.
+  backupMaxAgeHours: 36
+  missingFor: 1h
+  # How long the last known Schedules count when the operator stops reporting.
+  lookbackDays: 7
