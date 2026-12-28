@@ -11,11 +11,18 @@
 #      pod carries the backup command K8up runs, in a container it has, selected by the Schedule;
 #      the Schedule, its PodConfig and its repository's ExternalSecret agree with K8up's settings
 #      and with the keys `technocomplex forge-secrets` writes; the pod K8up builds from the
-#      PodConfig passes `restricted`, and fails it without the PodConfig's security settings;
+#      PodConfig passes `restricted`, and fails it without the PodConfig's security settings.
+#      The copy before an upgrade: charts/backup reads the service's values as its chart does, and
+#      its chart's version; the forge's version (its image tag, the instance's winning) in the hook
+#      and in the record of its data's version; the hook first among the PreSync hooks, kept until
+#      the next sync, with its own rights in the namespace only, at `restricted`, running the
+#      tested script (test/backup/pre_upgrade_test.py: its unit tests); nothing of it for a
+#      service that names no version;
 #   4. the common alerts, unit-tested with vmalert-tool (test/backup/k8up-alerts.test.yaml), and
 #      the test itself fails on a broken rule;
 #   5. the scripts: shellcheck, scripts/backup/backup-now.sh and snapshot-fetch.sh against a stub
-#      of kubectl, snapshot-fetch.sh's helper pod at `restricted`.
+#      of kubectl, snapshot-fetch.sh's helper pod at `restricted`; the rollback (rollback.sh,
+#      sync-hold.sh) on a simulated upgrade of the forge (test/backup/rollback.sh).
 # The forge's backup command and its restore against Forgejo itself are in
 # test/backup/forgejo-dump.sh.
 #
@@ -116,16 +123,28 @@ param() { forgejo_app ".spec.sources[] | select(.path == \"charts/backup\") | .h
   || fail "forgejo's charts/backup source: service $(param service), externalSecret $(param externalSecret), store $(param store)"
 # shellcheck disable=SC2016 # Argo CD's $factory and $infra, as written
 [[ "$(forgejo_app '.spec.sources[] | select(.path == "charts/backup") | .helm.valueFiles | join(" ")')" \
-  == '$factory/values/forgejo/backup.yaml $infra/values/forgejo/backup.yaml' ]] || fail "charts/backup does not read forgejo's declaration"
+  == '$factory/values/forgejo/values.yaml $factory/values/forgejo/backup.yaml $infra/values/forgejo/values.yaml $infra/values/forgejo/backup.yaml' ]] \
+  || fail "charts/backup does not read forgejo's values (its version) and declaration, in its chart's order"
+[[ "$(param chartVersion)" == "$(app forgejo .chart.version)" ]] || fail "charts/backup is not given forgejo's chart version: $(param chartVersion)"
+helm template root "$root/apps" --namespace argocd "${on[@]}" --set applications.forgejo.sso=true --set externalSecrets.enabled=true \
+  --set sso.cloudflareAccess.teamDomain=team.cloudflareaccess.com > "$out/apps-backup-sso.yaml"
+# shellcheck disable=SC2016 # Argo CD's $factory, as written
+[[ "$(yq 'select(.metadata.name == "forgejo") | .spec.sources[] | select(.path == "charts/backup") | .helm.valueFiles | join(" ")' "$out/apps-backup-sso.yaml")" \
+  == '$factory/values/forgejo/values.yaml $factory/values/forgejo/sso.yaml $factory/values/forgejo/backup.yaml' ]] \
+  || fail "with single sign-on, charts/backup does not read forgejo's values as its chart does"
 helm template root "$root/apps" --namespace argocd "${on[@]}" > "$out/apps-backup-no-eso.yaml"
 [[ "$(yq 'select(.metadata.name == "forgejo") | .spec.sources[] | select(.path == "charts/backup") | .helm.parameters[] | select(.name == "externalSecret") | .value' "$out/apps-backup-no-eso.yaml")" == false ]] \
   || fail "without External Secrets, charts/backup must not render an ExternalSecret"
 # The declaration, as the two sources read it.
 declaration="$root/values/forgejo/backup.yaml"
-helm lint --strict "$root/charts/backup" --values "$declaration" --set service=forgejo --set externalSecret=true > /dev/null
-helm template forgejo-backup "$root/charts/backup" --namespace "$ns" --values "$declaration" \
-  --set service=forgejo --set externalSecret=true > "$out/backup.yaml"
-helm template forgejo-backup "$root/charts/backup" --namespace "$ns" --values "$declaration" --set service=forgejo \
+service_values=(--values "$root/values/forgejo/values.yaml" --values "$declaration")
+helm lint --strict "$root/charts/backup" "${service_values[@]}" --set service=forgejo --set externalSecret=true > /dev/null
+helm template forgejo-backup "$root/charts/backup" --namespace "$ns" "${service_values[@]}" \
+  --set service=forgejo --set externalSecret=true > "$out/backup-all.yaml"
+# The backup itself; the copy before an upgrade (its hooks and its record) is checked below.
+yq 'select(.metadata.annotations."argocd.argoproj.io/hook" == null and .metadata.name != "forgejo-data-version")' \
+  "$out/backup-all.yaml" > "$out/backup.yaml"
+helm template forgejo-backup "$root/charts/backup" --namespace "$ns" "${service_values[@]}" --set service=forgejo \
   > "$out/backup-no-eso.yaml"
 yq -e 'select(.kind == "ExternalSecret")' "$out/backup-no-eso.yaml" > /dev/null 2>&1 && fail "charts/backup renders an ExternalSecret without External Secrets"
 schedule() { yq "${@:2}" "select(.kind == \"Schedule\") | $1" "$out/backup.yaml"; }
@@ -192,7 +211,61 @@ kubeconform_crds "$out/k8up.yaml"
   printf -- '---\n'
   cat "$out/snapshot-fetch-pod.yaml"
 } >> "$out/k8up-job.yaml"
-kubeconform_check "$out/k8up.yaml" "$out/backup.yaml" "$out/factory-monitoring.yaml" "$out/apps-backup.yaml" "$out/snapshot-fetch-pod.yaml"
+kubeconform_check "$out/k8up.yaml" "$out/backup-all.yaml" "$out/factory-monitoring.yaml" "$out/apps-backup.yaml" "$out/snapshot-fetch-pod.yaml"
+
+echo "==> The copy before an upgrade"
+# (yq prints an empty line for each document a select drops before a collect: removed.)
+hooked() { yq "${@:2}" "select(.metadata.annotations.\"argocd.argoproj.io/hook\" == \"PreSync\") | $1" "$out/backup-all.yaml" | sed -e '/^$/d' -e '/^---$/d'; }
+job() { yq "${@:2}" "select(.kind == \"Job\" and .metadata.name == \"forgejo-pre-upgrade-copy\") | $1" "$out/backup-all.yaml"; }
+record() { yq "select(.kind == \"ConfigMap\" and .metadata.name == \"forgejo-data-version\") | $1" "$2"; }
+tag="$(yq '.image.tag' "$root/values/forgejo/values.yaml")"
+# The version: Forgejo's image tag, in the hook and in the record the sync applies.
+[[ "$(job '.spec.template.spec.containers[0].env[] | select(.name == "VERSION") | .value')" == "$tag" ]] \
+  || fail "the hook's version is not Forgejo's image tag $tag"
+[[ "$(record .data.version "$out/backup-all.yaml")" == "$tag" ]] || fail "the record of the data's version is not $tag"
+# Before anything else of the sync: the hook first among the PreSync hooks (its RBAC and script just
+# before it), the record in the earliest wave, before Forgejo's resources.
+[[ "$(job '.metadata.annotations."argocd.argoproj.io/hook-weight"')" == -100 ]] || fail "the hook does not run first"
+for kind in ServiceAccount Role RoleBinding ConfigMap; do
+  (( $(hooked "select(.kind == \"$kind\") | .metadata.annotations.\"argocd.argoproj.io/hook-weight\"") < -100 )) \
+    || fail "the hook's $kind is not created before the hook"
+done
+[[ "$(hooked '.metadata.annotations."argocd.argoproj.io/hook-delete-policy"' | sort -u)" == BeforeHookCreation ]] \
+  || fail "the hooks must stay until the next sync (the failed Job keeps the alert firing)"
+[[ "$(record '.metadata.annotations."argocd.argoproj.io/sync-wave"' "$out/backup-all.yaml")" == -100 ]] || fail "the record is not applied first"
+[[ "$(record '.metadata.annotations."argocd.argoproj.io/hook" // ""' "$out/backup-all.yaml")" == "" ]] || fail "the record must be a resource of the sync, not a hook"
+[[ "$(job .spec.backoffLimit)" == 0 ]] || fail "a failed copy must fail the hook at once"
+[[ "$(job '.spec.template.spec.serviceAccountName')" == forgejo-pre-upgrade-copy ]] || fail "the hook does not run as its service account"
+# Its rights: the service's namespace only, no wildcard, no Secret, no pod.
+[[ "$(yq 'select(.kind == "Role") | [.rules[] | .resources[]] | unique | sort | join(" ")' "$out/backup-all.yaml" | sed '/^$/d')" == "backups configmaps schedules snapshots" ]] \
+  || fail "the hook's Role reaches more than its ConfigMaps and K8up's resources"
+yq -o json 'select(.kind == "Role")' "$out/backup-all.yaml" | grep -q '"\*"' && fail "the hook's Role has a wildcard"
+yq -e 'select(.kind == "ClusterRole" or .kind == "ClusterRoleBinding")' "$out/backup-all.yaml" > /dev/null 2>&1 && fail "the hook has rights outside the namespace"
+# The script the hook runs is the tested one.
+script_cm="$(job '.spec.template.spec.volumes[0].configMap.name')"
+[[ "$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"$script_cm\") | .data.\"pre_upgrade.py\"" "$out/backup-all.yaml" | sed '/^---$/d')" \
+  == "$(cat "$root/charts/backup/scripts/pre_upgrade.py")" ]] || fail "the hook's script is not charts/backup/scripts/pre_upgrade.py"
+# The instance's own version wins, as in Forgejo's chart: an instance staying on 15.
+printf 'image:\n  tag: 15.0.14-rootless\n' > "$out/instance-values.yaml"
+helm template forgejo-backup "$root/charts/backup" --namespace "$ns" "${service_values[@]}" --values "$out/instance-values.yaml" \
+  --set service=forgejo > "$out/backup-15.yaml"
+[[ "$(record .data.version "$out/backup-15.yaml")" == 15.0.14-rootless ]] || fail "the instance's version does not reach the record"
+# The chart's version, when a declaration names it; a key that is not set fails the render.
+helm template forgejo-backup "$root/charts/backup" --namespace "$ns" "${service_values[@]}" --set service=forgejo \
+  --set chartVersion=1.2.3 --set 'backup.preUpgrade.versionKeys={image.tag,chartVersion}' > "$out/backup-chart.yaml"
+[[ "$(record .data.version "$out/backup-chart.yaml")" == "$tag 1.2.3" ]] || fail "the chart's version is not part of the version"
+if helm template forgejo-backup "$root/charts/backup" --namespace "$ns" --values "$declaration" --set service=forgejo > /dev/null 2>&1; then
+  fail "a version key that is not set renders"
+fi
+# A service that names no version gets nothing of it.
+helm template forgejo-backup "$root/charts/backup" --namespace "$ns" "${service_values[@]}" --set service=forgejo \
+  --set 'backup.preUpgrade.versionKeys=null' > "$out/backup-no-copy.yaml"
+yq -e 'select(.metadata.annotations."argocd.argoproj.io/hook" != null or .metadata.name == "forgejo-data-version")' "$out/backup-no-copy.yaml" > /dev/null 2>&1 \
+  && fail "a service that names no version gets the copy before an upgrade"
+python3 -I "$root/test/backup/pre_upgrade_test.py" > "$out/pre-upgrade.txt" 2>&1 || { cat "$out/pre-upgrade.txt" >&2; fail "the hook fails its unit tests"; }
+echo "    the version and its record, the hook first with its own rights, the instance's version, opt-in; $(grep -E '^Ran ' "$out/pre-upgrade.txt")"
+job '.' > "$out/pre-upgrade-job.yaml"
+{ printf -- '---\n'; cat "$out/pre-upgrade-job.yaml"; } >> "$out/k8up-job.yaml"
 
 echo "==> Pod Security"
 policy="$out/policy.yaml"
@@ -217,10 +290,10 @@ spec:
           version: latest
 POLICY
 kyverno apply "$policy" --resource "$out/k8up-job.yaml" --remove-color > "$out/kyverno.txt" 2>&1 \
-  || { cat "$out/kyverno.txt" >&2; fail "K8up's operator, its cleanup Job, its job pod or snapshot-fetch.sh's pod in $ns break Pod Security restricted"; }
+  || { cat "$out/kyverno.txt" >&2; fail "K8up's operator, its cleanup Job, its job pod, snapshot-fetch.sh's pod or the pre-upgrade hook in $ns break Pod Security restricted"; }
 summary="$(grep -E '^pass: [0-9]+, fail: [0-9]+' "$out/kyverno.txt" | tail -1)"
-[[ "$summary" =~ ^pass:\ 4,\ fail:\ 0, ]] || { cat "$out/kyverno.txt" >&2; fail "expected 4 passes: $summary"; }
-echo "    the operator, the cleanup Job, K8up's job pod and snapshot-fetch.sh's pod in $ns: $summary"
+[[ "$summary" =~ ^pass:\ 5,\ fail:\ 0, ]] || { cat "$out/kyverno.txt" >&2; fail "expected 5 passes: $summary"; }
+echo "    the operator, the cleanup Job, K8up's job pod, snapshot-fetch.sh's pod and the pre-upgrade hook in $ns: $summary"
 yq '(select(.kind == "PodConfig") | .spec.template.spec) |= del(.securityContext) | (select(.kind == "PodConfig") | .spec.template.spec.containers[0]) |= del(.securityContext)' \
   "$out/backup.yaml" > "$out/bare.yaml"
 k8up_pod "$out/bare.yaml" > "$out/bad.yaml"
@@ -238,8 +311,10 @@ cp "$root/test/backup/k8up-alerts.test.yaml" "$out/"
 (cd "$out" && vmalert-tool unittest --files k8up-alerts.test.yaml --disableAlertgroupLabel > "$out/rules.txt" 2>&1) \
   || { cat "$out/rules.txt" >&2; fail "the K8up alerts fail their unit tests"; }
 echo "    $(grep -c '^  - name:' "$root/test/backup/k8up-alerts.test.yaml") cases pass"
-# A broken rule fails the tests: a missing backup no longer counted, a failure no longer seen.
-for mutation in 's/unless on \(namespace\)/and on (namespace)/' 's/k8up_schedule_last_job_succeeded == 0/k8up_schedule_last_job_succeeded == 2/'; do
+# A broken rule fails the tests: a missing backup no longer counted, a failure no longer seen, a
+# failed pre-upgrade copy no longer found.
+for mutation in 's/unless on \(namespace\)/and on (namespace)/' 's/k8up_schedule_last_job_succeeded == 0/k8up_schedule_last_job_succeeded == 2/' \
+  's/-pre-upgrade-copy"/-copy-before-upgrade"/'; do
   sed -E "$mutation" "$out/factory-monitoring.yaml" | yq 'select(.kind == "VMRule" and .metadata.name == "factory-monitoring-k8up") | .spec' \
     > "$out/k8up-rules.yaml"
   if (cd "$out" && vmalert-tool unittest --files k8up-alerts.test.yaml --disableAlertgroupLabel > /dev/null 2>&1); then
@@ -249,7 +324,7 @@ done
 echo "    a broken rule fails them"
 
 echo "==> 5. Scripts"
-(cd "$root" && shellcheck scripts/backup/*.sh test/backup/*.sh test/lib/*.sh)
+(cd "$root" && shellcheck scripts/backup/*.sh scripts/forge/restore-snapshot.sh test/backup/*.sh test/lib/*.sh)
 # backup-now.sh against a stub of kubectl: the Schedule above, a Backup that succeeds, its snapshot.
 mkdir -p "$out/bin"
 yq 'select(.kind == "Schedule")' "$out/backup.yaml" > "$out/schedule.yaml"
@@ -326,5 +401,8 @@ grep -q "delete pod snapshot-fetch" <(tail -1 "$out/kubectl.log") || fail "snaps
 if fetch "$ns" forgejo latest "$out/fetched.tar" > /dev/null 2>&1; then fail "snapshot-fetch.sh overwrites a file"; fi
 if fetch "$ns" forgejo not-an-id "$out/other.tar" > /dev/null 2>&1; then fail "snapshot-fetch.sh accepts a bad snapshot"; fi
 echo "    snapshot-fetch.sh: the latest snapshot streamed to a file with its checksum, the pod deleted; refusals"
+
+"$root/test/backup/rollback.sh" > "$out/rollback.txt" 2>&1 || { cat "$out/rollback.txt" >&2; fail "the rollback test failed"; }
+echo "    rollback.sh and sync-hold.sh on a simulated upgrade of the forge (test/backup/rollback.sh)"
 
 echo "OK: K8up and the services' backups render and pass their checks"

@@ -39,8 +39,12 @@ case $1 in
       "pods -o") cat "$STUB_STATE/pods.json" ;;
       "applications.argoproj.io "*)
         case $5 in
-          json) KEPT="$(cat "$STUB_STATE/kept-$3" 2> /dev/null)" yq -n -o json \
-            '.metadata.annotations."technocomplex.io/forge-volume-automated" = strenv(KEPT) | del(.. | select(. == ""))' ;;
+          # forgejo is rendered by root (Argo CD's tracking annotation); root by nothing.
+          json) KEPT="$(cat "$STUB_STATE/kept-$3" 2> /dev/null)" SYNC="$(cat "$STUB_STATE/sync-$3")" APP=$3 yq -n -o json \
+            '.metadata.name = strenv(APP) | .metadata.annotations."technocomplex.io/held-automated" = strenv(KEPT)
+            | .spec.syncPolicy.automated = (strenv(SYNC) | select(. != "") | from_json)
+            | with(select(strenv(APP) == "forgejo"); .metadata.annotations."argocd.argoproj.io/tracking-id" = "root:argoproj.io/Application:argocd/forgejo")
+            | del(.. | select(. == ""))' ;;
           *) cat "$STUB_STATE/sync-$3" ;;
         esac ;;
       *) echo "stub: unexpected get $*" >&2; exit 1 ;;
@@ -50,8 +54,8 @@ case $1 in
     if [ "$(yq -p json '.spec.syncPolicy | has("automated")' <<< "$patch")" = true ]; then
       yq -p json -o json -I 0 '.spec.syncPolicy.automated // ""' <<< "$patch" | sed 's/^""$//' > "$STUB_STATE/sync-$3"
     fi
-    if [ "$(yq -p json '.metadata.annotations // {} | has("technocomplex.io/forge-volume-automated")' <<< "$patch")" = true ]; then
-      yq -p json '.metadata.annotations."technocomplex.io/forge-volume-automated" // ""' <<< "$patch" > "$STUB_STATE/kept-$3"
+    if [ "$(yq -p json '.metadata.annotations // {} | has("technocomplex.io/held-automated")' <<< "$patch")" = true ]; then
+      yq -p json '.metadata.annotations."technocomplex.io/held-automated" // ""' <<< "$patch" > "$STUB_STATE/kept-$3"
     fi ;;
   scale) echo 0 > "$STUB_STATE/replicas"; : > "$STUB_STATE/pods" ;;
   apply) cat > "$STUB_STATE/pod.yaml" ;;
@@ -75,7 +79,7 @@ running() {
   echo '{"items": []}' > "$work/state/pods.json"
   echo '{"prune":false,"selfHeal":true}' > "$work/state/sync-root"
   echo '{"prune":true,"selfHeal":true}' > "$work/state/sync-forgejo"
-  rm -f "$work/state/kept-root"
+  rm -f "$work/state/kept-root" "$work/state/kept-forgejo"
   : > "$work/state/log"
 }
 changes() { grep -cE '^(patch|scale|apply|delete|exec)' "$work/state/log" || true; }

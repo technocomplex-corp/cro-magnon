@@ -196,7 +196,8 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   fi
 
   # With its backup on: backup.yaml after the factory's defaults, as in the Application, and the
-  # service's charts/backup from the same declaration (test/backup/check.sh checks them in depth).
+  # service's charts/backup from its values and the same declaration (test/backup/check.sh checks
+  # them in depth).
   if [[ -f "$root/values/$name/backup.yaml" ]]; then
     echo "--> $name: with values/$name/backup.yaml, and charts/backup"
     backup_values=(--values "$root/values/$name/values.yaml" --values "$root/values/$name/backup.yaml")
@@ -210,8 +211,9 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
       helm template "$release" "$root/$path" --namespace "$namespace" "${api_versions[@]}" \
         "${backup_values[@]}" > "$out/$name-with-backup.yaml"
     fi
-    helm template "$release-backup" "$root/charts/backup" --namespace "$namespace" --values "$root/values/$name/backup.yaml" \
-      --set "service=$name" --set externalSecret=true > "$out/$name-backup.yaml"
+    # charts/backup reads the service's own values too, for its version (the copy before an upgrade).
+    helm template "$release-backup" "$root/charts/backup" --namespace "$namespace" "${backup_values[@]}" \
+      --set "service=$name" --set externalSecret=true --set-string "chartVersion=$(yq '.chart.version // ""' <<<"$app")" > "$out/$name-backup.yaml"
     kubeconform_check "$out/$name-with-backup.yaml" "$out/$name-backup.yaml"
   fi
 

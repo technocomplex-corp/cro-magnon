@@ -7,7 +7,8 @@
 #
 # It covers: help and the commands that moved out, the configuration (config file, options and
 # their precedence), doctor, install on an empty cluster then again with nothing to change
-# (idempotence), install from a cloned instance repository, update, and the launcher.
+# (idempotence), install from a cloned instance repository, rollback (its script, in the current
+# directory), update, and the launcher.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 stubs=$root/test/technocomplex/stubs
@@ -395,6 +396,18 @@ grep '^run ' "$STUB_STATE/docker.log" | tail -n 1 \
   || fail "forge init: not the forge-init script"
 if tc forge bogus </dev/null >"$out" 2>&1; then fail "forge bogus accepted"; fi
 expect "forge takes init, migrate, secrets or accounts"
+
+echo "==> rollback runs its script in the current directory"
+if tc rollback </dev/null >"$out" 2>&1; then fail "rollback without a service accepted"; fi
+expect "rollback takes a service"
+# The stub cluster has no Application forgejo: the script runs, and refuses.
+if (cd "$elsewhere" && tc --config "$work/infisical-config.yaml" rollback forgejo --dry-run </dev/null >"$out" 2>&1); then
+  fail "rollback of a service without its Application succeeded"
+fi
+grep '^run ' "$STUB_STATE/docker.log" | tail -n 1 \
+  | grep -qF "/run/technocomplex/ai-factory/scripts/backup/rollback.sh forgejo --dry-run" || fail "rollback: not the rollback script"
+grep '^run ' "$STUB_STATE/docker.log" | tail -n 1 | grep -qF "src=$elsewhere,dst=/run/technocomplex/work" \
+  || fail "rollback does not run in the current directory (the snapshot goes there)"
 
 echo "==> logout"
 tc logout >"$out" 2>&1 || { cat "$out"; fail "logout"; }

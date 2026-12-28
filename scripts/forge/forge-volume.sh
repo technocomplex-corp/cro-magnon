@@ -12,9 +12,10 @@
 #        forge-volume.sh start   [--dry-run]
 #        forge-volume.sh manifest (backup | restore)
 #
-#   stop      turns off the automatic sync of Argo CD's `root` and `forgejo` Applications (so that
-#             Argo CD does not start Forgejo again), keeping root's own policy in an annotation,
-#             scales the Deployment `forgejo` to 0 and waits until its pod is gone;
+#   stop      holds the automatic sync of Argo CD's `forgejo` Application and of those above it,
+#             `root` and the instance's own (scripts/backup/sync-hold.sh), so that Argo CD does not
+#             start Forgejo again, scales the Deployment `forgejo` to 0 and waits until its pod is
+#             gone;
 #   backup    refuses unless Forgejo is stopped and no other pod mounts the volume; starts a helper pod that mounts the volume
 #             read-only, streams it to FILE (a new file), checks that the tar holds as many entries
 #             as the volume, and writes FILE.sha256;
@@ -27,10 +28,8 @@
 #             and FILE matches FILE.sha256;
 #             starts a helper pod that mounts the volume, EMPTIES IT, extracts FILE into it and
 #             checks the number of entries;
-#   start     puts back the automatic sync policy `stop` kept for `root`: the root application turns
-#             the sync of `forgejo` back on, which starts Forgejo at the version of the instance's
-#             pin. Applying the instance's root application (`kubectl apply -k <infra>/bootstrap`,
-#             as a pin change does) turns it back on as well;
+#   start     puts back the automatic sync policies `stop` kept: the root application turns the
+#             sync of `forgejo` back on, which starts Forgejo at the version Git holds;
 #   manifest  prints the helper pod (the tests check it against the forge's policies).
 #
 # --dry-run says what would be done and changes nothing (it reads the cluster, except for
@@ -52,8 +51,8 @@ claim=${FORGE_CLAIM:-forgejo-data}
 context=${TECHNOCOMPLEX_CONTEXT:-}
 pod=forge-volume-copy
 selector=app.kubernetes.io/name=forgejo,app.kubernetes.io/instance=forgejo
-# Where `stop` keeps the automatic sync policy of the root application, for `start`.
-kept=technocomplex.io/forge-volume-automated
+# Holds and gives back Argo CD's automatic sync (`stop`, `start`).
+hold=$root/scripts/backup/sync-hold.sh
 
 fail() { echo "error: $*" >&2; exit 1; }
 usage() { sed -n '8,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
@@ -130,6 +129,8 @@ for arg in "$@"; do
 done
 set -- ${args[@]+"${args[@]}"}
 [ "$#" -ge 1 ] || usage
+dry_run_flag=()
+[ "$dry_run" = 0 ] || dry_run_flag=(--dry-run)
 command=$1
 shift
 
@@ -152,7 +153,9 @@ require_stopped() {
   [ "$replicas" = 0 ] || fail "the Deployment forgejo has $replicas replicas: run \`$0 stop\` first"
   [ -z "$(forgejo_pods)" ] || fail "a pod of Forgejo is still there: wait until it is gone"
   # Argo CD would start Forgejo again while the copy runs.
-  for app in root forgejo; do
+  local app chain
+  chain=$("$hold" chain forgejo) || fail "cannot read Argo CD's Applications above forgejo"
+  for app in $chain; do
     [ -z "$(automated "$app")" ] \
       || fail "the automatic sync of the Application $app is on: run \`$0 stop\` first"
   done
@@ -167,7 +170,7 @@ require_stopped() {
 }
 
 automated() {
-  k --namespace argocd get applications.argoproj.io "$1" -o jsonpath='{.spec.syncPolicy.automated}'
+  k --namespace "${ARGOCD_NAMESPACE:-argocd}" get applications.argoproj.io "$1" -o jsonpath='{.spec.syncPolicy.automated}'
 }
 
 start_helper() {
@@ -204,15 +207,10 @@ case $command in
 
   stop)
     [ "$#" = 0 ] || usage
-    # The root application first: with selfHeal, it would turn the sync of forgejo back on. Its
-    # policy is kept for `start` (not overwritten when `stop` runs twice); forgejo's comes back
-    # from root, which renders it.
-    policy=$(automated root)
-    patch=$(POLICY=$policy KEPT=$kept yq -n -o json -I 0 '.spec.syncPolicy.automated = null
-      | with(select(strenv(POLICY) != ""); .metadata.annotations[strenv(KEPT)] = strenv(POLICY))')
-    run k --namespace argocd patch applications.argoproj.io root --type merge --patch "$patch"
-    run k --namespace argocd patch applications.argoproj.io forgejo --type merge \
-      --patch '{"spec":{"syncPolicy":{"automated":null}}}'
+    # Argo CD's automatic sync of forgejo and of every Application above it (root, and the
+    # instance's own Application that applies root, if any), held from the top: with selfHeal,
+    # the one above would turn it back on. Their policies are kept for `start`.
+    "$hold" hold forgejo ${dry_run_flag[@]+"${dry_run_flag[@]}"}
     run k --namespace "$namespace" scale deployment forgejo --replicas 0
     if [ "$dry_run" = 0 ]; then
       k --namespace "$namespace" wait --for=delete pod --selector "$selector" --timeout=300s >/dev/null 2>&1 || true
@@ -222,25 +220,11 @@ case $command in
 
   start)
     [ "$#" = 0 ] || usage
-    policy=$(k --namespace argocd get applications.argoproj.io root -o json \
-      | KEPT=$kept yq -p json -oy '.metadata.annotations[strenv(KEPT)] // ""')
-    if [ -n "$(automated root)" ]; then
-      # Turned on already, by applying the instance's root application (a pin change).
-      [ -z "$policy" ] || run k --namespace argocd patch applications.argoproj.io root --type merge \
-        --patch "$(KEPT=$kept yq -n -o json -I 0 '.metadata.annotations[strenv(KEPT)] = null')"
-      echo "The automatic sync of root is already on."
-      exit 0
-    fi
-    if [ -z "$policy" ]; then
-      # bootstrap/root-app.yaml's policy, when `stop` kept none.
-      policy='{"prune":true,"selfHeal":true}'
-      echo "warning: no policy kept by \`$0 stop\` on root; using $policy" >&2
-    fi
-    patch=$(POLICY=$policy KEPT=$kept yq -n -o json -I 0 '.spec.syncPolicy.automated = (strenv(POLICY) | from_json)
-      | .metadata.annotations[strenv(KEPT)] = null')
-    run k --namespace argocd patch applications.argoproj.io root --type merge --patch "$patch"
+    # The policies `stop` kept, from the top: root turns the sync of forgejo back on, which starts
+    # Forgejo at the version Git holds.
+    "$hold" release forgejo ${dry_run_flag[@]+"${dry_run_flag[@]}"}
     if [ "$dry_run" = 0 ]; then
-      echo "The root application syncs again: it turns the sync of forgejo back on, which starts Forgejo."
+      echo "Argo CD syncs again: it turns the sync of forgejo back on, which starts Forgejo."
       echo "Follow it with: kubectl -n $namespace get pods --selector $selector --watch"
     fi ;;
 

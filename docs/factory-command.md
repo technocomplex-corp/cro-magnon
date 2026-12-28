@@ -140,6 +140,7 @@ its `bootstrap/` and `values/`.
 | `technocomplex forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]`, `--show` | Generates the forge's secrets and writes the missing ones to the secret store, with the owner's own Infisical login: see below |
 | `technocomplex forge-accounts [--github-only \| --runner-scaler-only] [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate, and the token of the runner's KEDA scaler, and stores them, with the GitHub tokens the owner types: see below |
 | `technocomplex secrets [--replace NAME]...` | Stores the factory's secrets that the owner creates at a provider, cert-manager's Cloudflare API token and the client of Forgejo's Cloudflare Access application, with where and how to create them: see below |
+| `technocomplex rollback SERVICE [--dry-run \| --confirm] [--without-copy]`, `--finish` | Rolls a stateful service back to its copy taken before its last upgrade, then to its previous version: see below |
 | `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write (at `/run/technocomplex/work` when it is under `/tmp`, the toolbox's own tmpfs), the kubeconfig read-only; a kubeconfig of Infisical that cannot be read is only a warning here |
 | `technocomplex help` | The usage |
 
@@ -367,6 +368,26 @@ password manager: a new one can be generated, at the cost of a new pin in its cl
 These three commands run in the toolbox with `/tmp` (its `HOME`) on a tmpfs, so the session and every
 value stay in memory; the instance repository, the ai-factory clone and the kubeconfig are mounted
 read-only under `/run/technocomplex/`.
+
+### technocomplex rollback
+
+```sh
+cd <a directory with room for the snapshot>
+technocomplex rollback forgejo --dry-run
+technocomplex rollback forgejo --confirm
+# ... the version reverted in Git, then:
+technocomplex rollback forgejo --finish
+```
+
+Runs [`scripts/backup/rollback.sh`](../scripts/backup/rollback.sh) in the toolbox, with the
+kubeconfig and the current directory mounted (as `shell` does: the service's restore writes the
+snapshot there). For a stateful service whose upgrade went wrong: a copy of what it holds now,
+Argo CD's automatic sync held (the instance's own Application, `root`, the service's), the copy
+taken before the upgrade put back, then the previous version synced. It refuses without a
+pre-upgrade copy and says what is lost; `--dry-run` changes nothing; `--without-copy` skips the
+first copy when the new version does not run. `--finish`, once the version is reverted in Git,
+gives the automatic sync back. Never run automatically. The steps and the instance's pin:
+[backup.md](backup.md#rollback).
 
 ## Toolbox
 

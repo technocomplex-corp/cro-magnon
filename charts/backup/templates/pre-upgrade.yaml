@@ -1,0 +1,183 @@
+{{- /*
+The copy before an upgrade (docs/backup.md#the-copy-before-an-upgrade), when the service's
+declaration names its version (`backup.preUpgrade.versionKeys`):
+
+- the ConfigMap <service>-data-version: the version of the service's data, applied by every sync
+  before the service's workloads (the earliest sync wave), so that it says the new version as soon
+  as the new version may have touched the data;
+- the PreSync hook <service>-pre-upgrade-copy, with its service account, Role and script: before
+  anything else of a sync, it compares the version being applied with that record and, when they
+  differ, takes a backup now and records its snapshot (scripts/pre_upgrade.py). A failure fails the
+  sync: nothing is applied, the running version keeps running.
+
+The hooks are deleted before the next sync creates them again (BeforeHookCreation): the Job of the
+last sync stays, with its log, and a failed one keeps PreUpgradeCopyFailed firing until a sync
+succeeds.
+*/ -}}
+{{- $p := .Values.backup.preUpgrade }}
+{{- if $p.versionKeys }}
+{{- $service := .Values.service }}
+{{- $parts := list }}
+{{- range $key := $p.versionKeys }}
+{{- $v := $.Values }}
+{{- range splitList "." (toString $key) }}
+{{- if kindIs "map" $v }}{{ $v = get $v . }}{{ else }}{{ $v = "" }}{{ end }}
+{{- end }}
+{{- if or (kindIs "map" $v) (kindIs "slice" $v) (eq (toString $v) "") (eq (toString $v) "<nil>") }}
+{{- fail (printf "backup.preUpgrade.versionKeys: %s is not set to a version in the values of %s" $key $service) }}
+{{- end }}
+{{- $parts = append $parts (toString $v) }}
+{{- end }}
+{{- $version := join " " $parts }}
+{{- $name := printf "%s-pre-upgrade-copy" $service }}
+{{- $labels := dict "app.kubernetes.io/name" "pre-upgrade-copy" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/part-of" $service "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) }}
+{{- $hook := dict "argocd.argoproj.io/hook" "PreSync" "argocd.argoproj.io/hook-delete-policy" "BeforeHookCreation" }}
+{{- $timeout := $p.timeoutSeconds | default .Values.backup.activeDeadlineSeconds | int }}
+# The version of the service's data: what the pre-upgrade hook compares the version being applied with.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $service }}-data-version
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-100"
+data:
+  version: {{ $version | quote }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    argocd.argoproj.io/hook-weight: "-102"
+---
+# What the hook reads and writes, in the service's namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    argocd.argoproj.io/hook-weight: "-102"
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $service }}-data-version, {{ $service }}-rollback, {{ $service }}-pre-upgrade]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $service }}-pre-upgrade]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ $service }}-rollback]
+    verbs: [delete]
+  # Creation cannot be limited to a name: the record <service>-pre-upgrade.
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [k8up.io]
+    resources: [schedules]
+    resourceNames: [{{ $service }}]
+    verbs: [get]
+  - apiGroups: [k8up.io]
+    resources: [backups]
+    verbs: [create, get, list]
+  - apiGroups: [k8up.io]
+    resources: [snapshots]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    argocd.argoproj.io/hook-weight: "-102"
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    argocd.argoproj.io/hook-weight: "-101"
+data:
+  pre_upgrade.py: |
+    {{- .Files.Get "scripts/pre_upgrade.py" | nindent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+    # Before every other hook of the service's Application (a chart's own migration hook included).
+    argocd.argoproj.io/hook-weight: "-100"
+spec:
+  backoffLimit: 0
+  # The copy's own limit, and time to start and record it.
+  activeDeadlineSeconds: {{ add $timeout 900 }}
+  template:
+    metadata:
+      labels: {{- toYaml $labels | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: copy
+          image: {{ printf "%s:%s" $p.image.repository $p.image.tag | quote }}
+          command: [python3, /scripts/pre_upgrade.py]
+          env:
+            - name: SERVICE
+              value: {{ $service | quote }}
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: VERSION
+              value: {{ $version | quote }}
+            - name: TIMEOUT_SECONDS
+              value: {{ $timeout | quote }}
+            - name: PYTHONDONTWRITEBYTECODE
+              value: "1"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources: {{- toYaml $p.resources | nindent 12 }}
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        - name: scripts
+          configMap:
+            name: {{ $name }}
+{{- end }}

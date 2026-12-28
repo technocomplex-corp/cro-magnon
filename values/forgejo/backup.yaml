@@ -25,3 +25,13 @@ backup:
   podSelector:
     app.kubernetes.io/name: forgejo
     app.kubernetes.io/instance: forgejo
+  # Its copy before an upgrade (docs/backup.md#the-copy-before-an-upgrade): a change of Forgejo's
+  # image tag (values.yaml, or the instance's forgejo/values.yaml) is an upgrade, which a backup
+  # now precedes. A change of the chart alone is not: Forgejo migrates its data, not the chart.
+  preUpgrade:
+    versionKeys: [image.tag]
+  # How a pre-upgrade snapshot is put back, for `technocomplex rollback forgejo`
+  # (docs/backup.md#rollback): the forge's restore, which stops Forgejo and replaces its volume with
+  # the snapshot, without starting it (docs/forge.md#restore). A path in this repository.
+  restore:
+    script: scripts/forge/restore-snapshot.sh
