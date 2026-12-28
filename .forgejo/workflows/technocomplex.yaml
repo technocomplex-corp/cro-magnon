@@ -71,17 +71,11 @@ jobs:
       # The test uses kubectl only for `kustomize` and helm only for `template`; openssl and
       # python3 serve the forge scripts' tests.
       - run: scripts/ci/runner-tools.sh yq kubectl helm openssl python3
-      - run: test/technocomplex/command.sh
-      - name: forge init skips what is done and ends with the next action; status in a few lines
-        run: test/technocomplex/forge-init.sh
-      - name: forge-secrets writes only what is missing, and prints no value
-        run: test/technocomplex/forge-secrets.sh
-      - name: forge-accounts writes each token to its project, only what is missing, and prints no value
-        run: test/technocomplex/forge-accounts.sh
-      - name: secrets checks the Cloudflare token before writing it, only what is missing, and prints no value
-        run: test/technocomplex/secrets.sh
-      - name: forge migrate moves the repositories in order, mirrors them, touches no moved one, and prints no token
-        run: test/technocomplex/forge-migrate.sh
+      # In parallel, each test's output in a group of its own, with its duration: command (with
+      # stubs), forge init and status, forge-secrets, forge-accounts, secrets, forge migrate
+      # (docs/factory-command.md#test).
+      - name: The command's tests, in parallel
+        run: test/technocomplex/all.sh
 
   toolbox:
     name: Toolbox image builds and runs
