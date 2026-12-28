@@ -9,15 +9,18 @@ instance's own command runs it with the owner's login to the store (docs/forge.m
 Usage: forge-tokens.py --url URL --out DIR ROLE[=USERNAME]...
 
   ROLE      dev, ops, renovate, release or argocd (the keys of the chart's `accounts`);
-            USERNAME defaults to ROLE, as in the chart's defaults.
+            USERNAME defaults to ROLE, as in the chart's defaults. Or runner-scaler: the token
+            KEDA reads the organization's CI queue with, which only an organization owner or an
+            admin may read, so it is the local admin's own (no USERNAME), named runner-scaler,
+            with the scope read:organization only.
   --url     Forgejo's base URL, for example http://127.0.0.1:3000.
   --out     an existing directory: the token of ROLE is written to DIR/ROLE (mode 600).
 
 Environment: FORGEJO_ADMIN_USERNAME, FORGEJO_ADMIN_PASSWORD.
 
-Each account has one token, named `factory`. Issuing it again replaces it: the previous token
-stops working at once, since Forgejo never shows a token after its creation. So the caller asks
-only for the tokens it does not have. No token value is ever printed.
+Each account has one token, named `factory` (the admin's: `runner-scaler`). Issuing it again
+replaces it: the previous token stops working at once, since Forgejo never shows a token after its
+creation. So the caller asks only for the tokens it does not have. No token value is ever printed.
 """
 
 import argparse
@@ -41,7 +44,12 @@ SCOPES = {
     "renovate": ["write:repository", "write:issue", "read:user", "read:organization"],
     "release": ["write:repository", "write:package", "read:user"],
     "argocd": ["read:repository"],
+    # GET /orgs/{org}/actions/runners/jobs (KEDA's forgejo-runner scaler): read:organization, from
+    # an owner of the organization or an admin (docs/forge.md#tokens).
+    "runner-scaler": ["read:organization"],
 }
+# The role whose token is the local admin's own, and its token's name.
+ADMIN_ROLE = "runner-scaler"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,38}$")
 
 
@@ -86,9 +94,13 @@ def main(argv):
         wanted = []
         for item in args.roles:
             role, _, username = item.partition("=")
-            username = username or role
             if role not in SCOPES:
                 raise Fail(f"unknown role {role}: one of {', '.join(SCOPES)}")
+            if role == ADMIN_ROLE:
+                if username:
+                    raise Fail(f"{role} is the local admin's own token: no USERNAME")
+                username = admin
+            username = username or role
             if not NAME_RE.match(username):
                 raise Fail(f"{username} is not a valid Forgejo name")
             wanted.append((role, username))
@@ -97,16 +109,19 @@ def main(argv):
         # Every account is checked before any token is replaced.
         for role, username in wanted:
             user = call(base, auth, "GET", f"/users/{urllib.parse.quote(username)}")
+            if user is None and role == ADMIN_ROLE:
+                raise Fail("the local admin (FORGEJO_ADMIN_USERNAME) does not exist")
             if user is None:
                 raise Fail(f"the account {username} ({role}) does not exist yet: the forge-config "
                            "CronJob creates it (docs/forge.md#accounts-and-protections)")
-            if user.get("is_admin") or username == admin:
+            if role != ADMIN_ROLE and (user.get("is_admin") or username == admin):
                 raise Fail(f"{username} is an admin of the forge: no token is issued for it")
         for role, username in wanted:
             user_path = f"/users/{urllib.parse.quote(username)}/tokens"
+            name = ADMIN_ROLE if role == ADMIN_ROLE else TOKEN_NAME
             # Deleted by name, whether it exists or not (a missing one answers 404).
-            call(base, auth, "DELETE", f"{user_path}/{TOKEN_NAME}")
-            token = call(base, auth, "POST", user_path, {"name": TOKEN_NAME, "scopes": SCOPES[role]})
+            call(base, auth, "DELETE", f"{user_path}/{name}")
+            token = call(base, auth, "POST", user_path, {"name": name, "scopes": SCOPES[role]})
             value = (token or {}).get("sha1", "")
             if not re.fullmatch(r"[0-9a-f]{40}", value):
                 raise Fail(f"Forgejo returned no token for {username}")
@@ -114,7 +129,9 @@ def main(argv):
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as f:
                 f.write(value)
-            print(f"issued the token of {role} ({username}), scopes {' '.join(SCOPES[role])}")
+            # The admin's name stays out of the output, like the rest of its login.
+            who = "the local admin" if role == ADMIN_ROLE else username
+            print(f"issued the token of {role} ({who}), scopes {' '.join(SCOPES[role])}")
     except Fail as e:
         print(f"error: {e}", file=sys.stderr)
         return 1

@@ -162,6 +162,9 @@ externalSecrets:
   my-component:           # the Secret created, in the component's namespace
     data:                 # key in the Secret: name of the secret in the store
       api-token: MY_COMPONENT_API_TOKEN
+    # Optional: rendered only when the cluster serves this API (Argo CD gives Helm the cluster's
+    # API versions), for a Secret only an optional part of the component uses.
+    requiresApi: example.com/v1/Kind
 ```
 
 The instance overrides the store or the names in its own file. Without

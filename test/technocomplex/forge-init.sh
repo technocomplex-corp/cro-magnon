@@ -22,7 +22,11 @@ for name in forge-secrets forge-accounts; do
   cat >"$clone/technocomplex/scripts/$name.sh" <<EOF
 #!/usr/bin/env bash
 echo "$name \$*" >>"$work/calls"
-[ ! -e "$work/fail-$name" ] || { echo "error: $name failed" >&2; exit 1; }
+# fail-NAME: every call fails; when it holds "full", only the calls without --runner-scaler-only.
+if [ -e "$work/fail-$name" ] && { [ ! -s "$work/fail-$name" ] || [[ " \$* " != *' --runner-scaler-only '* ]]; }; then
+  echo "error: $name failed" >&2
+  exit 1
+fi
 echo "$name: nothing to write"
 EOF
   chmod +x "$clone/technocomplex/scripts/$name.sh"
@@ -86,7 +90,7 @@ case "\$*" in
     echo "job.batch/\$name created" ;;
   'logs job/'*) echo "restic: the repository could not be opened" ;;
   'get pods -o json') cat "\$cluster/runner-pods.json" 2>/dev/null || echo '{"items": []}' ;;
-  'get cronjobs.batch forgejo-runner -o json') cat "\$cluster/runner-cronjob.json" 2>/dev/null || echo '{}' ;;
+  'get jobs.batch -o json') cat "\$cluster/runner-jobs.json" 2>/dev/null || echo '{"items": []}' ;;
   *) echo "kubectl stub: unexpected: \$*" >&2; exit 1 ;;
 esac
 EOF
@@ -128,6 +132,43 @@ expect "FAILED   the forge: not ready after 0s (forgejo (Synced Progressing))"
 expect "Next: see why with kubectl -n argocd get applications"
 grep -q 'force-sync=' "$work/kubectl.log" || fail "the ExternalSecrets were not refreshed"
 
+echo "==> KEDA on, Forgejo not ready within the timeout: no scaler token yet"
+set_apps "keda Synced Healthy" "forgejo Synced Progressing" "buildkit Synced Healthy" "forgejo-runner Synced Healthy"
+: >"$work/calls"
+if init --timeout 0; then fail "forge init succeeded with the forge not ready"; fi
+expect "FAILED   the forge: not ready after 0s (forgejo (Synced Progressing))"
+grep -q 'force-sync=' "$work/kubectl.log" || fail "the ExternalSecrets were not refreshed before waiting for Forgejo"
+! grep -q forge-accounts "$work/calls" || fail "the scaler's token was issued before Forgejo was ready"
+
+echo "==> the runner not ready within the timeout, after the scaler's token"
+set_apps "keda Synced Healthy" "forgejo Synced Healthy" "buildkit Synced Healthy" "forgejo-runner Synced Degraded"
+if init --timeout 0; then fail "forge init succeeded with the runner not ready"; fi
+expect "FAILED   the forge: not ready after 0s (forgejo-runner (Synced Degraded))"
+grep -qx "forge-accounts $work/instance $clone --runner-scaler-only" "$work/calls" \
+  || fail "the scaler's token was not issued before waiting for the runner: $(cat "$work/calls")"
+[ "$(grep -c 'force-sync=' "$work/kubectl.log")" -ge 6 ] || fail "the ExternalSecrets were not refreshed again after the scaler's token"
+
+echo "==> the scaler's token failing stops the run"
+touch "$work/fail-forge-accounts"
+if init; then fail "forge init went on after the scaler's token failed"; fi
+expect "FAILED   the forge: the runner scaler's token"
+rm "$work/fail-forge-accounts"
+
+echo "==> the runner in its fallback mode: no scaler token"
+mkdir -p "$work/instance/values/forgejo-runner"
+printf 'mode: cronJob\n' >"$work/instance/values/forgejo-runner/values.yaml"
+set_apps "keda Synced Healthy" "forgejo Synced Healthy" "forgejo-runner Synced Healthy"
+: >"$work/calls"
+init || { cat "$out"; fail "forge init failed with the runner in cronJob mode"; }
+! grep -q forge-accounts "$work/calls" || fail "the scaler's token was issued for the cronJob mode"
+echo "==> the runner in keda mode without the keda Application: its token all the same"
+printf 'mode: keda\n' >"$work/instance/values/forgejo-runner/values.yaml"
+set_apps "forgejo Synced Healthy" "forgejo-runner Synced Healthy"
+: >"$work/calls"
+init || { cat "$out"; fail "forge init failed with the runner in keda mode"; }
+grep -qx "forge-accounts $work/instance $clone --runner-scaler-only" "$work/calls" || fail "no scaler token for mode keda"
+rm -r "$work/instance/values/forgejo-runner"
+
 echo "==> BuildKit is optional: the forge is ready without it"
 set_apps "forgejo Synced Healthy" "forgejo-runner Synced Healthy"
 init || { cat "$out"; fail "forge init failed without BuildKit"; }
@@ -145,7 +186,7 @@ init || { cat "$out"; fail "forge init failed"; }
 expect "done     the forge: forgejo forgejo-runner buildkit Synced and Healthy"
 expect "skipped  tokens: the accounts are not turned on yet"
 expect "The forge is ready"
-! grep -q forge-accounts "$work/calls" || fail "forge-accounts ran without the accounts"
+! grep -q forge-accounts "$work/calls" || fail "forge-accounts ran without the accounts nor KEDA"
 ! grep -q 'create job\|forge-backup' "$work/kubectl.log" || fail "forge init touched the backup"
 
 echo "==> the accounts on: their tokens"
@@ -153,7 +194,7 @@ set_apps "forgejo Synced Healthy" "buildkit Synced Healthy" "forgejo-runner Sync
 init || { cat "$out"; fail "forge init failed with the accounts"; }
 expect "done     tokens"
 grep -qx "forge-accounts $work/instance $clone" "$work/calls" || fail "forge-accounts not called once the accounts are on"
-touch "$work/fail-forge-accounts"
+echo full >"$work/fail-forge-accounts"
 if init; then fail "forge init succeeded although forge-accounts failed"; fi
 expect "FAILED   tokens"
 rm "$work/fail-forge-accounts"
@@ -162,11 +203,13 @@ echo "==> status"
 printf '{"items": [{"metadata": {"name": "forge-config-29001", "ownerReferences": [{"kind": "CronJob", "name": "forge-config"}]}, "status": {"succeeded": 1, "completionTime": "2026-12-27T11:55:00Z"}}]}\n' \
   >"$cluster/jobs.json"
 echo '{"items": [{"status": {"phase": "Running"}}]}' >"$cluster/runner-pods.json"
-echo '{"status": {"lastSuccessfulTime": "2026-12-27T11:30:00Z"}}' >"$cluster/runner-cronjob.json"
+printf '{"items": [%s, %s, %s]}\n' '{"status": {"succeeded": 1, "completionTime": "2026-12-27T11:30:00Z"}}' \
+  '{"status": {"succeeded": 1, "completionTime": "2026-12-27T10:00:00Z"}}' '{"status": {"failed": 1}}' \
+  >"$cluster/runner-jobs.json"
 status || { cat "$out"; fail "status reported a problem on a healthy factory"; }
 expect "Applications: 4, all Synced and Healthy"
 expect "Forge:        forgejo Healthy, runner Healthy, buildkit Healthy"
-expect "Runner:       connected, a pod is waiting for a job or running one (last job ended 30m ago)"
+expect "Runner:       connected, 1 pod(s) waiting for a job or running one (last job ended 30m ago)"
 expect "Accounts:     last applied 5m ago"
 expect "Backup:       not set up"
 [ "$(wc -l <"$out")" -le 8 ] || fail "status is more than a few lines: $(cat "$out")"
@@ -174,8 +217,12 @@ set_apps "forgejo Synced Healthy" "buildkit OutOfSync Healthy" "forgejo-runner S
 echo '{"items": []}' >"$cluster/runner-pods.json"
 if status; then fail "status reported nothing to look at"; fi
 expect "1 not Synced and Healthy: buildkit (OutOfSync, Healthy)"
-expect "Runner:       no pod right now (one starts every minute); last job ended 30m ago"
+expect "Runner:       no pod right now (one starts when a job waits); last job ended 30m ago"
 expect "Accounts:     off (no Application forge-config)"
+printf '{"items": [{"status": {"failed": 1}}]}\n' >"$cluster/runner-jobs.json"
+if status; then fail "status reported nothing to look at with failed runner Jobs"; fi
+expect "Runner:       no pod right now, and 1 runner Job(s) failed"
+rm "$cluster/runner-jobs.json"
 set_apps "argocd Synced Healthy"
 status || { cat "$out"; fail "status without a forge"; }
 expect "Forge:        off (no Application forgejo)"

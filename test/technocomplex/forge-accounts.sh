@@ -90,12 +90,12 @@ case \$url in
   *) echo "unexpected URL: \$url" >&2; exit 22 ;;
 esac
 EOF
-# A fake Forgejo API: three accounts, the admin's basic login, one token each.
+# A fake Forgejo API: three accounts and the admin, the admin's basic login, one token each.
 cat >"$work/bin/fake-forgejo.py" <<EOF
 import base64, http.server, json, os, secrets, sys
 ISSUED = "$work/issued"
 AUTH = "Basic " + base64.b64encode(b"forge-admin:Admin-Password-0123456789").decode()
-USERS = {"dev", "ops", "renovate"}
+USERS = {"dev", "ops", "renovate", "forge-admin"}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def answer(self, code, body=None):
@@ -110,7 +110,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.answer(404, {"message": "not found"})
         user = parts[3]
         if len(parts) == 4 and self.command == "GET":
-            return self.answer(200, {"login": user, "is_admin": False})
+            return self.answer(200, {"login": user, "is_admin": user == "forge-admin"})
         if len(parts) == 6 and self.command == "DELETE":
             path = os.path.join(ISSUED, user)
             if os.path.exists(path):
@@ -160,7 +160,7 @@ mirror=github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789
 renovate_github=github_pat_11ZYXWVUT0123456789_zyxwvutsrqponmlkjihgfedcba9876543210
 read_github=github_pat_11READREAD0123456789_readonlyreadonlyreadonlyreadonly012345
 
-# 1. First run: the three forge tokens, each in its project, and the three GitHub tokens.
+# 1. First run: the four forge tokens, each in its project, and the three GitHub tokens.
 printf '%s\n' "$mirror" "$read_github" "$renovate_github" | run >"$work/out1" 2>&1 || { cat "$work/out1"; fail "first run failed"; }
 [ "$(value id-dev FORGE_DEV_TOKEN)" = "$(cat "$work/issued/dev")" ] || fail "Dev's token is not the one issued"
 [ "$(value id-ops FORGE_OPS_TOKEN)" = "$(cat "$work/issued/ops")" ] || fail "Ops's token is not the one issued"
@@ -173,6 +173,8 @@ for f in id-dev/FORGE_OPS_TOKEN id-ops/FORGE_DEV_TOKEN id-platform/FORGE_DEV_TOK
 done
 [ "$(cat "$work/issued/dev.scopes")" = "write:repository write:issue read:user" ] || fail "Dev's scopes"
 [ "$(cat "$work/issued/ops.scopes")" = "read:repository write:issue read:user" ] || fail "Ops's scopes"
+[ "$(value id-platform FORGEJO_RUNNER_SCALER_TOKEN)" = "$(cat "$work/issued/forge-admin")" ] || fail "the scaler's token"
+[ "$(cat "$work/issued/forge-admin.scopes")" = "read:organization" ] || fail "the scaler's scopes"
 no_value_printed "$work/out1"
 if grep -q 'Admin-Password' "$work/out1" "$work/kubectl.log"; then fail "the admin password was printed or passed"; fi
 
@@ -254,8 +256,20 @@ grep -q 'Nothing to write: the GitHub tokens are already in Infisical' "$work/ou
 no_value_printed "$work/out6c"
 run </dev/null >/dev/null 2>&1 || fail "the run that issues Ops's token again failed"
 
+# 6e. --runner-scaler-only: only the scaler's token, nothing asked, even with a forge token missing.
+rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN" "$store/id-ops/FORGE_OPS_TOKEN" "$store/id-platform/FORGE_GITHUB_READ_TOKEN"
+run --runner-scaler-only </dev/null >"$work/out6e" 2>&1 || { cat "$work/out6e"; fail "--runner-scaler-only failed"; }
+[ "$(value id-platform FORGEJO_RUNNER_SCALER_TOKEN)" = "$(cat "$work/issued/forge-admin")" ] || fail "--runner-scaler-only: the scaler's token"
+[ ! -e "$store/id-ops/FORGE_OPS_TOKEN" ] || fail "--runner-scaler-only issued another forge token"
+[ ! -e "$store/id-platform/FORGE_GITHUB_READ_TOKEN" ] || fail "--runner-scaler-only wrote a GitHub token"
+no_value_printed "$work/out6e"
+run --runner-scaler-only </dev/null >"$work/out6f" 2>&1 || { cat "$work/out6f"; fail "--runner-scaler-only again failed"; }
+grep -q "Nothing to write: the runner scaler's token is already in Infisical" "$work/out6f" || fail "--runner-scaler-only again: $(cat "$work/out6f")"
+printf '%s\n' "$read_github" | run >/dev/null 2>&1 || fail "the run that issues Ops's token again failed"
+
 # 7. Options are checked.
 if run --replace FORGE_DEV_TOKEN </dev/null >/dev/null 2>&1; then fail "unknown --replace accepted"; fi
+if run --github-only --runner-scaler-only </dev/null >/dev/null 2>&1; then fail "--github-only with --runner-scaler-only accepted"; fi
 if HOME=$work/home FORGE_ACCOUNTS_TEST=1 KUBECONFIG=$work/kubeconfig TECHNOCOMPLEX_CONTEXT='a b' PATH="$work/bin:$PATH" \
   "$script" "$instance" "$repo_root" </dev/null >/dev/null 2>&1; then fail "a context with a space accepted"; fi
 
@@ -268,9 +282,20 @@ grep -q 'no Infisical project slug for agents-dev yet' "$work/out8" || fail "pla
 diff -r "$work/before8" "$store" >/dev/null || fail "the refused run changed the store"
 # --github-only reads the platform project only: the agents' slugs do not matter to it.
 run --github-only </dev/null >"$work/out8b" 2>&1 || { cat "$work/out8b"; fail "--github-only needed the agents' projects"; }
+run --runner-scaler-only </dev/null >"$work/out8c" 2>&1 || { cat "$work/out8c"; fail "--runner-scaler-only needed the agents' projects"; }
 
 # 9. An instance without the token projects is refused.
 rm "$instance/values/forge-config/tokens.yaml"
 if run </dev/null >"$work/out9" 2>&1; then fail "ran without tokens.yaml"; fi
 grep -q 'has no values/forge-config/tokens.yaml' "$work/out9" || fail "no tokens.yaml: $(cat "$work/out9")"
+# --runner-scaler-only needs neither tokens.yaml nor the agents' projects, but needs the cluster.
+rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN"
+run --runner-scaler-only </dev/null >"$work/out9b" 2>&1 || { cat "$work/out9b"; fail "--runner-scaler-only needed tokens.yaml"; }
+[ -s "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN" ] || fail "--runner-scaler-only without tokens.yaml issued nothing"
+rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN"
+if HOME=$work/home FORGE_ACCOUNTS_TEST=1 KUBECONFIG='' PATH="$work/bin:$PATH" \
+  "$script" "$instance" "$repo_root" --runner-scaler-only </dev/null >"$work/out9c" 2>&1; then
+  fail "--runner-scaler-only succeeded without a kubeconfig"
+fi
+grep -q "no kubeconfig: the runner scaler's token cannot be issued" "$work/out9c" || fail "no kubeconfig: $(cat "$work/out9c")"
 echo "forge-accounts: all tests passed"

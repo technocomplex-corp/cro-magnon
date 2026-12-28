@@ -138,7 +138,7 @@ its `bootstrap/` and `values/`.
 | `technocomplex forge migrate (--all \| REPO...) [--resync] [--dry-run]` | Moves the instance's repositories from GitHub to the forge, one at a time, each GitHub repository made its mirror: see below |
 | `technocomplex logout` | Ends the Infisical session kept on this machine |
 | `technocomplex forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]`, `--show` | Generates the forge's secrets and writes the missing ones to the secret store, with the owner's own Infisical login: see below |
-| `technocomplex forge-accounts [--github-only] [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate and stores them, with the GitHub tokens the owner types: see below |
+| `technocomplex forge-accounts [--github-only \| --runner-scaler-only] [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate, and the token of the runner's KEDA scaler, and stores them, with the GitHub tokens the owner types: see below |
 | `technocomplex secrets [--replace NAME]...` | Stores the factory's secrets that the owner creates at a provider, cert-manager's Cloudflare API token and the client of Forgejo's Cloudflare Access application, with where and how to create them: see below |
 | `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write (at `/run/technocomplex/work` when it is under `/tmp`, the toolbox's own tmpfs), the kubeconfig read-only; a kubeconfig of Infisical that cannot be read is only a warning here |
 | `technocomplex help` | The usage |
@@ -205,9 +205,14 @@ order, each step skipped when it is already done, so running it again only does 
    (Enter: later, with `forge-secrets --show`). The backup's keys are left out: the forge has no backup for now (owner, 2026-12-28; K8up
    comes later, in a transformation of its own).
 2. **The forge running**: the ExternalSecrets of the forge's namespaces are refreshed, so that new
-   secrets are read now rather than at their next refresh; then it waits (`--timeout`, 1800 seconds
-   by default) until the Applications `forgejo` and `forgejo-runner` are Synced and Healthy, and
-   `buildkit` too when the instance turns it on (it is optional).
+   secrets are read now rather than at their next refresh. With the `keda` Application on (and
+   the runner not kept in `mode: cronJob` by the instance), it waits until `forgejo` is Synced and
+   Healthy, then issues the token of the runner's KEDA scaler if the store lacks it
+   (`forge-accounts --runner-scaler-only`: only a running Forgejo can issue it, and the runner's
+   Application is not Healthy without it), and refreshes the ExternalSecrets again. Then it waits
+   (`--timeout`, 1800 seconds by default, for the whole step) until `forgejo` and
+   `forgejo-runner` are Synced and Healthy, and `buildkit` too when the instance turns it on (it
+   is optional).
 3. **Tokens**: `forge-accounts`, which issues the forge tokens that are missing, once the accounts
    are turned on (the Application `forge-config`); skipped before that. It asks for the GitHub
    tokens of the mirrors and of Renovate when they are missing (Enter skips them).
@@ -305,14 +310,20 @@ project (written by `forge-secrets`). It writes, with the owner's own Infisical 
 | --- | --- |
 | `FORGE_DEV_TOKEN` | `agents-dev` of the instance's `values/forge-config/tokens.yaml` |
 | `FORGE_OPS_TOKEN` | `agents-ops` of the same file |
-| `RENOVATE_FORGE_TOKEN`, `FORGE_MIRROR_GITHUB_TOKEN`, `FORGE_GITHUB_READ_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | the platform store's |
+| `RENOVATE_FORGE_TOKEN`, `FORGEJO_RUNNER_SCALER_TOKEN`, `FORGE_MIRROR_GITHUB_TOKEN`, `FORGE_GITHUB_READ_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | the platform store's |
+
+`FORGEJO_RUNNER_SCALER_TOKEN` is the forge admin's own token, named `runner-scaler`, with the scope
+`read:organization` only: KEDA reads the organization's CI queue with it to start the runner's
+pods, and Forgejo lets only an owner of the organization or an admin read that queue
+([actions runner](forge.md#actions-runner)). It needs no account of `forge-config`:
+`--runner-scaler-only` issues it alone, as `forge init` does before it waits for the runner.
 
 The three GitHub tokens are created by the owner on GitHub, as the prompt says (the page and the
 permissions of each), and typed here (not shown; an empty answer skips one), before any forge token
 is issued. `--github-only` asks only for them: no forge token, no cluster. Account names come from the instance's
 `values/forge-config/values.yaml` (`accounts.<role>.username`), the package's defaults otherwise.
 It writes **only what is missing**: `--replace NAME` issues or asks one again (`dev`, `ops`,
-`renovate`, `MIRROR`, `READ`, `RENOVATE_GITHUB`); issuing a forge token again revokes the previous one at
+`renovate`, `runner-scaler`, `MIRROR`, `READ`, `RENOVATE_GITHUB`); issuing a forge token again revokes the previous one at
 once. Without a readable kubeconfig, only the GitHub tokens are written. It never prints a value.
 
 ### technocomplex secrets

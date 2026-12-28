@@ -236,6 +236,25 @@ applications:
       name: forgejo
       version: 17.3.5
 
+  # KEDA, the autoscaler that starts a runner pod for each waiting CI job (docs/forge.md#actions-runner):
+  # the runner's ScaledJob is its custom resource. A foundation with CRDs, so before everything
+  # that uses them, and kept when turned off (deleting its CRDs would delete the ScaledJob). Off
+  # by default, like the forge; the runner runs its CronJob on a cluster without KEDA, and
+  # switches to KEDA when it is turned on (the runner's `mode: auto`).
+  keda:
+    enabled: false
+    syncWave: -10
+    namespace: keda
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    chart:
+      repoURL: https://kedacore.github.io/charts
+      name: keda
+      version: 2.21.2
+    # Its CRDs are too large for the annotation of a client-side apply.
+    syncOptions:
+      - ServerSideApply=true
+
   # Rootless BuildKit, an optional image builder of the forge's CI (jobs build with the
   # runner's Docker daemon by default), reached by the runner over mutual TLS. Baseline, not
   # restricted: rootless BuildKit needs a seccomp profile of the node (see
@@ -253,7 +272,8 @@ applications:
 
   # The Forgejo Actions runner, one fresh pod per job with its own Docker daemon
   # (Docker-in-Docker, privileged: decided by the owner on 2026-12-28, see
-  # docs/forge.md#actions-runner). After Forgejo, which registers it.
+  # docs/forge.md#actions-runner), started by KEDA for each waiting job (`keda` above). After
+  # Forgejo, which registers it.
   forgejo-runner:
     enabled: false
     # Job-only: one pod per CI job, nothing kept between jobs.

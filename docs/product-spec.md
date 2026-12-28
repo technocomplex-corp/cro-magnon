@@ -616,8 +616,11 @@ bit less secure, we are not a bank".
   workflows, runs each job in a container of that daemon; `host` runs the steps directly in the
   runner's container, from a pinned tools image that carries what the factory's workflows need
   (node, helm, gitleaks, commitlint, lychee, semantic-release, the `docker` client with buildx,
-  ...), and reaches the same daemon. One job at a time, and each job gets a fresh pod: the
-  runner takes one job and exits (Forgejo's one-job mode), and the daemon's data and the runner's
+  ...), and reaches the same daemon. Each job gets a fresh pod, several in parallel (**Decided**,
+  owner, 2026-12-28): KEDA starts one runner pod per waiting job, up to a configurable cap (2 or
+  3), and none while the queue is empty; each pod has its own daemon and takes one job, then
+  exits (Forgejo's one-job mode), never a shared daemon nor a runner with several jobs at once
+  (a CronJob, one job at a time, stays as the fallback), and the daemon's data and the runner's
   writable paths are `emptyDir` volumes, so nothing a job writes, pulls or builds (tools,
   credentials left in its home, images, containers) reaches the next job, the release job
   included. A job can take root on the node through the privileged daemon: accepted, since the
