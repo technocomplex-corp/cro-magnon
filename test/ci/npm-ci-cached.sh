@@ -52,6 +52,7 @@ run "$work/p"
 [[ "$(cat "$work/p/node_modules/marker")" == lock-b && "$(calls)" == 1 ]] \
   || fail "a second job installs the same lock file again"
 
+sleep 1
 project p lock-c && run "$work/p"
 sleep 1
 project p lock-d && run "$work/p"
@@ -59,6 +60,13 @@ project p lock-d && run "$work/p"
   || fail "more than KEEP lock files are kept"
 project p lock-b && run "$work/p"
 [[ "$(calls)" == 4 ]] || fail "the oldest lock file is still kept"
+
+# A copy left without node_modules is installed again.
+project p lock-f
+key=$(cat "$work/p/package.json" "$work/p/package-lock.json" | sha256sum | cut -d' ' -f1)
+mkdir -p "$CACHE/$key" && echo partial > "$CACHE/$key/package.json"
+run "$work/p"
+[[ "$(cat "$work/p/node_modules/marker")" == lock-f ]] || fail "a copy without node_modules is linked"
 
 project p lock-e
 mkdir "$work/p/node_modules"

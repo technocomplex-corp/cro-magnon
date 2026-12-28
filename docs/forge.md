@@ -449,8 +449,10 @@ the path on its own filesystem, not in the job's container.
   volumes, removed after it. The commitlint jobs (`pr-title`, `project-checks`) run on `host` and
   install nothing when they can: [`scripts/ci/npm-ci-cached.sh`](../scripts/ci/npm-ci-cached.sh)
   links the tools image's copy of the preset when its lock file is the one under test, or the copy
-  an earlier job of the same runner installed in its HOME, read-only and under the SHA-256 of the
-  lock file (the last three are kept).
+  an earlier job of the same runner installed in its HOME, read-only and under the SHA-256 of its
+  `package.json` and lock file (the last three are kept). Like the cloned actions and the daemon's
+  images, a job of the same runner could change that copy on purpose: the accepted risk of the
+  warm runners ([product spec](product-spec.md#actions-runner)).
 - **Fresh pods**, for `fresh`: a `ScaledJob` starts one pod per waiting `fresh` job, up to
   `fresh.maxJobs` (1); the pod runs `forgejo-runner one-job --wait`, takes that job and exits with
   its daemon, whose data and the runner's writable paths are `emptyDir`s: nothing a previous job

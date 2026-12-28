@@ -7,8 +7,11 @@
 #      for the life of the pod; label `host`), under the SHA-256 of both files;
 #   3. otherwise `npm ci --ignore-scripts`, kept in the cache for the next job (the last KEEP
 #      lock files, 3 by default).
-# DIR/node_modules is then a symbolic link to that copy, which is read-only. A fresh pod or a job
-# container keeps nothing, and takes the third way each time.
+# DIR/node_modules is then a symbolic link to that copy, read-only against an accidental write. A
+# job on the same runner could still change it on purpose, as it could change the actions the
+# runner keeps in the same HOME or the images of its Docker daemon: the risk of the warm runners
+# that docs/product-spec.md accepts (only the forge's own repositories run there). A fresh pod or
+# a job container keeps nothing, and takes the third way each time.
 #
 # Usage: scripts/ci/npm-ci-cached.sh DIR [PREBUILT]
 #   CACHE  the cache directory (default ~/.cache/factory-ci/npm)
@@ -56,17 +59,16 @@ trap '[ ! -e "$work" ] || { chmod -R u+w "$work"; rm -rf "$work"; }' EXIT
 cp "$dir/package.json" "$dir/package-lock.json" "$work/"
 npm ci --prefix "$work" --ignore-scripts --no-audit --no-fund
 chmod -R a-w "$work/node_modules"
-if mv -T "$work" "$copy" 2>/dev/null; then
-  ln -s "$copy/node_modules" "$dir/node_modules"
-  echo "$dir: installed, and kept for the next jobs ($copy)"
-else
-  # Another job kept the same lock file meanwhile.
-  ln -s "$copy/node_modules" "$dir/node_modules"
-  echo "$dir: the node_modules kept by an earlier job ($copy)"
+# A directory left at that key without node_modules (an eviction cut short) is replaced.
+if [ -e "$copy" ]; then
+  chmod -R u+w "$copy" && rm -rf "$copy"
 fi
+mv -T "$work" "$copy"
+ln -s "$copy/node_modules" "$dir/node_modules"
+echo "$dir: installed, and kept for the next jobs ($copy)"
 
-# Only the last $keep lock files.
+# Only the last $keep lock files; at best effort, the install is done.
 find "$cache" -mindepth 1 -maxdepth 1 -type d ! -name '.install.*' -printf '%T@ %p\n' \
   | sort -rn | tail -n +"$((keep + 1))" | cut -d' ' -f2- | while read -r old; do
-    chmod -R u+w "$old" && rm -rf "$old"
-  done
+    { chmod -R u+w "$old" && rm -rf "$old"; } || echo "could not remove $old" >&2
+  done || true
