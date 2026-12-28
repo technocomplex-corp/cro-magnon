@@ -692,8 +692,16 @@ Each step can be tried first with `--dry-run`. The order:
 
 1. **Release**: the factory release that holds the new version is published (nothing changes on
    the cluster yet: the instance pins the previous release).
-2. **Backup**: first, while Forgejo still runs, empty its queues, whose content the new version
-   may not read (Forgejo's upgrade guide; run it again with a longer `--timeout` if it times out):
+2. **Backup**: first, wait until CI is idle: no job running or waiting (*Site administration >
+   Actions > Runners* shows no busy runner, or the organization's queue,
+   `GET /api/v1/orgs/<org>/actions/runners/jobs` with the runner scaler's token, is empty). A job
+   still running when Forgejo stops fails and has to be rerun. The runners themselves stay as they
+   are: they do not mount Forgejo's volume, so they cannot change the copy; while Forgejo is down
+   the warm runners and the fresh pod retry to reach it, and KEDA, whose scaler gets errors, keeps
+   their number as it was; they take jobs again once Forgejo is back. Their registration is in
+   Forgejo's database, so the copy, and a rollback to it, keep it. Then, while Forgejo still runs,
+   empty its queues, whose content the new version may not read (Forgejo's upgrade guide; run it
+   again with a longer `--timeout` if it times out):
    `kubectl -n forgejo exec deploy/forgejo -c forgejo -- forgejo manager flush-queues`.
    Then `tc stop` turns off the automatic sync of the Applications `root` (first: it would
    turn the other back on) and `forgejo`, scales Forgejo to 0 and waits until its pod is gone; the
@@ -718,7 +726,8 @@ Each step can be tried first with `--dry-run`. The order:
    - in the web UI: sign in through single sign-on, and with the local admin's password; open a
      repository, an issue, a pull request; the registry's packages are listed;
    - `kubectl -n forgejo logs deploy/forgejo -c register-runner` says
-     `Runner forge-runner registered.`; a pull request's checks run and go
+     `Runner forge-runner registered.` and `Runner forge-runner-fresh registered.`; the warm
+     runners take jobs again (KEDA starts one for a waiting job); a pull request's checks run and go
      green; the [job log](#job-logs-through-the-api) of one of them reads through the API;
    - a Job of `forge-config` succeeds (`kubectl -n forgejo create job --from=cronjob/forge-config
      "forge-config-manual-$(date +%s)"`) and changes nothing;
