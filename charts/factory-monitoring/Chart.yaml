@@ -2,6 +2,6 @@ apiVersion: v2
 name: factory-monitoring
 description: >-
   The factory's own monitoring content on top of the monitoring stack: Grafana dashboards and
-  the scrape targets they need.
+  the scrape targets they need, and the common alerts of K8up's backups.
 type: application
-version: 0.1.0
+version: 0.2.0

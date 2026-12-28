@@ -1,0 +1,108 @@
+name: backup
+
+# Checks of the factory's backups with K8up (docs/backup.md#tests): the k8up Application, the
+# services' backup switch and charts/backup, the forge's declaration, Pod Security, the common
+# alerts' unit tests and the scripts; then the forge's backup command and its restore against
+# Forgejo's own binary, for the Forgejo of the forgejo Application and for the LTS release an
+# instance may still run. Nothing runs on a cluster.
+
+on:
+  pull_request:
+    paths:
+      - apps/**
+      - charts/factory-monitoring/**
+      - charts/backup/**
+      - values/k8up/**
+      - scripts/forge/forge-volume.sh
+      - scripts/forge/restore_layout.py
+      - technocomplex/scripts/forge-secrets.sh
+      - scripts/ci/runner-tools.sh
+      - values/forgejo/**
+      - scripts/backup/**
+      - test/backup/**
+      - test/lib/**
+      - .forgejo/workflows/backup.yaml
+  push:
+    branches: [main]
+    paths:
+      - apps/**
+      - charts/factory-monitoring/**
+      - charts/backup/**
+      - values/k8up/**
+      - scripts/forge/forge-volume.sh
+      - scripts/forge/restore_layout.py
+      - technocomplex/scripts/forge-secrets.sh
+      - scripts/ci/runner-tools.sh
+      - values/forgejo/**
+      - scripts/backup/**
+      - test/backup/**
+      - test/lib/**
+      - .forgejo/workflows/backup.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-${{ github.ref }}
+  # Never cancel runs on main: every merged commit is validated.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Versions paired with a checksum are updated by hand, together with their checksum (Kyverno and
+  # kubeconform: the same as the forge workflow; vmalert-tool: the VictoriaMetrics release of the
+  # monitoring stack's chart).
+  KYVERNO_VERSION: v1.19.2
+  KYVERNO_SHA256: 357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+  VMUTILS_VERSION: v1.159.0
+  VMUTILS_SHA256: e1a46285b8336b9f626a4e4291c8dc51d690f69e2dc7405bc6c14ec052c8715b
+
+jobs:
+  check:
+    name: K8up, Schedule, policies and alerts
+    runs-on: docker
+    timeout-minutes: 15
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-tools.sh shellcheck python3 yq helm
+      - name: Install the Kyverno CLI, kubeconform and vmalert-tool
+        run: |
+          curl -fsSLo /tmp/kyverno.tar.gz \
+            "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VERSION}/kyverno-cli_${KYVERNO_VERSION}_linux_x86_64.tar.gz"
+          echo "${KYVERNO_SHA256}  /tmp/kyverno.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kyverno.tar.gz -C /usr/local/bin kyverno
+          curl -fsSLo /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
+          curl -fsSLo /tmp/vmutils.tar.gz \
+            "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/${VMUTILS_VERSION}/vmutils-linux-amd64-${VMUTILS_VERSION}.tar.gz"
+          echo "${VMUTILS_SHA256}  /tmp/vmutils.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/vmutils.tar.gz -C /tmp vmalert-tool-prod
+          install -m 0755 /tmp/vmalert-tool-prod /usr/local/bin/vmalert-tool
+      - name: Check K8up and the forge's backup
+        run: test/backup/check.sh
+
+  dump:
+    name: Backup command and restore (Forgejo ${{ matrix.forgejo }})
+    # host: the tools image, as UID 1000 (Forgejo refuses to run as root).
+    runs-on: host
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # `pinned`: the forgejo Application's image (values/forgejo/values.yaml); and the LTS
+        # release an instance may keep while it upgrades (docs/forge.md#upgrade).
+        forgejo: [pinned, 15.0.14]
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-tools.sh python3 yq
+      - name: Dump, restore and restore test with Forgejo ${{ matrix.forgejo }}
+        env:
+          VERSION: ${{ matrix.forgejo }}
+        run: test/backup/forgejo-dump.sh

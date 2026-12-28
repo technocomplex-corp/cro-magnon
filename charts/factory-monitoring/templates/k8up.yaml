@@ -1,0 +1,76 @@
+{{- /*
+K8up's metrics and the common alerts on every backup of the factory (docs/backup.md#alerts).
+Rendered only where K8up's CRDs are installed (the k8up Application; Argo CD passes the cluster's
+API versions), so that a factory without K8up gets nothing new.
+
+The operator's metrics carry the namespace of each backed-up service as their own `namespace`
+label: `honorLabels` keeps it, instead of the scrape's target label (the operator's namespace).
+*/ -}}
+{{- if and .Values.k8up.enabled (.Capabilities.APIVersions.Has "k8up.io/v1/Schedule") }}
+{{- $k := .Values.k8up }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMPodScrape
+metadata:
+  name: {{ printf "%s-k8up" .Release.Name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ required "k8up.namespace is required" $k.namespace }}
+  selector:
+    matchLabels:
+      {{- required "k8up.podLabels is required" $k.podLabels | toYaml | nindent 6 }}
+  podMetricsEndpoints:
+    - port: {{ $k.port | default "http" | quote }}
+      path: /metrics
+      honorLabels: true
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: {{ printf "%s-k8up" .Release.Name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  groups:
+    - name: k8up
+      rules:
+        # A namespace with a backup Schedule (K8up creates its backup counters when it registers
+        # the Schedule, and counts its Schedules' job types) and no successful backup for
+        # backupMaxAgeHours. The last values over lookbackDays keep the alert firing when the
+        # operator stops reporting (down, or its metrics no longer scraped), and keep it quiet
+        # once the namespace's Schedules are deleted (the count drops to 0). A new Schedule fires
+        # it until its first backup, on purpose: run one (docs/backup.md#a-backup-now).
+        - alert: K8upBackupMissing
+          expr: >-
+            (
+              max by (namespace) (last_over_time(k8up_jobs_total{jobType="backup"}[{{ $k.lookbackDays }}d]))
+              and on (namespace)
+              (max by (namespace) (last_over_time(k8up_schedules_gauge[{{ $k.lookbackDays }}d])) > 0)
+            )
+            unless on (namespace)
+            (sum by (namespace) (increase(k8up_jobs_successful_counter{jobType="backup"}[{{ $k.backupMaxAgeHours }}h])) > 0)
+          for: {{ $k.missingFor }}
+          labels:
+            severity: critical
+          annotations:
+            summary: {{ printf "No backup of {{ $labels.namespace }} for %v hours" $k.backupMaxAgeHours | quote }}
+            description: >-
+              {{ printf "No K8up backup succeeded in namespace {{ $labels.namespace }} for %v hours, or K8up's operator stopped reporting. Check the last Backups (kubectl -n {{ $labels.namespace }} get backups.k8up.io) and their Jobs' logs, and the operator's pod in namespace %s (docs/backup.md#alerts)." $k.backupMaxAgeHours $k.namespace }}
+        # The last job of a Schedule (backup, check or prune) failed after its retries. It clears
+        # when the next job of the same type succeeds (the operator forgets it when it restarts).
+        - alert: K8upJobFailed
+          expr: k8up_schedule_last_job_succeeded == 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: {{ `The last K8up {{ $labels.jobType }} of {{ $labels.namespace }}/{{ $labels.schedule }} failed` | quote }}
+            description: >-
+              {{ `The last {{ $labels.jobType }} job of the Schedule {{ $labels.schedule }} in namespace {{ $labels.namespace }} failed after its retries: read the logs of its pods (kubectl -n {{ $labels.namespace }} get jobs -l k8up.io/type={{ $labels.jobType }}). It clears once the next {{ $labels.jobType }} succeeds (docs/backup.md#alerts).` }}
+{{- end }}

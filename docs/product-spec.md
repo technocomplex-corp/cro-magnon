@@ -393,11 +393,11 @@ Subcommands (**Proposed**; the scope, the factory only, is **Decided**, owner, 2
 | `technocomplex doctor` | Checks the machine (bash, git, Docker) and the configuration, validates `factory.yaml` against its schema, checks whether the Kubernetes API and Infisical answer; changes nothing |
 | `technocomplex validate` | Validates `factory.yaml` against the schema of the pinned version; the same check runs on the instance repository's pull requests |
 | `technocomplex install` | Installs the factory on a cluster: the Infisical credentials Secret, External Secrets, Argo CD, then the forge, restored when a dump exists, then hands everything else to Argo CD ([sequence](#install)). Idempotent: a second run changes only what is missing |
-| `technocomplex status` | Health of the factory: Argo CD Applications, forge, mirrors, age of the last forge backup and of the last restore test, pinned and latest `ai-factory` versions |
+| `technocomplex status` | Health of the factory: Argo CD Applications, forge, mirrors, age of the last backup of each service, pinned and latest `ai-factory` versions |
 | `technocomplex upgrade` | Runs the steps of a new `ai-factory` version that Argo CD cannot do alone (a migration named in the release notes), after the pull request that moves the pin is merged; does nothing when the version has none. The version itself changes only through that pull request: a merged pull request is the deployment |
 | `technocomplex backup` | Starts a forge backup now and lists the last snapshots |
 | `technocomplex restore-forge` | Restores the forge from a snapshot of its dump (the latest by default), then reconciles it with the GitHub mirror ([recovery](#recovery)); `--from-mirror` recreates the repositories from the GitHub mirror instead |
-| `technocomplex restore-test` | Runs the [restore test](#restore-test) now |
+| `technocomplex restore-test` | Runs the full restore drill on a throwaway cluster (`--full`, [restore test](#restore-test)) |
 | `technocomplex forge-rescue` | Brings a broken forge back from the GitHub mirrors while the cluster runs ([recovery](#recovery)) |
 | `technocomplex update` | Updates the command itself, as today's `factory update` does; `upgrade` is for the factory |
 | `technocomplex shell` | Debugging shell in the toolbox |
@@ -507,15 +507,12 @@ password manager too, for the day Infisical itself is lost.
 ### Restore test
 
 A backup counts only once a restore has worked (**Decided** on the principle, owner,
-2026-12-23; mechanism **Proposed**):
+2026-12-23):
 
-- **Monthly automated test**: a CronJob restores the latest snapshot into a throwaway namespace,
-  with the push mirrors, webhooks, Actions and outgoing mail of the copy turned off (so that the
-  copy never pushes to GitHub or wakes an agent), checks that every repository is there, that the
-  head of `main` of the factory's repositories matches the live forge or is at most one day
-  behind, and that the number of issues is close to the live one, then deletes the namespace. It
-  exposes the result and its date as a metric: Ops raises an alert when the last success is
-  older than 35 days, or when the last backup is older than 36 hours.
+- **No monthly automated test** (**Decided**, owner, 2026-12-28, transformation 002): each
+  service's restore procedure is documented and tried once when its backups are turned on
+  ([backup.md](backup.md#restore); the forge's: [forge.md](forge.md#restore)). The common K8up
+  alerts raise a backup older than 36 hours or failed ([backup.md](backup.md#alerts)).
 - **Full drill, twice a year, by the owner**: the [recovery](#recovery) sequence end to end on a
   throwaway cluster (kind, or a test VM of the cluster layer), with `technocomplex restore-test
   --full`; its result is recorded in an issue of the instance repository.
@@ -532,8 +529,8 @@ requests, CI (Actions), branch and tag protections and container registry.
 | Database | SQLite in v1 (one file, included in the dump); PostgreSQL with the target | **Proposed** |
 | Storage | One volume on the factory's storage class | **Proposed** |
 | GitHub | A mirror of every repository: public repositories stay public there, private ones stay private; GitHub is no longer the forge | **Decided** (owner, 2026-12-23); every branch and tag of each, public or private, **Decided** (owner, 2026-12-28, below) |
-| Backup | Daily `forgejo dump` to off-site object storage, Cloudflare R2 by default (free tier, 10 GB), encrypted with restic; retention 7 daily and 4 weekly snapshots | **Decided** (owner, 2026-12-23); restic and retention **Proposed** |
-| Restore | `technocomplex restore-forge`; fallback from the GitHub mirror; monthly restore test | **Decided** (owner, 2026-12-23); details **Proposed** |
+| Backup | Nightly `forgejo dump` to off-site object storage, Cloudflare R2 by default (free tier, 10 GB), encrypted with restic; retention 7 daily and 4 weekly snapshots. With K8up, the factory's backup tool, as any service: its own bucket and token, the dump as its consistent copy ([backup.md](backup.md)) | **Decided** (owner, 2026-12-23); K8up **Decided** (owner, 2026-12-28, transformation 002); retention **Proposed** |
+| Restore | `technocomplex restore-forge`; fallback from the GitHub mirror; a restore procedure tried once when the backups are turned on, no monthly test | **Decided** (owner, 2026-12-23, 2026-12-28); details **Proposed** |
 | CI | Forgejo Actions, in the cluster with Docker-in-Docker: warm runners for the checks, a fresh pod per job that reads a secret or publishes; rootless BuildKit optional ([runner](#actions-runner)) | **Decided** (owner, 2026-12-28) |
 | Registry | Forgejo's built-in container registry for private images; public images copied to GHCR on a version tag | **Proposed** |
 | Exposure | Web and API behind the instance's access path; Git over SSH on the LAN or the VPN only | **Proposed** |
@@ -675,7 +672,7 @@ turning it on.
 | Single sign-on | Owner login to the factory's tools (Argo CD, Grafana, Forgejo and the other factory UIs); not the projects, not the agents | Cloudflare Access as the OIDC provider of each tool, one Cloudflare Access SaaS (OIDC) application per tool; no broker (Dex dropped); each tool keeps its local admin login for break-glass ([details](#single-sign-on)) | **Decided** (owner, 2026-12-28; replaces Dex, decided 2026-12-23) |
 | Exposure | Ingress, TLS, remote access | Ingress + cert-manager; access through VPN or tunnel; every factory host name gets a publicly trusted Let's Encrypt certificate from cert-manager, with the DNS-01 challenge through Cloudflare's API, so that clients inside the network trust it with no private CA ([certificates](certificates.md)) | **Proposed**; Let's Encrypt with DNS-01 Cloudflare **Decided** (owner, 2026-12-28) |
 | Storage | Volumes for monitoring | `local-path` (v1); Longhorn or Ceph (target) | **Proposed** |
-| Backup | Repositories, volumes, cluster | v1: the forge only, with a daily dump to off-site object storage and the GitHub mirror ([Forge](#forge), **Decided**, owner, 2026-12-23); no backup of the other volumes (**Decided**, owner, 2026-12-22); copies of key secrets in the owner's password manager ([Secrets](#secrets), **Decided**, owner, 2026-12-22, #63); restic of the other volumes to off-site object storage after v1; Velero (target) | **Decided** (v1); **Proposed** (after v1) |
+| Backup | Repositories, volumes, cluster | v1: the forge only, with a daily dump to off-site object storage and the GitHub mirror ([Forge](#forge), **Decided**, owner, 2026-12-23); no backup of the other volumes (**Decided**, owner, 2026-12-22); copies of key secrets in the owner's password manager ([Secrets](#secrets), **Decided**, owner, 2026-12-22, #63); K8up, one standard tool to R2 for every service that keeps data, each declaring its own backup ([backup.md](backup.md), **Decided**, owner, 2026-12-28; the forge first, the other volumes at the owner's choice); Velero set aside (transformation 002) | **Decided** (v1); **Proposed** (after v1) |
 
 ### Single sign-on
 
@@ -1116,7 +1113,7 @@ keeps such data accepts its loss or covers it itself.
 | All repositories, issues, pull requests | Daily `forgejo dump`, encrypted with restic | Off-site object storage | v1 (**Decided**, owner, 2026-12-23) |
 | Code of every repository | Push mirror | GitHub | v1 (**Decided**, owner, 2026-12-23) |
 | Secrets that unlock the rest | Copies in the owner's password manager ([Secrets](#secrets)) | Outside the cluster and Git | v1 (**Decided**) |
-| Other volumes (projects' data, Grafana) | restic | Off-site object storage | After v1 (**Proposed**) |
+| Other volumes (projects' data, Grafana) | K8up, each service's own declaration ([backup.md](backup.md)) | Off-site object storage | At the owner's choice (tool **Decided**, owner, 2026-12-28) |
 
 ## v1 and target
 
@@ -1135,7 +1132,7 @@ shortcut must be removable by changing values or adding a component, without a r
 | Forge | Forgejo in the cluster for every repository, SQLite, one runner with Docker-in-Docker; GitHub mirror | PostgreSQL |
 | Policies | A few Kyverno rules in `audit` | Full policies in `enforce` |
 | Images | Unsigned | cosign signature, SBOM |
-| Backup | The forge: daily dump to off-site object storage, GitHub mirror, monthly restore test (**Decided**, owner, 2026-12-23); copies of secrets in the owner's password manager ([Secrets](#secrets)); nothing else | restic of the other volumes, scheduled Velero, PBS |
+| Backup | The forge: daily dump to off-site object storage with K8up, GitHub mirror, a restore tried once when turned on (**Decided**, owner, 2026-12-23, 2026-12-28); copies of secrets in the owner's password manager ([Secrets](#secrets)); nothing else | K8up for the other volumes, PBS |
 
 Non-negotiable from v1: everything in Git and deployed by Argo CD; one account and minimal RBAC
 per agent; Helm values separated per environment; separation between public and private
@@ -1337,8 +1334,8 @@ Points still to decide.
   - mirrors: decided (owner, 2026-12-28), the built-in push mirror of every branch and tag,
     public or private;
   - external pull requests: opened on the GitHub mirror, brought to the forge by the owner;
-  - backup: restic encryption, 7 daily and 4 weekly snapshots; restore test monthly (automated)
-    and full drill twice a year;
+  - backup: K8up and restic encryption, 7 daily and 4 weekly snapshots; a restore tried once when
+    the backups are turned on (no monthly test, owner, 2026-12-28) and full drill twice a year;
   - migration: import issues and pull requests from GitHub with Forgejo's migration (recommended),
     rather than code only;
   - forge identities and their protections as described in [Forge](#forge);

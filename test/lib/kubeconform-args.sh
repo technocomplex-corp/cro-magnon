@@ -75,3 +75,43 @@ kubeconform_check() { # FILE...
   kubeconform_fetch "$@"
   kubeconform "${kubeconform_args[@]}" "$@"
 }
+
+# Schemas from the CRDs in FILE... (a chart rendered with --include-crds), for custom resources
+# whose catalog schema lags behind the version the factory pins (K8up): written where
+# kubeconform_fetch looks first, so that they win over the catalog. As kubeconform's own
+# openapi2jsonschema does: no property outside the schema unless the CRD keeps unknown fields,
+# and int-or-string fields take either.
+kubeconform_crds() { # FILE...
+  local file
+  for file in "$@"; do yq -o json -I0 'select(.kind == "CustomResourceDefinition")' "$file"; done \
+    | python3 -c '
+import json, os, sys
+
+def strict(node):
+    if isinstance(node, dict):
+        if node.get("x-kubernetes-int-or-string"):
+            node.pop("type", None)
+            node["oneOf"] = [{"type": "string"}, {"type": "integer"}]
+        if "properties" in node and "additionalProperties" not in node \
+                and not node.get("x-kubernetes-preserve-unknown-fields"):
+            node["additionalProperties"] = False
+        for value in node.values():
+            strict(value)
+    elif isinstance(node, list):
+        for value in node:
+            strict(value)
+
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    crd = json.loads(line)
+    group, kind = crd["spec"]["group"], crd["spec"]["names"]["kind"].lower()
+    for version in crd["spec"]["versions"]:
+        schema = version["schema"]["openAPIV3Schema"]
+        strict(schema)
+        directory = os.path.join(sys.argv[1], "crd", group)
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, f"{kind}_{version['"'"'name'"'"']}.json"), "w") as f:
+            json.dump(schema, f)
+' "$kubeconform_schemas"
+}

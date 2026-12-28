@@ -22,8 +22,10 @@ content: documentation specific to one installation lives in the private infra r
   starting with the Factory overview, and how to change them.
 - [Certificates](certificates.md): cert-manager and its Let's Encrypt issuers (DNS-01 through
   Cloudflare), how a factory host name gets its certificate, how to turn it on.
+- [Backups](backup.md): K8up, the factory's backup tool, to one Cloudflare R2 bucket per
+  service; how a service declares its backup, the common alerts, a backup now, the restore.
 - [The forge](forge.md): Forgejo in the cluster, its Actions runner and BuildKit service, its
-  backup, restore and restore test; how to turn it on.
+  backup and restore; how to turn it on.
 - [Single sign-on](single-sign-on.md): Cloudflare Access as the OIDC provider of each factory
   tool, one Cloudflare application per tool; Forgejo's from the factory, how to turn it on, and
   the break-glass of each tool.

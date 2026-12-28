@@ -8,9 +8,10 @@ dashboards and scrape targets of [`factory-monitoring`](factory-monitoring/), se
 [docs/secrets.md](../docs/secrets.md), the ClusterIssuers of cert-manager in
 [`cluster-issuers`](cluster-issuers/) and Traefik's transitional fixed default certificate in
 [`traefik-default-certificate`](traefik-default-certificate/), see [docs/certificates.md](../docs/certificates.md), and the forge's [`buildkit`](buildkit/),
-[`forgejo-runner`](forgejo-runner/), [`forge-backup`](forge-backup/) and
+[`forgejo-runner`](forgejo-runner/) and
 [`forge-config`](forge-config/), see
-[docs/forge.md](../docs/forge.md), and the single sign-on Secret of a tool, [`sso`](sso/), see
-[docs/single-sign-on.md](../docs/single-sign-on.md)). Third-party tools use their official charts with
+[docs/forge.md](../docs/forge.md), the single sign-on Secret of a tool, [`sso`](sso/), see
+[docs/single-sign-on.md](../docs/single-sign-on.md), and the K8up backup of a service,
+[`backup`](backup/), see [docs/backup.md](../docs/backup.md)). Third-party tools use their official charts with
 values from [`values/`](../values/); there is no single umbrella chart, so each component is
 deployed and upgraded on its own.

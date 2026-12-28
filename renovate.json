@@ -6,6 +6,17 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "The restic image of scripts/backup/snapshot-fetch.sh, which reads the services' K8up repositories at restore time.",
+      "managerFilePatterns": [
+        "/^scripts/backup/snapshot-fetch\\.sh$/"
+      ],
+      "matchStrings": [
+        "RESTIC_IMAGE:-(?<depName>docker\\.io/restic/restic):(?<currentValue>[^}\\s]+)\\}"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
       "description": "Chart versions of the Applications in apps/values.yaml (the Application template renders them, so the argocd manager cannot read them). Keys of `chart` must stay in the order repoURL, name, version.",
       "managerFilePatterns": [
         "/^apps/values\\.yaml$/"
@@ -51,7 +62,7 @@
       "enabled": false
     },
     {
-      "description": "Forgejo's image is pinned in three places that must move together (checked by test/forge/check.sh): the sidecar of values/forgejo/values.yaml and charts/forge-backup, which Renovate updates in one pull request, and the image tag of values/forgejo/values.yaml, which it does not see and is bumped by hand in that pull request. Not pinned by digest: the chart reads its tag as a plain version (it appends `-rootless` to a tag without that suffix), and the check compares the three tags as plain versions. A new major is an upgrade with a backup first (docs/forge.md#upgrade).",
+      "description": "Forgejo's image is pinned in two places that must move together (checked by test/forge/check.sh): the sidecar of values/forgejo/values.yaml, which Renovate updates, and the image tag of values/forgejo/values.yaml, which it does not see and is bumped by hand in that pull request, with the binary's checksum in test/backup/forgejo-dump.sh (from the release's .sha256 file). Not pinned by digest: the chart reads its tag as a plain version (it appends `-rootless` to a tag without that suffix), and the check compares the two tags as plain versions. A new major is an upgrade with a backup first (docs/forge.md#upgrade).",
       "matchDatasources": [
         "docker"
       ],

@@ -1,0 +1,40 @@
+# Defaults of the k8up Application: K8up's official chart (docs/backup.md). The operator watches
+# the K8up resources of every namespace; each service declares its own Schedule, repository and
+# PodConfig in its own chart, next to what it backs up.
+
+k8up:
+  # Only the volumes annotated `k8up.io/backup: "true"` are copied as files: a service opts in
+  # explicitly, and a volume that needs a consistent copy (a database) is never copied live by
+  # accident. A pod's backup command (annotation `k8up.io/backupcommand`, the forge's dump) does
+  # not depend on this.
+  skipWithoutAnnotation: true
+  # Name of the Secret, in each backed-up namespace, that holds the repository's settings read
+  # through `endpointSecretKey` and `bucketSecretKey` (the R2 endpoint and bucket); the services'
+  # ExternalSecrets create it with this name.
+  repositorySecretName: k8up-repo
+  envVars:
+    # A failed job is retried twice, not six times (K8up's default): a backup that fails three
+    # times fails, and its alert fires (docs/backup.md#alerts).
+    - name: BACKUP_GLOBAL_BACKOFF_LIMIT
+      value: "2"
+
+# Pod Security `restricted` (its namespace enforces it): the operator and the chart's cleanup Job
+# run as the image's user (65532), and keep the root group, which owns the image's cache directory.
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+
+cleanup:
+  # The chart's hook Job (after each sync and when the Application is deleted) removes the Roles
+  # that K8up versions before 2.x left in every namespace.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi

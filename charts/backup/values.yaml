@@ -1,0 +1,45 @@
+# Defaults of the backup chart (docs/backup.md). The app of apps sets `service` (the Application's
+# name), `externalSecret` and `store`; a service's declaration, values/<name>/backup.yaml, sets the
+# `backup` section; the instance may change it in its own <name>/backup.yaml.
+
+# The service: the name of its Schedule and PodConfig, and a tag of every snapshot.
+service: ""
+
+# The Secret of the repository in the service's namespace, under the name K8up's operator reads
+# the R2 endpoint and bucket from (`k8up.repositorySecretName` of the k8up Application): one backed-up
+# service per namespace.
+repositorySecret: k8up-repo
+# With External Secrets (externalSecrets.enabled of the app of apps), the Secret comes from the
+# store `store`, under the keys <backup.storePrefix>_S3_ENDPOINT, _S3_BUCKET, _ACCESS_KEY_ID,
+# _SECRET_ACCESS_KEY and _RESTIC_PASSWORD; without it, the instance creates the Secret itself,
+# with the keys S3_ENDPOINT, S3_BUCKET, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, RESTIC_PASSWORD.
+externalSecret: false
+store: platform
+refreshInterval: 1h
+
+backup:
+  # Prefix of the service's keys in the store, written by its owner's command (the forge:
+  # FORGE_BACKUP, by technocomplex forge-secrets). Required.
+  storePrefix: ""
+  # The service's pods (labels): K8up runs the backup command of their annotation
+  # `k8up.io/backupcommand` and copies their volumes annotated `k8up.io/backup: "true"`.
+  # Required: never every pod of a namespace by accident.
+  podSelector: {}
+  # Times in the time zone of K8up's operator (the cluster's, UTC on most). Nightly.
+  schedule: "17 2 * * *"
+  # A backup that runs longer fails.
+  activeDeadlineSeconds: 10800
+  # Weekly `restic check`, then the retention of the scheduled snapshots and `restic prune`: after
+  # the night's backup may have ended (schedule + activeDeadlineSeconds), since each needs the
+  # repository's exclusive lock.
+  checkSchedule: "43 5 * * 0"
+  pruneSchedule: "13 6 * * 0"
+  keepDaily: 7
+  keepWeekly: 4
+  # K8up's job pods: restic reads what the backup command prints as it comes, and keeps its cache.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 1Gi

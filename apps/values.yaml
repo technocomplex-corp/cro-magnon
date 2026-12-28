@@ -44,6 +44,12 @@ sso:
   # The ClusterSecretStore that holds the tools' clients.
   store: platform
 
+# Backups of the services with K8up (docs/backup.md), turned on per application with
+# `applications.<name>.backup: true` (below). The ClusterSecretStore that holds their repositories'
+# keys, with External Secrets.
+backup:
+  store: platform
+
 # pruneOnDisable (per application, default false): adds Argo CD's resources finalizer to the
 # Application, so that turning it off (`enabled: false`), which deletes the Application, also
 # deletes what it deployed. Without it, the resources keep running and the owner deletes them by
@@ -55,6 +61,14 @@ sso:
 #
 # sso (per application, default false; only on the tools that have a `values/<name>/sso.yaml`,
 # forgejo today): single sign-on of the tool, see `sso` above.
+#
+# backup (per application, default false; only on the services that declare their backup in a
+# `values/<name>/backup.yaml`, forgejo today): the service's K8up backup to its own R2 bucket
+# (docs/backup.md). The service's chart takes that file on top of its defaults (its consistent
+# copy, for example the annotation of a dump command), and charts/backup, as one more source,
+# renders its Schedule, the PodConfig of its jobs and, with External Secrets, the ExternalSecret
+# of its repository from the same file. It needs the `k8up` Application. The common alerts of
+# factory-monitoring cover every service that turns it on.
 #
 # One entry per component. The key is the Application name; it is also the directory of
 # the component's default values in this repository (`values/<name>/values.yaml`) and in
@@ -181,6 +195,26 @@ applications:
     namespace: external-secrets
     path: charts/secret-stores
 
+  # K8up, the backup operator of the factory (restic to Cloudflare R2, docs/backup.md): each
+  # service that keeps data turns on its `backup` (see above), to its own bucket. Its CRDs come with
+  # the chart, so it is a foundation: before every service it backs up, and kept when turned off
+  # (deleting its CRDs would delete every Schedule; see docs/backup.md#turn-it-off). Off by
+  # default; its operator and its jobs run at Pod Security `restricted`, in its namespace and in
+  # the namespaces it backs up.
+  k8up:
+    enabled: false
+    syncWave: -10
+    namespace: k8up
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    chart:
+      repoURL: https://k8up-io.github.io/k8up
+      name: k8up
+      version: 4.10.1
+    # Its CRDs are too large for the annotation of a client-side apply.
+    syncOptions:
+      - ServerSideApply=true
+
   # Metrics, logs, alert rules and dashboards: VictoriaMetrics, VictoriaLogs and Grafana.
   monitoring:
     enabled: true
@@ -230,10 +264,9 @@ applications:
     syncOptions:
       - ServerSideApply=true
 
-  # The forge (see docs/forge.md): Forgejo, its Actions runner and image builder, its backup
-  # and restore test, and the self-hosted Renovate that works on its repositories. All off by
-  # default: the instance turns them on once their secrets are in its secret store and its
-  # off-site bucket exists. Their namespaces enforce a Pod Security level, and no pod of the
+  # The forge (see docs/forge.md): Forgejo, its Actions runner and image builder, and the
+  # self-hosted Renovate that works on its repositories. All off by default: the instance turns
+  # them on once their secrets are in its secret store. Their namespaces enforce a Pod Security level, and no pod of the
   # forge is privileged but the runner's Docker daemon, in its own namespace.
   #
   # Forgejo, from its official chart, with SQLite on one volume (product-spec.md#forge).
@@ -242,6 +275,8 @@ applications:
     externalSecrets: true
     # Single sign-on through Cloudflare Access (values/forgejo/sso.yaml).
     sso: false
+    # Its K8up backup (values/forgejo/backup.yaml), once its R2 bucket and token are in the store.
+    backup: false
     syncWave: 0
     namespace: forgejo
     namespaceLabels:
@@ -302,19 +337,6 @@ applications:
       # The only privileged namespace of the forge: the Docker-in-Docker sidecar.
       pod-security.kubernetes.io/enforce: privileged
     path: charts/forgejo-runner
-
-  # Daily backup of the forge (forgejo dump, restic, off-site bucket), the monthly restore
-  # test, the restore Job of `technocomplex restore-forge` and their alerts. In Forgejo's
-  # namespace, after Forgejo, whose volume it reads; its alerts need the monitoring stack.
-  forge-backup:
-    enabled: false
-    # Job-only: it reads Forgejo's volume, owned by the forgejo Application, and writes to the
-    # off-site bucket; neither is deleted with it.
-    pruneOnDisable: true
-    externalSecrets: true
-    syncWave: 5
-    namespace: forgejo
-    path: charts/forge-backup
 
   # The forge's organization, the accounts of the agents and the factory's tools, their teams,
   # and the branch and tag protections of every repository, applied through Forgejo's API by a

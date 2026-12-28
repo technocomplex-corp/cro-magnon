@@ -102,7 +102,7 @@ echo "==> Resources finalizer (pruneOnDisable)"
 # Exactly these Applications prune their resources when turned off: stateless or job-only
 # components (docs/values-contract.md#turn-a-component-off). Changing the list in apps/values.yaml
 # means changing it here too, on purpose.
-expected_prune="buildkit factory-monitoring forge-backup forge-config forgejo-runner grafana-mcp renovate traefik-default-certificate"
+expected_prune="buildkit factory-monitoring forge-config forgejo-runner grafana-mcp renovate traefik-default-certificate"
 finalizer=resources-finalizer.argocd.argoproj.io
 with_finalizer() {
   yq -N "select(.kind == \"Application\") | select((.metadata.finalizers // []) | contains([\"$finalizer\"])) | .metadata.name" "$1" \
@@ -124,19 +124,25 @@ others="$(yq -N '.metadata.finalizers // [] | .[]' "$out/apps-all.yaml" | grep -
 # The setting works both ways, for an instance that overrides a default, also as a string (a
 # root application parameter with forceString).
 helm template root "$root/apps" --namespace argocd "${all_on[@]}" \
-  --set-string applications.forge-backup.pruneOnDisable=false --set applications.monitoring.pruneOnDisable=true \
+  --set-string applications.forge-config.pruneOnDisable=false --set applications.monitoring.pruneOnDisable=true \
   > "$out/apps-override.yaml"
 overridden=" $(with_finalizer "$out/apps-override.yaml") "
-[[ "$overridden" != *" forge-backup "* && "$overridden" == *" monitoring "* ]] \
+[[ "$overridden" != *" forge-config "* && "$overridden" == *" monitoring "* ]] \
   || { echo "FAIL: pruneOnDisable overrides are not applied" >&2; exit 1; }
 
 echo "==> Applications"
 # As Argo CD passes the cluster's API versions to Helm: content that renders only with the
-# monitoring stack's custom resources (alert rules) or KEDA's (the forge runner's ScaledObject,
-# ScaledJob and token) is rendered and validated too.
+# monitoring stack's custom resources (alert rules), KEDA's (the forge runner's ScaledObject,
+# ScaledJob and token) or K8up's (its scrape and alerts) is rendered and validated too.
 api_versions=(--api-versions operator.victoriametrics.com/v1beta1/VMRule
   --api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/ScaledObject
-  --api-versions keda.sh/v1alpha1/TriggerAuthentication)
+  --api-versions keda.sh/v1alpha1/TriggerAuthentication --api-versions k8up.io/v1/Schedule)
+# The CRD catalog lags behind the K8up the factory pins: K8up's resources (the services' Schedules
+# and PodConfigs of charts/backup) are validated against the CRDs of the k8up Application's chart.
+k8up_app="$(yq '.applications.k8up.chart' "$root/apps/values.yaml")"
+helm template k8up "$(yq '.name' <<<"$k8up_app")" --repo "$(yq '.repoURL' <<<"$k8up_app")" \
+  --version "$(yq '.version' <<<"$k8up_app")" --include-crds > "$out/k8up-crds.txt"
+kubeconform_crds "$out/k8up-crds.txt"
 # Every application, even those off by default. Values an instance must provide come from
 # test/bootstrap/values/<name>.yaml.
 for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
@@ -187,6 +193,26 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
         "${sso_values[@]}" > "$out/$name-with-sso.yaml"
     fi
     kubeconform_check "$out/$name-with-sso.yaml"
+  fi
+
+  # With its backup on: backup.yaml after the factory's defaults, as in the Application, and the
+  # service's charts/backup from the same declaration (test/backup/check.sh checks them in depth).
+  if [[ -f "$root/values/$name/backup.yaml" ]]; then
+    echo "--> $name: with values/$name/backup.yaml, and charts/backup"
+    backup_values=(--values "$root/values/$name/values.yaml" --values "$root/values/$name/backup.yaml")
+    if [[ -f "$root/test/bootstrap/values/$name.yaml" ]]; then
+      backup_values+=(--values "$root/test/bootstrap/values/$name.yaml")
+    fi
+    if [[ "$(yq '.chart != null' <<<"$app")" == "true" ]]; then
+      helm template "$release" "${chart_ref[@]}" --version "$version" "${api_versions[@]}" \
+        --namespace "$namespace" "${backup_values[@]}" > "$out/$name-with-backup.yaml"
+    else
+      helm template "$release" "$root/$path" --namespace "$namespace" "${api_versions[@]}" \
+        "${backup_values[@]}" > "$out/$name-with-backup.yaml"
+    fi
+    helm template "$release-backup" "$root/charts/backup" --namespace "$namespace" --values "$root/values/$name/backup.yaml" \
+      --set "service=$name" --set externalSecret=true > "$out/$name-backup.yaml"
+    kubeconform_check "$out/$name-with-backup.yaml" "$out/$name-backup.yaml"
   fi
 
   # An Application that prunes its resources when turned off must hold no data and nothing the

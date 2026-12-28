@@ -1,0 +1,108 @@
+{{- /*
+The K8up backup of one service (docs/backup.md#how-a-service-is-backed-up).
+
+Snapshots: host = the namespace, tagged with the service's name and `scheduled`; the prune forgets
+only `scheduled` snapshots, so that a backup taken by hand (scripts/backup/backup-now.sh, before an
+upgrade for example) stays until it is forgotten by hand.
+*/ -}}
+{{- $b := .Values.backup }}
+{{- $service := required "service is required (the app of apps sets it)" .Values.service }}
+{{- $prefix := required (printf "backup.storePrefix is required: the service's declaration values/%s/backup.yaml" $service) $b.storePrefix }}
+{{- if not $b.podSelector }}
+{{- fail (printf "backup.podSelector is required: the labels of %s's pods (values/%s/backup.yaml)" $service $service) }}
+{{- end }}
+{{- $secret := .Values.repositorySecret }}
+{{- $labels := dict "app.kubernetes.io/name" "backup" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/part-of" $service "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) }}
+{{- if .Values.externalSecret }}
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: {{ $secret }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+  annotations:
+    # Before the Schedule, so that K8up finds the repository at its first job.
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  refreshInterval: {{ .Values.refreshInterval | quote }}
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: {{ .Values.store }}
+  target:
+    name: {{ $secret }}
+    creationPolicy: Owner
+  data:
+    {{- range $key, $suffix := dict "S3_ENDPOINT" "S3_ENDPOINT" "S3_BUCKET" "S3_BUCKET" "AWS_ACCESS_KEY_ID" "ACCESS_KEY_ID" "AWS_SECRET_ACCESS_KEY" "SECRET_ACCESS_KEY" "RESTIC_PASSWORD" "RESTIC_PASSWORD" }}
+    - secretKey: {{ $key }}
+      remoteRef:
+        key: {{ printf "%s_%s" $prefix $suffix | quote }}
+    {{- end }}
+---
+{{- end }}
+# The pod of K8up's jobs for this service (backup, check, prune, and the Backups started by hand
+# from the Schedule): Pod Security `restricted`, as the image's user (65532) with the root group,
+# which owns the image's cache directory.
+apiVersion: k8up.io/v1
+kind: PodConfig
+metadata:
+  name: {{ $service }}-backup
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  template:
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        # K8up sets the container's name, image, command, arguments and environment.
+        - name: k8up
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources: {{- toYaml $b.resources | nindent 12 }}
+---
+apiVersion: k8up.io/v1
+kind: Schedule
+metadata:
+  name: {{ $service }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  # The repository: the R2 endpoint and bucket from the repository Secret (read by K8up's operator
+  # under its fixed name), the token and the restic password from the same Secret (read by the jobs).
+  backend:
+    repoPasswordSecretRef:
+      name: {{ $secret }}
+      key: RESTIC_PASSWORD
+    s3:
+      endpointSecretKey: S3_ENDPOINT
+      bucketSecretKey: S3_BUCKET
+      accessKeyIDSecretRef:
+        name: {{ $secret }}
+        key: AWS_ACCESS_KEY_ID
+      secretAccessKeySecretRef:
+        name: {{ $secret }}
+        key: AWS_SECRET_ACCESS_KEY
+  podConfigRef:
+    name: {{ $service }}-backup
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  backup:
+    schedule: {{ $b.schedule | quote }}
+    activeDeadlineSeconds: {{ $b.activeDeadlineSeconds }}
+    tags: [{{ $service }}, scheduled]
+    # The service's pods only.
+    labelSelectors:
+      - matchLabels: {{- toYaml $b.podSelector | nindent 10 }}
+  check:
+    schedule: {{ $b.checkSchedule | quote }}
+  prune:
+    schedule: {{ $b.pruneSchedule | quote }}
+    retention:
+      keepDaily: {{ $b.keepDaily }}
+      keepWeekly: {{ $b.keepWeekly }}
+      tags: [scheduled]
+      hostnames: [{{ .Release.Namespace }}]

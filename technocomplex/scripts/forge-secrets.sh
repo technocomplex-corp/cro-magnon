@@ -12,7 +12,7 @@
 #   FACTORY_CLONE         the ai-factory clone of the command
 #
 #   --replace NAME        write NAME again even though it exists: one key below (a new random
-#                         value), BUILDKIT (the five certificates and keys) or R2 (the three bucket
+#                         value), BUILDKIT (the five certificates and keys) or R2 (the four bucket
 #                         values, typed again). Without it, an existing key is never overwritten.
 #                         Infisical keeps no previous value. To put back a value kept in KeePass,
 #                         paste it in the Infisical UI: this script only generates new ones.
@@ -30,9 +30,10 @@
 #              and BUILDKIT_CA_CERT, BUILDKIT_SERVER_CERT, BUILDKIT_SERVER_KEY,
 #              BUILDKIT_CLIENT_CERT, BUILDKIT_CLIENT_KEY from ai-factory's
 #              scripts/forge/buildkit-certs.sh (in FACTORY_CLONE, the same version as this script);
-#   asked      FORGE_BACKUP_RESTIC_REPOSITORY (built from the bucket's S3 API URL),
-#              FORGE_BACKUP_ACCESS_KEY_ID, FORGE_BACKUP_SECRET_ACCESS_KEY: the R2 bucket and its
-#              token, typed by the owner (not shown); an empty answer skips them for now.
+#   asked      FORGE_BACKUP_S3_ENDPOINT and FORGE_BACKUP_S3_BUCKET (both from the bucket's S3 API
+#              URL), FORGE_BACKUP_ACCESS_KEY_ID, FORGE_BACKUP_SECRET_ACCESS_KEY: the R2 bucket of
+#              the forge's K8up repository and its token, typed by the owner (not shown); an empty
+#              answer skips them for now.
 # No value is ever printed, except with --show or at the explicit request at the end.
 #
 # The Infisical instance, project and environment come from the instance repository's
@@ -59,7 +60,7 @@ certs_script=$factory_clone/scripts/forge/buildkit-certs.sh
 [ -f "$certs_script" ] || fail "$certs_script is missing: update the command (technocomplex update)"
 
 buildkit_keys=(BUILDKIT_CA_CERT BUILDKIT_SERVER_CERT BUILDKIT_SERVER_KEY BUILDKIT_CLIENT_CERT BUILDKIT_CLIENT_KEY)
-r2_keys=(FORGE_BACKUP_RESTIC_REPOSITORY FORGE_BACKUP_ACCESS_KEY_ID FORGE_BACKUP_SECRET_ACCESS_KEY)
+r2_keys=(FORGE_BACKUP_S3_ENDPOINT FORGE_BACKUP_S3_BUCKET FORGE_BACKUP_ACCESS_KEY_ID FORGE_BACKUP_SECRET_ACCESS_KEY)
 random_keys=(FORGEJO_ADMIN_USERNAME FORGEJO_ADMIN_PASSWORD FORGEJO_SECRET_KEY FORGEJO_RUNNER_SECRET
   FORGE_BACKUP_RESTIC_PASSWORD)
 # The values that cannot be recreated at their source once data depends on them (instance spec,
@@ -221,9 +222,9 @@ to generate the five together. Nothing was written."
 fi
 present=0
 for key in "${r2_keys[@]}"; do if exists "$key"; then present=$((present + 1)); fi; done
-if [ -z "$without_backup" ] && [ "$present" -gt 0 ] && [ "$present" -lt 3 ] && ! in_list FORGE_BACKUP_RESTIC_REPOSITORY "${replace[@]}"; then
-  fail "the Infisical project holds $present of the 3 R2 keys (${r2_keys[*]}): run again with
---replace R2 to type the three again. Nothing was written."
+if [ -z "$without_backup" ] && [ "$present" -gt 0 ] && [ "$present" -lt 4 ] && ! in_list FORGE_BACKUP_S3_ENDPOINT "${replace[@]}"; then
+  fail "the Infisical project holds $present of the 4 R2 keys (${r2_keys[*]}): run again with
+--replace R2 to type them again. Nothing was written."
 fi
 
 # Replacing these loses what depends on them: ask for a typed confirmation.
@@ -280,7 +281,7 @@ fi
 
 # The R2 bucket and its token, typed by the owner (not shown): asked only when missing or replaced.
 skipped_r2=
-if wanted FORGE_BACKUP_RESTIC_REPOSITORY; then
+if wanted FORGE_BACKUP_S3_ENDPOINT; then
   ask() { # PROMPT VAR
     local value=''
     [ -z "$tty" ] || printf '%s' "$1" >&2
@@ -289,27 +290,28 @@ if wanted FORGE_BACKUP_RESTIC_REPOSITORY; then
     [[ ! $value =~ [[:cntrl:][:space:]] ]] || fail "the value has a space or a control character: nothing was written"
     printf -v "$2" '%s' "$value"
   }
-  echo "The R2 bucket of the backups (Cloudflare > R2 > the bucket > Settings > S3 API), and its API token"
-  echo "(Object Read & Write on this bucket only). Nothing typed is shown. Press Enter to skip them for now:"
+  echo "The forge's R2 bucket, for its K8up backups (Cloudflare > R2 > the bucket > Settings > S3 API), and its"
+  echo "API token (Object Read & Write on this bucket only). Nothing typed is shown. Press Enter to skip them for now:"
   echo "the forge runs without its backup until you run technocomplex forge-secrets again."
   ask "S3 API URL of the bucket (https://<account-id>.r2.cloudflarestorage.com/<bucket>): " r2_url
   if [ -z "$r2_url" ]; then
     skipped_r2=1
   else
-    # The restic repository: s3:<endpoint>/<bucket>/forgejo (ai-factory docs/forge.md), its own
-    # prefix of the bucket, which the later backup of the other volumes shares.
-    [[ $r2_url =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/[a-z0-9][a-z0-9.-]{1,62}/?$ ]] \
+    # K8up's repository is s3:<endpoint>/<bucket> (ai-factory docs/backup.md): the bucket is the
+    # forge's own, one bucket per backed-up service.
+    [[ $r2_url =~ ^(https://[A-Za-z0-9.-]+(:[0-9]+)?)/([a-z0-9][a-z0-9.-]{1,62})/?$ ]] \
       || fail "expected https://<account-id>.r2.cloudflarestorage.com/<bucket> (the bucket name, nothing after it): nothing was written"
-    repository="s3:${r2_url%/}/forgejo"
+    r2_endpoint=${BASH_REMATCH[1]} r2_bucket=${BASH_REMATCH[3]}
     ask "Access Key ID of the token: " r2_key_id
     ask "Secret Access Key of the token: " r2_secret
     if [ -z "$r2_key_id" ] || [ -z "$r2_secret" ]; then
       fail "the Access Key ID and the Secret Access Key are both needed: nothing was written"
     fi
-    printf '%s' "$repository" >"$work/values/FORGE_BACKUP_RESTIC_REPOSITORY"
+    printf '%s' "$r2_endpoint" >"$work/values/FORGE_BACKUP_S3_ENDPOINT"
+    printf '%s' "$r2_bucket" >"$work/values/FORGE_BACKUP_S3_BUCKET"
     printf '%s' "$r2_key_id" >"$work/values/FORGE_BACKUP_ACCESS_KEY_ID"
     printf '%s' "$r2_secret" >"$work/values/FORGE_BACKUP_SECRET_ACCESS_KEY"
-    unset r2_url repository r2_key_id r2_secret
+    unset r2_url r2_endpoint r2_bucket r2_key_id r2_secret
     for key in "${r2_keys[@]}"; do put "$key"; done
   fi
 fi

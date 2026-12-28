@@ -57,6 +57,8 @@ Argo CD waits for every Application of a wave to be Healthy before starting the 
        # pruneOnDisable: true         # turning it off deletes its resources (stateless only)
        # sso: false                   # single sign-on through Cloudflare Access, for a tool with
        #                              # values/<name>/sso.yaml (docs/single-sign-on.md)
+       # backup: false                # its K8up backup, for a service with
+       #                              # values/<name>/backup.yaml (docs/backup.md)
    ```
 
 2. Put its generic defaults in `values/<name>/values.yaml` (optional). Instance values go in

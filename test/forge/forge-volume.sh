@@ -128,15 +128,15 @@ fi
   || fail "a second stop overwrote root's kept policy: $(cat "$work/state/kept-root")"
 ok "stop: sync of root (its policy kept) then forgejo off, Forgejo scaled to 0"
 
-# A backup Job of forge-backup still reads the volume.
+# Another pod still reads the volume (a K8up job of a volume backup, for example).
 cat > "$work/state/pods.json" <<'JSON'
-{"items": [{"metadata": {"name": "forge-backup-1-x"}, "status": {"phase": "Running"},
+{"items": [{"metadata": {"name": "backup-volume-1-x"}, "status": {"phase": "Running"},
   "spec": {"volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "forgejo-data"}}]}},
- {"metadata": {"name": "forge-backup-0-y"}, "status": {"phase": "Succeeded"},
+ {"metadata": {"name": "backup-volume-0-y"}, "status": {"phase": "Succeeded"},
   "spec": {"volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "forgejo-data"}}]}}]}
 JSON
 if "$script" backup "$work/copy.tar" 2> "$work/err"; then fail "backup ran while another pod mounts the volume"; fi
-if ! grep -q "forge-backup-1-x" "$work/err" || grep -q "forge-backup-0-y" "$work/err"; then
+if ! grep -q "backup-volume-1-x" "$work/err" || grep -q "backup-volume-0-y" "$work/err"; then
   fail "backup refused for another reason, or named an ended pod: $(cat "$work/err")"
 fi
 echo '{"items": []}' > "$work/state/pods.json"

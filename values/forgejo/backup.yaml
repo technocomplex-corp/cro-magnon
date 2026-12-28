@@ -1,0 +1,27 @@
+# The forge's backup declaration (docs/backup.md, docs/forge.md#backup), layered on top of
+# values.yaml when the instance sets `applications.forgejo.backup: true`: the only thing the forge
+# adds to back itself up, as any factory service would. The app of apps reads this one file twice:
+# Forgejo's chart takes its `gitea` section, charts/backup its `backup` section.
+
+# Its consistent copy: K8up runs this command in Forgejo's container `forgejo` and streams what it
+# prints into restic, as one file /forgejo-forgejo.tar. `forgejo dump` of the running forge,
+# whatever its version, with no downtime: the SQL export of the database (a copy of the live
+# SQLite file could be torn), the repositories, LFS, attachments, packages, Actions logs and
+# artifacts, and app.ini; uncompressed, so that restic deduplicates it from one night to the next;
+# without the logs, the search index and the archive cache, which Forgejo rebuilds. Its temporary
+# files go to the pod's /tmp. The volume itself is not copied as files (it is not annotated
+# `k8up.io/backup`).
+gitea:
+  podAnnotations:
+    k8up.io/backupcommand: >-
+      forgejo dump --type tar --file - --tempdir /tmp --skip-log --skip-index --skip-repo-archives
+    k8up.io/backupcommand-container: forgejo
+    k8up.io/file-extension: .tar
+
+backup:
+  # Its keys in the store, written by `technocomplex forge-secrets`.
+  storePrefix: FORGE_BACKUP
+  # Forgejo's pod.
+  podSelector:
+    app.kubernetes.io/name: forgejo
+    app.kubernetes.io/instance: forgejo

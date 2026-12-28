@@ -7,6 +7,7 @@
 #
 # Usage: forge-volume.sh stop    [--dry-run]
 #        forge-volume.sh backup  FILE [--dry-run]
+#        forge-volume.sh from-dump DUMP FILE
 #        forge-volume.sh restore FILE --confirm [--dry-run]
 #        forge-volume.sh start   [--dry-run]
 #        forge-volume.sh manifest (backup | restore)
@@ -17,6 +18,11 @@
 #   backup    refuses unless Forgejo is stopped and no other pod mounts the volume; starts a helper pod that mounts the volume
 #             read-only, streams it to FILE (a new file), checks that the tar holds as many entries
 #             as the volume, and writes FILE.sha256;
+#   from-dump lays a forgejo dump (the forge's K8up backup, fetched with
+#             scripts/backup/snapshot-fetch.sh) out as the volume's content, on this machine, with
+#             scripts/forge/restore_layout.py (the database rebuilt from its SQL export), into FILE
+#             (a new tar, as `backup` writes) and FILE.sha256, for `restore`; it reads nothing of
+#             the cluster and changes nothing there (docs/forge.md#restore);
 #   restore   refuses unless Forgejo is stopped, no other pod mounts the volume, --confirm is given
 #             and FILE matches FILE.sha256;
 #             starts a helper pod that mounts the volume, EMPTIES IT, extracts FILE into it and
@@ -28,10 +34,11 @@
 #   manifest  prints the helper pod (the tests check it against the forge's policies).
 #
 # --dry-run says what would be done and changes nothing (it reads the cluster, except for
-# `manifest`). The helper pod runs Forgejo's image (charts/forge-backup/values.yaml, any image with
-# a POSIX tar would do), as UID 1000 under Pod Security `restricted`, and is deleted at the end.
+# `manifest`). The helper pod runs Forgejo's image (values/forgejo/values.yaml, any image with a
+# POSIX tar would do), as UID 1000 under Pod Security `restricted`, and is deleted at the end.
 #
-# Run it from the owner's machine, with kubectl and yq, for example in the toolbox:
+# Run it from the owner's machine, with kubectl and yq (and python3 for `from-dump`), for example in
+# the toolbox:
 #   technocomplex shell /run/technocomplex/ai-factory/scripts/forge/forge-volume.sh stop
 # (`technocomplex shell` mounts the current directory, where FILE goes.) Environment:
 # TECHNOCOMPLEX_CONTEXT (the kubeconfig context; empty: the current one), FORGE_NAMESPACE
@@ -49,7 +56,7 @@ selector=app.kubernetes.io/name=forgejo,app.kubernetes.io/instance=forgejo
 kept=technocomplex.io/forge-volume-automated
 
 fail() { echo "error: $*" >&2; exit 1; }
-usage() { sed -n '8,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
+usage() { sed -n '8,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
 k() { kubectl ${context:+--context "$context"} "$@"; }
 
 helper_image() {
@@ -57,7 +64,7 @@ helper_image() {
     printf '%s\n' "$FORGE_HELPER_IMAGE"
     return
   fi
-  yq '.forgejo.image.repository + ":" + .forgejo.image.tag' "$root/charts/forge-backup/values.yaml"
+  echo "code.forgejo.org/forgejo/forgejo:$(yq '.image.tag' "$root/values/forgejo/values.yaml")"
 }
 
 # The helper pod: MODE backup mounts the volume read-only, restore read-write.
@@ -149,7 +156,7 @@ require_stopped() {
     [ -z "$(automated "$app")" ] \
       || fail "the automatic sync of the Application $app is on: run \`$0 stop\` first"
   done
-  # Another pod on the volume (a backup Job of forge-backup, a forgotten helper) would read it
+  # Another pod on the volume (a forgotten helper, a K8up job of a volume backup) would read it
   # while it is emptied, or write to it during the copy.
   local others
   others=$(k --namespace "$namespace" get pods -o json | CLAIM=$claim POD=$pod yq -p json -oy '.items[]
@@ -257,6 +264,30 @@ case $command in
     mv "$file.partial" "$file"
     (cd "$(dirname "$file")" && sha256sum "$(basename "$file")") > "$file.sha256"
     echo "Done: $file ($(du -h "$file" | cut -f1), $got entries) and $file.sha256. Keep both off the cluster." ;;
+
+  from-dump)
+    [ "$#" = 2 ] || usage
+    dump=$1 file=$2
+    [ -f "$dump" ] || fail "no dump $dump"
+    [ ! -e "$file" ] || fail "$file exists: give a new file"
+    [ -d "$(dirname "$file")" ] || fail "no directory $(dirname "$file")"
+    if [ "$dry_run" = 1 ]; then
+      echo "would lay $dump out as the volume's content, then write $file and $file.sha256"
+      exit 0
+    fi
+    layout=$(mktemp -d "$(dirname "$file")/.forge-volume.XXXXXX")
+    trap 'rm -rf "$layout" "$file.partial"' EXIT
+    mkdir "$layout/data"
+    python3 "$root/scripts/forge/restore_layout.py" "$dump" "$layout/data" \
+      || fail "$dump does not lay out (above): nothing was written"
+    # The same tar as `backup` writes: the volume's top-level entries, no ./ prefix.
+    (cd "$layout/data" && set -- && for e in * .[!.]* ..?*; do
+      if [ -e "$e" ] || [ -L "$e" ]; then set -- "$@" "$e"; fi
+    done && exec tar -cf - "$@") > "$file.partial"
+    mv "$file.partial" "$file"
+    (cd "$(dirname "$file")" && sha256sum "$(basename "$file")") > "$file.sha256"
+    echo "Done: $file ($(du -h "$file" | cut -f1), $(tar -tf "$file" | wc -l | tr -d ' ') entries) and $file.sha256:"
+    echo "the volume's content from $dump. Then \`$0 stop\`, \`$0 restore $file --confirm\`, \`$0 start\`." ;;
 
   restore)
     [ "$#" = 1 ] || usage
