@@ -300,6 +300,7 @@ python3 "$root/test/forge/restore_layout_test.py"
 bash "$root/test/forge/runner-janitor.sh"
 bash "$root/test/ci/changed.sh"
 "$root/test/forge/forge-volume.sh"
+bash "$root/test/ci/npm-ci-cached.sh"
 
 echo "==> BuildKit certificates"
 "$root/scripts/forge/buildkit-certs.sh" "$out/certs" > /dev/null
