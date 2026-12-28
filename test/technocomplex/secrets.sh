@@ -173,7 +173,7 @@ printf '%s\n' forgejo-client-id-0123456789 forgejo-client-secret-2 | run >"$work
 # 5d. Traefik's fixed default certificate (transitional). Declined (Enter): nothing generated.
 printf '\n' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "declining Traefik's certificate failed"; }
 grep -q "Nothing to write: .*, but Traefik's" "$work/out" || fail "decline: $(cat "$work/out")"
-[ ! -e "$store/TRAEFIK_DEFAULT_TLS_CERT" ] && [ ! -e "$store/TRAEFIK_DEFAULT_TLS_KEY" ] || fail "declined, but written"
+if [ -e "$store/TRAEFIK_DEFAULT_TLS_CERT" ] || [ -e "$store/TRAEFIK_DEFAULT_TLS_KEY" ]; then fail "declined, but written"; fi
 # Its names come from the instance's values: Forgejo's address and Ingress, Grafana's, Argo CD's.
 mkdir -p "$work/instance/values/forgejo" "$work/instance/values/monitoring" "$work/instance/values/argocd"
 cat >"$work/instance/values/forgejo/values.yaml" <<'EOT'
@@ -199,7 +199,7 @@ done
 : >"$work/infisical.log"
 printf '%s\n' y '10.0.0.5 extra.example.com' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "Traefik's certificate was not generated"; }
 cert=$store/TRAEFIK_DEFAULT_TLS_CERT key=$store/TRAEFIK_DEFAULT_TLS_KEY
-[ -s "$cert" ] && [ -s "$key" ] || fail "Traefik's certificate or key was not written: $(keys)"
+if [ ! -s "$cert" ] || [ ! -s "$key" ]; then fail "Traefik's certificate or key was not written: $(keys)"; fi
 grep -q 'Written to the Infisical project platform-test (prod): TRAEFIK_DEFAULT_TLS_CERT TRAEFIK_DEFAULT_TLS_KEY' "$work/out" \
   || fail "$(cat "$work/out")"
 sans=$(openssl x509 -in "$cert" -noout -ext subjectAltName | sed -n '2,$p' | xargs)
