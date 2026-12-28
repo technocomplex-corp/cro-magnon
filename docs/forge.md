@@ -91,7 +91,7 @@ To turn a part of the forge off again, set its `enabled` parameter to `false`. `
 `forge-config`, `forgejo-runner`, `buildkit` and `renovate` delete their resources when turned off;
 `forgejo` keeps its volume and everything else, and `keda` its CRDs (with them, the runner's
 ScaledJob) ([turn a component off](values-contract.md#turn-a-component-off)). Without `keda`, the
-runner needs `mode: cronJob` ([Actions runner](#actions-runner)).
+runner falls back to its CronJob ([Actions runner](#actions-runner)).
 
 ## Secrets
 
@@ -260,8 +260,8 @@ Owners team. So it is a token of the forge's local admin, named `runner-scaler`,
 `read:organization` only: it cannot read code, write anything, or use the admin API (the
 [tests](#tests) check it). It lives in the runner's namespace, but only the KEDA operator reads
 it (TriggerAuthentication); no runner pod mounts it, so a CI job cannot reach it.
-`technocomplex forge init` issues it as soon as Forgejo runs, before it waits for the runner
-(`forge-accounts --runner-scaler-only`).
+With the `keda` Application on, `technocomplex forge init` issues it as soon as Forgejo runs,
+before it waits for the runner (`forge-accounts --runner-scaler-only`).
 
 ## Repositories move
 
@@ -405,12 +405,24 @@ chart never cuts a running job short (rollout `gradual`).
 
 | `mode` | What starts the pods | At once | Needs |
 | --- | --- | --- | --- |
-| `keda` (default) | KEDA's `ScaledJob`, one pod per waiting job | `keda.maxJobs` (2) | The `keda` Application, `keda.organization`, the scaler's token ([tokens](#tokens)) |
+| `keda` | KEDA's `ScaledJob`, one pod per waiting job | `keda.maxJobs` (2) | The `keda` Application, `keda.organization`, the scaler's token ([tokens](#tokens)) |
 | `cronJob` (fallback) | A CronJob, a pod every minute unless one runs (`concurrencyPolicy: Forbid`) | 1 | Nothing more |
+| `auto` (default) | `keda` once the cluster serves KEDA's API, `cronJob` before | | |
 
-To fall back, the instance sets `mode: cronJob` in its `forgejo-runner/values.yaml` (and
-`forgejo-runner-scaler: null` in its `forgejo-runner/external-secrets.yaml` if the store has no
-scaler token). The pod is the same in both modes.
+So turning the `keda` Application on switches the runner, and turning it off switches it back
+(Argo CD gives Helm the cluster's API versions). The ExternalSecret of the scaler's token, too,
+exists only once the cluster serves KEDA's API (`requiresApi` of
+[`component-secrets`](../charts/component-secrets/values.yaml)). The switch deletes the CronJob,
+and with it a job it may be running: switch while CI is idle. In order:
+
+1. the scaler's token in the store, while the runner still runs its CronJob:
+   `technocomplex forge-accounts --runner-scaler-only` (or `technocomplex forge init` after step 3);
+2. `keda.organization` in the instance's `forgejo-runner/values.yaml`;
+3. `applications.keda.enabled=true`.
+
+To stay on the CronJob with KEDA on, the instance sets `mode: cronJob` in its
+`forgejo-runner/values.yaml` (and `forgejo-runner-scaler: null` in its
+`forgejo-runner/external-secrets.yaml`). The pod is the same in every mode.
 
 **Every pod registers as the same runner.** Forgejo registers the runner once, with the shared
 secret (the `register-runner` sidecar of Forgejo's pod), and each pod writes the same registration

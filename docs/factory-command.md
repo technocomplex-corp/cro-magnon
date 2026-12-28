@@ -204,14 +204,15 @@ order, each step skipped when it is already done, so running it again only does 
    kept, and, when it wrote new values, whether to show those to copy into the password manager
    (Enter: later, with `forge-secrets --show`). The backup's keys are left out: the forge has no backup for now (owner, 2026-12-28; K8up
    comes later, in a transformation of its own).
-2. **The forge running**: it waits (`--timeout`, 1800 seconds by default, for the whole step)
-   until the Application `forgejo` is Synced and Healthy, then issues the token of the runner's KEDA
-   scaler if the store lacks it (`forge-accounts --runner-scaler-only`: only a running Forgejo can
-   issue it, and the runner's Application is not Healthy without it; skipped when the instance keeps
-   the runner in `mode: cronJob`). The ExternalSecrets of the forge's namespaces are then
-   refreshed, so that new secrets are read now rather than at their next refresh, and it waits
-   until `forgejo` and `forgejo-runner` are Synced and Healthy, and `buildkit` too when the instance
-   turns it on (it is optional).
+2. **The forge running**: the ExternalSecrets of the forge's namespaces are refreshed, so that new
+   secrets are read now rather than at their next refresh. With the `keda` Application on (and
+   the runner not kept in `mode: cronJob` by the instance), it waits until `forgejo` is Synced and
+   Healthy, then issues the token of the runner's KEDA scaler if the store lacks it
+   (`forge-accounts --runner-scaler-only`: only a running Forgejo can issue it, and the runner's
+   Application is not Healthy without it), and refreshes the ExternalSecrets again. Then it waits
+   (`--timeout`, 1800 seconds by default, for the whole step) until `forgejo` and
+   `forgejo-runner` are Synced and Healthy, and `buildkit` too when the instance turns it on (it
+   is optional).
 3. **Tokens**: `forge-accounts`, which issues the forge tokens that are missing, once the accounts
    are turned on (the Application `forge-config`); skipped before that. It asks for the GitHub
    tokens of the mirrors and of Renovate when they are missing (Enter skips them).

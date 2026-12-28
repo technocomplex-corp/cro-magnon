@@ -288,4 +288,14 @@ run --runner-scaler-only </dev/null >"$work/out8c" 2>&1 || { cat "$work/out8c"; 
 rm "$instance/values/forge-config/tokens.yaml"
 if run </dev/null >"$work/out9" 2>&1; then fail "ran without tokens.yaml"; fi
 grep -q 'has no values/forge-config/tokens.yaml' "$work/out9" || fail "no tokens.yaml: $(cat "$work/out9")"
+# --runner-scaler-only needs neither tokens.yaml nor the agents' projects, but needs the cluster.
+rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN"
+run --runner-scaler-only </dev/null >"$work/out9b" 2>&1 || { cat "$work/out9b"; fail "--runner-scaler-only needed tokens.yaml"; }
+[ -s "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN" ] || fail "--runner-scaler-only without tokens.yaml issued nothing"
+rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN"
+if HOME=$work/home FORGE_ACCOUNTS_TEST=1 KUBECONFIG='' PATH="$work/bin:$PATH" \
+  "$script" "$instance" "$repo_root" --runner-scaler-only </dev/null >"$work/out9c" 2>&1; then
+  fail "--runner-scaler-only succeeded without a kubeconfig"
+fi
+grep -q "no kubeconfig: the runner scaler's token cannot be issued" "$work/out9c" || fail "no kubeconfig: $(cat "$work/out9c")"
 echo "forge-accounts: all tests passed"

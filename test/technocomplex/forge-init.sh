@@ -125,21 +125,28 @@ expect "FAILED   secrets"
 if grep -q 'get applications' "$work/kubectl.log"; then fail "the cluster was read after the secrets failed"; fi
 rm "$work/fail-forge-secrets"
 
-echo "==> Forgejo not ready within the timeout: no scaler token yet"
+echo "==> the forge not ready within the timeout"
 set_apps "forgejo Synced Progressing" "buildkit Synced Healthy" "forgejo-runner Synced Healthy"
-: >"$work/calls"
 if init --timeout 0; then fail "forge init succeeded with the forge not ready"; fi
 expect "FAILED   the forge: not ready after 0s (forgejo (Synced Progressing))"
 expect "Next: see why with kubectl -n argocd get applications"
+grep -q 'force-sync=' "$work/kubectl.log" || fail "the ExternalSecrets were not refreshed"
+
+echo "==> KEDA on, Forgejo not ready within the timeout: no scaler token yet"
+set_apps "keda Synced Healthy" "forgejo Synced Progressing" "buildkit Synced Healthy" "forgejo-runner Synced Healthy"
+: >"$work/calls"
+if init --timeout 0; then fail "forge init succeeded with the forge not ready"; fi
+expect "FAILED   the forge: not ready after 0s (forgejo (Synced Progressing))"
+grep -q 'force-sync=' "$work/kubectl.log" || fail "the ExternalSecrets were not refreshed before waiting for Forgejo"
 ! grep -q forge-accounts "$work/calls" || fail "the scaler's token was issued before Forgejo was ready"
 
 echo "==> the runner not ready within the timeout, after the scaler's token"
-set_apps "forgejo Synced Healthy" "buildkit Synced Healthy" "forgejo-runner Synced Degraded"
+set_apps "keda Synced Healthy" "forgejo Synced Healthy" "buildkit Synced Healthy" "forgejo-runner Synced Degraded"
 if init --timeout 0; then fail "forge init succeeded with the runner not ready"; fi
 expect "FAILED   the forge: not ready after 0s (forgejo-runner (Synced Degraded))"
 grep -qx "forge-accounts $work/instance $clone --runner-scaler-only" "$work/calls" \
   || fail "the scaler's token was not issued before waiting for the runner: $(cat "$work/calls")"
-grep -q 'force-sync=' "$work/kubectl.log" || fail "the ExternalSecrets were not refreshed"
+[ "$(grep -c 'force-sync=' "$work/kubectl.log")" -ge 6 ] || fail "the ExternalSecrets were not refreshed again after the scaler's token"
 
 echo "==> the scaler's token failing stops the run"
 touch "$work/fail-forge-accounts"
@@ -150,7 +157,7 @@ rm "$work/fail-forge-accounts"
 echo "==> the runner in its fallback mode: no scaler token"
 mkdir -p "$work/instance/values/forgejo-runner"
 printf 'mode: cronJob\n' >"$work/instance/values/forgejo-runner/values.yaml"
-set_apps "forgejo Synced Healthy" "forgejo-runner Synced Healthy"
+set_apps "keda Synced Healthy" "forgejo Synced Healthy" "forgejo-runner Synced Healthy"
 : >"$work/calls"
 init || { cat "$out"; fail "forge init failed with the runner in cronJob mode"; }
 ! grep -q forge-accounts "$work/calls" || fail "the scaler's token was issued for the cronJob mode"
@@ -173,7 +180,7 @@ init || { cat "$out"; fail "forge init failed"; }
 expect "done     the forge: forgejo forgejo-runner buildkit Synced and Healthy"
 expect "skipped  tokens: the accounts are not turned on yet"
 expect "The forge is ready"
-! grep -qx "forge-accounts $work/instance $clone" "$work/calls" || fail "forge-accounts ran without the accounts"
+! grep -q forge-accounts "$work/calls" || fail "forge-accounts ran without the accounts nor KEDA"
 ! grep -q 'create job\|forge-backup' "$work/kubectl.log" || fail "forge init touched the backup"
 
 echo "==> the accounts on: their tokens"

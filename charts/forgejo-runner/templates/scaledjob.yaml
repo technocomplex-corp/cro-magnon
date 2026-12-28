@@ -1,4 +1,4 @@
-{{- if eq .Values.mode "keda" }}
+{{- if eq (include "forgejo-runner.mode" .) "keda" }}
 {{- $labels := include "forgejo-runner.labels" . | fromYaml }}
 {{- $names := list }}
 {{- range .Values.labels }}
@@ -53,6 +53,4 @@ spec:
     - parameter: token
       name: {{ .Values.keda.tokenSecretName }}
       key: token
-{{- else if ne .Values.mode "cronJob" }}
-{{- fail (printf "mode must be keda or cronJob, not %s" .Values.mode) }}
 {{- end }}

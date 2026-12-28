@@ -78,7 +78,8 @@ if [ "${runner:-0}" -gt 0 ]; then
 elif [ -n "$last_runner" ]; then
   echo "Runner:       no pod right now (one starts when a job waits); last job ended $(age "$last_runner")"
 else
-  echo "Runner:       no pod and no job yet: is the Application forgejo-runner Healthy?"
+  # Finished Jobs are deleted an hour after they end: an idle runner shows none.
+  echo "Runner:       no pod right now (one starts when a job waits), no job ended within the last hour"
 fi
 
 # The last successful Job of each CronJob of the forge's namespace.

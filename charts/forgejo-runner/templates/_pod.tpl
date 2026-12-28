@@ -8,6 +8,20 @@ capabilities:
   drop: [ALL]
 {{- end -}}
 
+{{/*
+The mode in use: `keda` or `cronJob`. `auto` is `keda` once the cluster serves KEDA's ScaledJob
+(Argo CD gives Helm the cluster's API versions), `cronJob` before.
+*/}}
+{{- define "forgejo-runner.mode" -}}
+{{- if eq .Values.mode "auto" -}}
+{{- .Capabilities.APIVersions.Has "keda.sh/v1alpha1/ScaledJob" | ternary "keda" "cronJob" -}}
+{{- else if has .Values.mode (list "keda" "cronJob") -}}
+{{- .Values.mode -}}
+{{- else -}}
+{{- fail (printf "mode must be auto, keda or cronJob, not %s" .Values.mode) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "forgejo-runner.labels" -}}
 app.kubernetes.io/name: forgejo-runner
 app.kubernetes.io/instance: {{ .Release.Name }}

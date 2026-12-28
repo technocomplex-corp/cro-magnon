@@ -40,13 +40,15 @@ toolsImage:
 
 # How runner pods start; each takes one job in a fresh pod, then exits with its Docker daemon, so
 # nothing a job writes, pulls or builds reaches the next one (docs/forge.md#actions-runner).
-#   keda    (default) one pod per job waiting for this runner, up to keda.maxJobs at once, none
-#           while no job waits: a KEDA ScaledJob. Needs the `keda` Application and the scaler's
-#           token (keda.tokenSecretName).
+#   keda    one pod per job waiting for this runner, up to keda.maxJobs at once, none while no job
+#           waits: a KEDA ScaledJob. Needs the `keda` Application and the scaler's token
+#           (keda.tokenSecretName).
 #   cronJob the fallback: a CronJob that starts a pod every minute unless one is running
 #           (concurrencyPolicy Forbid), so one job at a time, a new pod within a minute of the
 #           previous job's end. Needs neither KEDA nor a token.
-mode: keda
+#   auto    (default) `keda` once the cluster has KEDA (the `keda` Application is on), `cronJob`
+#           before: turning `keda` on switches the runner.
+mode: auto
 
 keda:
   # Most runner pods at once, each with its own Docker daemon: each asks for the requests below

@@ -1,4 +1,4 @@
-{{- if eq .Values.mode "cronJob" }}
+{{- if eq (include "forgejo-runner.mode" .) "cronJob" }}
 {{- $labels := include "forgejo-runner.labels" . | fromYaml }}
 # The fallback mode: one runner pod at a time, a new one each minute after the previous ends.
 apiVersion: batch/v1

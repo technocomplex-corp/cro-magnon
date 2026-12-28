@@ -13,12 +13,12 @@
 #   1. secrets: forge-secrets.sh --without-backup writes the forge's secrets that are missing from
 #      the store; it generates them all and asks nothing but the Infisical login when no session is
 #      kept, and whether to show the new values to copy into KeePass when it wrote some;
-#   2. the forge: Forgejo Synced and Healthy, then the runner scaler's token (forge-accounts.sh
-#      --runner-scaler-only, unless the instance keeps the runner in `mode: cronJob`), then the
-#      ExternalSecrets of the forge's namespaces are refreshed (so that new secrets are read now,
-#      not at the next refresh), then the Applications forgejo and forgejo-runner must be Synced
-#      and Healthy, and buildkit too when it is turned on (optional since the runner has its own
-#      Docker daemon);
+#   2. the forge: the ExternalSecrets of the forge's namespaces are refreshed (so that new secrets
+#      are read now, not at the next refresh); with the `keda` Application on (unless the instance
+#      keeps the runner in `mode: cronJob`), Forgejo Synced and Healthy, then the runner scaler's
+#      token (forge-accounts.sh --runner-scaler-only) and a second refresh; then the Applications
+#      forgejo and forgejo-runner must be Synced and Healthy, and buildkit too when it is turned on
+#      (optional since the runner has its own Docker daemon);
 #   3. tokens: forge-accounts.sh issues the tokens that are missing, once the forge-config
 #      Application (the accounts) is turned on; skipped before that. It asks for the GitHub tokens
 #      of the mirrors and of Renovate when they are missing (Enter skips them).
@@ -132,25 +132,32 @@ wait_apps() { # APP...: until each is Synced and Healthy, or the deadline
     sleep "$poll"
   done
 }
-# The runner's KEDA scaler reads the CI queue with a token of Forgejo's admin, which only a running
-# Forgejo can issue, and the runner's Application is not Healthy without it: Forgejo first, then
-# that token, then the rest. Not with the runner's fallback mode, which needs no token.
+# New secrets are read now rather than at the next refresh of each ExternalSecret.
+refresh_secrets() {
+  local ns stamp
+  stamp=$(date +%s)
+  for ns in forgejo forgejo-runner buildkit; do
+    if [ -n "$(k get namespace "$ns" --ignore-not-found -o name)" ]; then
+      k --namespace "$ns" annotate externalsecrets.external-secrets.io --all "force-sync=$stamp" --overwrite >/dev/null || true
+    fi
+  done
+}
+refresh_secrets
+# With KEDA on, the runner's scaler reads the CI queue with a token of Forgejo's admin, which only a
+# running Forgejo can issue, and the runner's Application is not Healthy without it: Forgejo first,
+# then that token, then the rest. Not without KEDA, nor when the instance keeps the runner in its
+# fallback mode: neither needs the token.
 mode=''
 [ ! -f "$instance/values/forgejo-runner/values.yaml" ] || mode=$(yq '.mode // ""' "$instance/values/forgejo-runner/values.yaml")
-if [ "$mode" != cronJob ]; then
+keda=$(app_state keda) || { failed "the forge: cannot read the Applications" "check the cluster (technocomplex doctor), then run technocomplex forge init again"; finish; }
+if [ "$keda" != missing ] && [ "$mode" != cronJob ]; then
   wait_apps forgejo
   if ! bash "$scripts/forge-accounts.sh" "$instance" "$factory_clone" --runner-scaler-only; then
     failed "the forge: the runner scaler's token" "fix the error above, then run technocomplex forge init again"
     finish
   fi
+  refresh_secrets
 fi
-# New secrets are read now rather than at the next refresh of each ExternalSecret.
-stamp=$(date +%s)
-for ns in forgejo forgejo-runner buildkit; do
-  if [ -n "$(k get namespace "$ns" --ignore-not-found -o name)" ]; then
-    k --namespace "$ns" annotate externalsecrets.external-secrets.io --all "force-sync=$stamp" --overwrite >/dev/null || true
-  fi
-done
 wait_apps "${forge_apps[@]}"
 done_ "the forge: ${forge_apps[*]} Synced and Healthy"
 

@@ -132,8 +132,10 @@ overridden=" $(with_finalizer "$out/apps-override.yaml") "
 
 echo "==> Applications"
 # As Argo CD passes the cluster's API versions to Helm: content that renders only with the
-# monitoring stack's custom resources (alert rules) is rendered and validated too.
-api_versions=(--api-versions operator.victoriametrics.com/v1beta1/VMRule)
+# monitoring stack's custom resources (alert rules) or KEDA's (the forge runner's ScaledJob and
+# its token) is rendered and validated too.
+api_versions=(--api-versions operator.victoriametrics.com/v1beta1/VMRule
+  --api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/TriggerAuthentication)
 # Every application, even those off by default. Values an instance must provide come from
 # test/bootstrap/values/<name>.yaml.
 for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
@@ -201,7 +203,7 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
     echo "--> $name: charts/component-secrets"
     helm lint --strict "$root/charts/component-secrets" \
       --values "$root/values/$name/external-secrets.yaml" > /dev/null
-    helm template "$release-secrets" "$root/charts/component-secrets" --namespace "$namespace" \
+    helm template "$release-secrets" "$root/charts/component-secrets" --namespace "$namespace" "${api_versions[@]}" \
       --values "$root/values/$name/external-secrets.yaml" > "$out/$name-secrets.yaml"
     [[ "$(yq -N 'select(.kind == "ExternalSecret") | .kind' "$out/$name-secrets.yaml" | wc -l)" -gt 0 ]] \
       || { echo "FAIL: values/$name/external-secrets.yaml renders no ExternalSecret" >&2; exit 1; }

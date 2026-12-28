@@ -54,7 +54,10 @@ stores=$instance/values/secret-stores/values.yaml
 token_stores=$instance/values/forge-config/tokens.yaml
 forge_values=$instance/values/forge-config/values.yaml
 mirrors=$instance/values/forge-config/mirrors.yaml
-for file in "$stores" "$token_stores"; do
+# --runner-scaler-only reads the platform project only: the agents' projects need not exist yet.
+needed=("$stores" "$token_stores")
+for arg in "$@"; do [ "$arg" != --runner-scaler-only ] || needed=("$stores"); done
+for file in "${needed[@]}"; do
   [ -f "$file" ] || fail "the instance repository has no ${file#"$instance"/}: where are the Infisical projects?"
 done
 # Empty when technocomplex found no readable kubeconfig: only the GitHub tokens are written then.
@@ -117,6 +120,7 @@ declare -A store_slug store_env
 store_slug[platform]=$(yq '.stores.platform.infisical.projectSlug // ""' "$stores")
 store_env[platform]=$(yq '.stores.platform.infisical.environmentSlug // ""' "$stores")
 for store in agents-dev agents-ops; do
+  [ -f "$token_stores" ] || continue
   store_slug[$store]=$(STORE=$store yq '.projects[strenv(STORE)].projectSlug // ""' "$token_stores")
   store_env[$store]=$(STORE=$store yq '.projects[strenv(STORE)].environmentSlug // "prod"' "$token_stores")
 done
@@ -288,6 +292,8 @@ for entry in "${forge_tokens[@]}"; do
 done
 
 if [ "${#roles[@]}" -gt 0 ] && { [ -z "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; }; then
+  # The scaler's token is all that run is for: without the cluster, it fails.
+  [ -z "$scaler_only" ] || fail "no kubeconfig: the runner scaler's token cannot be issued (give the cluster's with --kubeconfig)"
   echo "No kubeconfig: the forge tokens of ${roles[*]} are not issued this time (give the cluster's with --kubeconfig)."
   skipped+=("${roles[@]}")
   roles=()

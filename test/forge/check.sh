@@ -21,6 +21,8 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
 forge_apps=(forgejo buildkit forgejo-runner forge-backup forge-config renovate)
+# As on a cluster with the `keda` Application on: the runner's default mode (auto) is then keda.
+keda_api=(--api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/TriggerAuthentication)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "==> Render the forge's Applications"
@@ -38,12 +40,12 @@ for name in "${forge_apps[@]}"; do
     version="$(yq '.chart.version' <<<"$app")"
     if [[ "$repo" == *://* ]]; then chart_ref=("$chart" --repo "$repo"); else chart_ref=("oci://$repo/$chart"); fi
     helm template "$release" "${chart_ref[@]}" --version "$version" --namespace "$namespace" \
-      --api-versions operator.victoriametrics.com/v1beta1/VMRule ${values[@]+"${values[@]}"} \
+      --api-versions operator.victoriametrics.com/v1beta1/VMRule "${keda_api[@]}" ${values[@]+"${values[@]}"} \
       > "$out/$name.yaml" 2>/dev/null
   else
     helm lint --strict "$root/$(yq '.path' <<<"$app")" > /dev/null
     helm template "$release" "$root/$(yq '.path' <<<"$app")" --namespace "$namespace" \
-      --api-versions operator.victoriametrics.com/v1beta1/VMRule ${values[@]+"${values[@]}"} \
+      --api-versions operator.victoriametrics.com/v1beta1/VMRule "${keda_api[@]}" ${values[@]+"${values[@]}"} \
       > "$out/$name.yaml"
   fi
   # Resources rendered without a namespace land in the Application's.
@@ -65,7 +67,7 @@ done
 # pod template is also written out as a plain Job, so that the policies and the API rules below,
 # which know the pod templates of Kubernetes' own kinds only, check it.
 yq -e 'select(.kind == "ScaledJob" and .metadata.name == "forgejo-runner")' "$out/forgejo-runner.yaml" > /dev/null \
-  || fail "the runner renders no ScaledJob in its default mode (keda)"
+  || fail "the runner renders no ScaledJob in its default mode with KEDA in the cluster"
 yq -e 'select(.kind == "CronJob")' "$out/forgejo-runner.yaml" > /dev/null 2>&1 \
   && fail "the runner renders a CronJob next to its ScaledJob"
 [[ "$(yq 'select(.kind == "ScaledJob") | .spec.minReplicaCount' "$out/forgejo-runner.yaml")" == "0" ]] \
@@ -76,8 +78,8 @@ yq -e 'select(.kind == "CronJob")' "$out/forgejo-runner.yaml" > /dev/null 2>&1 \
   || fail "a change of the ScaledJob must not delete the running CI jobs (rollout gradual)"
 yq 'select(.kind == "ScaledJob") | {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": .metadata.name + "-scaledjob", "namespace": .metadata.namespace}, "spec": .spec.jobTargetRef}' \
   "$out/forgejo-runner.yaml" > "$out/forgejo-runner-scaledjob-pod.yaml"
-# The fallback mode, rendered and checked too: one job at a time.
-helm template forgejo-runner "$root/charts/forgejo-runner" --namespace forgejo-runner --set mode=cronJob \
+# Without KEDA in the cluster, the default mode (auto) falls back to the CronJob: one job at a time.
+helm template forgejo-runner "$root/charts/forgejo-runner" --namespace forgejo-runner \
   | yq '(select(.metadata != null and .metadata.namespace == null) | .metadata.namespace) = "forgejo-runner"' \
   | yq 'select(.kind == "CronJob")' > "$out/forgejo-runner-cronjob.yaml"
 [[ "$(yq '.spec.concurrencyPolicy' "$out/forgejo-runner-cronjob.yaml")" == "Forbid" ]] \

@@ -239,7 +239,8 @@ applications:
   # KEDA, the autoscaler that starts a runner pod for each waiting CI job (docs/forge.md#actions-runner):
   # the runner's ScaledJob is its custom resource. A foundation with CRDs, so before everything
   # that uses them, and kept when turned off (deleting its CRDs would delete the ScaledJob). Off
-  # by default, like the forge; the runner falls back to its CronJob (`mode: cronJob`) without it.
+  # by default, like the forge; the runner falls back to its CronJob without it, and switches to
+  # KEDA when it is turned on (the runner's `mode: auto`).
   keda:
     enabled: false
     syncWave: -10
