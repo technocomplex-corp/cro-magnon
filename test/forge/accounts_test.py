@@ -194,6 +194,9 @@ def main(config_path):
     check("dev", "fork refused", status >= 400, str(status))
     status, _ = dev.api("PATCH", f"/repos/{app}/branch_protections/main", {"enable_push": False})
     check("dev", "change a protection refused", status >= 400, str(status))
+    # The runs and job logs of Actions (Forgejo 16 and later), docs/forge.md#job-logs-through-the-api.
+    status, _ = dev.api("GET", f"/repos/{app}/actions/runs")
+    check("dev", "list the Actions runs", status == 200, str(status))
 
     print("==> Ops")
     git(work, "reset", "-q", "--hard", base)
@@ -218,6 +221,8 @@ def main(config_path):
     check("ops", "open a pull request refused", status >= 400, str(status))
     status, _ = ops.api("POST", f"/repos/{app}/forks", {})
     check("ops", "fork refused", status >= 400, str(status))
+    status, _ = ops.api("GET", f"/repos/{app}/actions/runs")
+    check("ops", "list the Actions runs refused (no Actions unit)", status >= 400, str(status))
 
     print("==> Renovate")
     check("renovate", "push renovate/x", push(renovate, work, app, "HEAD:refs/heads/renovate/x")[0])

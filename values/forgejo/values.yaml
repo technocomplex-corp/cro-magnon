@@ -5,6 +5,14 @@
 image:
   # The rootless image: Forgejo runs as UID 1000, with its own SSH server on port 2222.
   rootless: true
+  # Forgejo 17, ahead of the chart, which stays on the LTS release (its appVersion, Forgejo 15):
+  # the chart's README allows setting the tag of a newer Forgejo. Decided by the owner on
+  # 2026-12-28 for the job logs of the API (docs/forge.md#upgrade); 17 is not an LTS, so the forge
+  # follows 18, then 19 (the next LTS). The same version as the sidecar below and as
+  # charts/forge-backup (checked by test/forge/check.sh). No repository here, on purpose:
+  # Renovate does not see this tag, nor pin it by digest (which this chart's `-rootless` suffix
+  # check would break); when it bumps the two others, bump it in the same pull request.
+  tag: 17.0.5-rootless
 
 # The instance enables the Ingress and sets its host. Listing that host under `ingress.tls` too
 # gets it a Let's Encrypt certificate from cert-manager, when the instance runs it
@@ -92,7 +100,7 @@ gitea:
 # Without the key, it registers nothing.
 extraContainers:
   - name: register-runner
-    image: code.forgejo.org/forgejo/forgejo:15.0.14-rootless
+    image: code.forgejo.org/forgejo/forgejo:17.0.5-rootless
     command:
       - /bin/bash
       - -ec
