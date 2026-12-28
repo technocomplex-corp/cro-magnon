@@ -120,7 +120,12 @@ EOF
 # The fake APIs run for the whole test; port-forward prints their port.
 python3 "$repo_root/test/technocomplex/fake-forge-github.py" "$state" >"$work/server.log" 2>&1 &
 server=$!
-for _ in $(seq 50); do grep -q Forwarding "$work/server.log" && break; sleep 0.1; done
+# Up to 30 s, as the scripts wait for a port-forward: the tests run in parallel on a small runner.
+for _ in $(seq 300); do
+  grep -q Forwarding "$work/server.log" && break
+  kill -0 "$server" 2>/dev/null || break
+  sleep 0.1
+done
 port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$work/server.log")
 [ -n "$port" ] || fail "the fake APIs did not start: $(cat "$work/server.log")"
 cat >"$work/bin/kubectl" <<EOF

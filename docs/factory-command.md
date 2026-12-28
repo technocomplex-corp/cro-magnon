@@ -408,12 +408,8 @@ Renovate updates the pinned versions.
 
 ```sh
 test/install/factory.sh
-test/technocomplex/command.sh
-test/technocomplex/forge-init.sh
-test/technocomplex/forge-secrets.sh
-test/technocomplex/forge-accounts.sh
-test/technocomplex/forge-migrate.sh
-test/technocomplex/secrets.sh
+test/technocomplex/all.sh            # every test of test/technocomplex/, in parallel, as CI does
+test/technocomplex/forge-migrate.sh  # or one of them
 ```
 
 To try `install` on a real cluster, start with `technocomplex install --dry-run`.
