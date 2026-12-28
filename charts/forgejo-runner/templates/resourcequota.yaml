@@ -1,0 +1,10 @@
+# The runners' share of the node (values `quota`): every pod of the namespace at once, warm
+# runners and fresh pods. Every container declares its requests and limits.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forgejo-runner.labels" . | nindent 4 }}
+spec:
+  hard: {{- toYaml .Values.quota | nindent 4 }}

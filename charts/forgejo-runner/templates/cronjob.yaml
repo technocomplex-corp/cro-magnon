@@ -1,12 +1,12 @@
 {{- if eq (include "forgejo-runner.mode" .) "cronJob" }}
-{{- $labels := include "forgejo-runner.labels" . | fromYaml }}
-# The fallback mode: one runner pod at a time, a new one each minute after the previous ends.
+# The fallback mode: one runner pod at a time, a new one each minute after the previous ends, for
+# every label (`labels` and `freshLabels`): each job gets a fresh pod.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: {{ .Release.Name }}
   namespace: {{ .Release.Namespace }}
-  labels: {{- toYaml $labels | nindent 4 }}
+  labels: {{- include "forgejo-runner.labels" . | nindent 4 }}
 spec:
   schedule: {{ .Values.schedule | quote }}
   # At most one runner pod: one job at a time.
@@ -16,6 +16,6 @@ spec:
   failedJobsHistoryLimit: 3
   jobTemplate:
     metadata:
-      labels: {{- toYaml $labels | nindent 8 }}
-    spec: {{- include "forgejo-runner.jobSpec" . | nindent 6 }}
+      labels: {{- include "forgejo-runner.labels" . | nindent 8 }}
+    spec: {{- include "forgejo-runner.jobSpec" (dict "root" . "tier" "cron") | nindent 6 }}
 {{- end }}

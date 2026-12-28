@@ -36,11 +36,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: https://github.com/actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-
       # Install scripts are skipped, except the one of re2: Renovate validates regular
       # expressions with RE2, like the hosted app, and falls back to a less strict engine
       # without it.

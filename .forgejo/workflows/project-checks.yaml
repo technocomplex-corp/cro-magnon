@@ -34,8 +34,6 @@ env:
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
-  # renovate: datasource=github-releases depName=helm/helm
-  HELM_VERSION: v4.3.3
   # The public mirror of ai-factory, where the rules are read.
   FACTORY_URL: https://github.com/technocomplex-corp/cro-magnon.git
 
@@ -53,9 +51,6 @@ jobs:
           git init -q factory
           git -C factory fetch -q --depth 1 "$FACTORY_URL" "$FACTORY_REF"
           git -C factory checkout -q FETCH_HEAD
-      - uses: https://github.com/actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
       - run: npm ci --prefix factory/presets/commitlint --ignore-scripts --no-audit --no-fund
       # Passed through the environment: a crafted title cannot inject shell commands.
       - name: Lint the title
@@ -145,9 +140,16 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: ${{ env.HELM_VERSION }}
+      # helm, pinned with its checksum by the factory's runner-tools.sh, at the commit the project
+      # calls (outside the project's checkout).
+      - name: The factory's tools, at the commit the project calls
+        env:
+          FACTORY_REF: ${{ inputs.factory-ref }}
+        run: |
+          git init -q "$RUNNER_TEMP/factory"
+          git -C "$RUNNER_TEMP/factory" fetch -q --depth 1 "$FACTORY_URL" "$FACTORY_REF"
+          git -C "$RUNNER_TEMP/factory" checkout -q FETCH_HEAD
+          "$RUNNER_TEMP/factory/scripts/ci/runner-tools.sh" helm
       - name: Install kubeconform
         run: |
           curl -fsSLo /tmp/kubeconform.tar.gz \
@@ -161,8 +163,8 @@ jobs:
           helm template test chart --set ingress.host=app.example.com \
             | kubeconform -strict -ignore-missing-schemas -summary
 
-  # Built with the runner's Docker daemon, not pushed. No build cache: each job gets a new
-  # daemon.
+  # Built with the runner's Docker daemon, not pushed. A warm runner keeps its build cache
+  # between jobs, so layers an earlier check built may be reused.
   image:
     name: Image
     if: inputs.image

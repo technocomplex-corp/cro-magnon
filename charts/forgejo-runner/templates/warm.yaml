@@ -1,0 +1,87 @@
+{{- if eq (include "forgejo-runner.mode" .) "keda" }}
+{{- $ctx := dict "root" . "tier" "warm" }}
+{{- $selector := include "forgejo-runner.podLabels" $ctx | fromYaml }}
+{{- $names := list }}
+{{- range .Values.labels }}
+{{- $names = append $names (regexReplaceAll ":.*" . "") }}
+{{- end }}
+{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]*$" (.Values.keda.organization | default "")) }}
+{{- fail "keda.organization: the forge's organization, as forge-config's organization.name" }}
+{{- end }}
+{{- $jobSeconds := include "forgejo-runner.jobTimeoutSeconds" . | int }}
+{{- if lt (int .Values.warm.stopTimeoutSeconds) $jobSeconds }}
+{{- fail (printf "warm.stopTimeoutSeconds (%v) must be at least jobTimeout (%s, %d seconds): a stopped runner finishes its job, and the janitor removes only containers older than that" .Values.warm.stopTimeoutSeconds .Values.jobTimeout $jobSeconds) }}
+{{- end }}
+# The warm runners (docs/forge.md#actions-runner): runner pods that take one job after another
+# and keep their Docker daemon's data on a volume of their own, so that the next job finds its
+# images, cloned actions and build cache. KEDA sets the number of pods (no `replicas` here).
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ .Release.Name }}-warm
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forgejo-runner.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ .Release.Name }}-warm
+  # Several runners start at once when jobs wait, none waits for another.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {{- toYaml $selector | nindent 6 }}
+  template: {{- include "forgejo-runner.podTemplate" $ctx | nindent 4 }}
+  volumeClaimTemplates:
+    - metadata:
+        name: docker-data
+        labels: {{- toYaml $selector | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with .Values.warm.cache.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.warm.cache.size }}
+  # The volumes are a cache: kept while KEDA scales the runners down, so that a runner started
+  # again finds its images; deleted with the StatefulSet (the runner turned off or switched to
+  # cronJob mode).
+  persistentVolumeClaimRetentionPolicy:
+    whenScaled: Retain
+    whenDeleted: Delete
+---
+# From 0 to warm.maxRunners warm runners: KEDA asks Forgejo every keda.pollingInterval seconds
+# for the organization's jobs whose `runs-on` labels are all of `labels`, waiting or running, and
+# wants one runner per job. Back to 0 after warm.idleMinutes without one; one runner fewer only
+# after as long, and the one stopped finishes its running job first (runner shutdown_timeout).
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ .Release.Name }}-warm
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forgejo-runner.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: {{ .Release.Name }}-warm
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  cooldownPeriod: {{ mul .Values.warm.idleMinutes 60 }}
+  minReplicaCount: 0
+  maxReplicaCount: {{ .Values.warm.maxRunners }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: {{ mul .Values.warm.idleMinutes 60 }}
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 60
+  triggers:
+    - type: forgejo-runner
+      metadata:
+        address: {{ .Values.forgejo.url | quote }}
+        org: {{ .Values.keda.organization | quote }}
+        # A job counts when every label of its `runs-on` is one of these.
+        labels: {{ join "," $names | quote }}
+      authenticationRef:
+        name: {{ .Release.Name }}-scaler
+{{- end }}

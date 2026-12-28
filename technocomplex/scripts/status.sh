@@ -5,8 +5,8 @@
 # Usage: status.sh
 #
 # Prints: whether the Kubernetes API answers; the Argo CD Applications (how many, and those not
-# Synced and Healthy); and, when the forge is installed, its Applications, the runner (a pod
-# waiting for a job, or the age of its last one) and the age of the last successful run of the
+# Synced and Healthy); and, when the forge is installed, its Applications, the runner (its pods, or
+# the age of the last job of a fresh pod) and the age of the last successful run of the
 # accounts (forge-config). The forge's backup is not set up for now (owner, 2026-12-28: K8up comes
 # later), which it says in one line. Exits non-zero when an Application is not Synced and Healthy.
 set -euo pipefail
@@ -66,8 +66,9 @@ fi
 line="forgejo $(state forgejo), runner $(state forgejo-runner), buildkit $(state buildkit)"
 echo "Forge:        $line"
 
-# The runner: each pod waits for one job (one-job --wait), runs it and exits. KEDA starts one per
-# waiting job (the default), or the fallback CronJob one a minute; either way the pods are Jobs'.
+# The runner's pods: with KEDA (the default), the warm runners (a StatefulSet, from 0 pods while the
+# queue is empty) and the fresh pods (Jobs, one per waiting `fresh` job); without it, the fallback
+# CronJob's (Jobs). The last job's end is known from the Jobs only (fresh pods, CronJob).
 runner=$(k --namespace forgejo-runner get pods -o json 2>/dev/null \
   | yq -p json -oy '[.items[] | select(.status.phase == "Running")] | length' 2>/dev/null || echo 0)
 runner_jobs=$(k --namespace forgejo-runner get jobs.batch -o json 2>/dev/null || echo '{"items": []}')
@@ -75,15 +76,15 @@ last_runner=$(yq -p json -oy '[.items[] | select((.status.succeeded // 0) > 0) |
   <<<"$runner_jobs" 2>/dev/null || true)
 failed_runner=$(yq -p json -oy '[.items[] | select((.status.failed // 0) > 0)] | length' <<<"$runner_jobs" 2>/dev/null || echo 0)
 if [ "${runner:-0}" -gt 0 ]; then
-  echo "Runner:       connected, $runner pod(s) waiting for a job or running one${last_runner:+ (last job ended $(age "$last_runner"))}"
+  echo "Runner:       connected, $runner pod(s) waiting for a job or running one${last_runner:+ (last fresh-pod job ended $(age "$last_runner"))}"
 elif [ -n "$last_runner" ]; then
-  echo "Runner:       no pod right now (one starts when a job waits); last job ended $(age "$last_runner")"
+  echo "Runner:       no pod right now (one starts when a job waits); last fresh-pod job ended $(age "$last_runner")"
 elif [ "${failed_runner:-0}" -gt 0 ]; then
   echo "Runner:       no pod right now, and $failed_runner runner Job(s) failed: kubectl -n forgejo-runner get jobs,pods"
   attention=1
 else
-  # Finished Jobs are deleted an hour after they end: an idle runner shows none.
-  echo "Runner:       no pod right now (one starts when a job waits), no job ended within the last hour"
+  # Finished Jobs are deleted an hour after they end, and the warm runners leave none.
+  echo "Runner:       no pod right now (one starts when a job waits), no fresh-pod job ended within the last hour"
 fi
 
 # The last successful Job of each CronJob of the forge's namespace.

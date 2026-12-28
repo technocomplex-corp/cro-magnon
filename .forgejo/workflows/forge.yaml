@@ -29,6 +29,7 @@ on:
       - test/lib/**
       - .forgejo/workflows/forge.yaml
       - scripts/ci/**
+      - test/ci/**
   push:
     branches: [main]
     paths:
@@ -51,6 +52,7 @@ on:
       - test/lib/**
       - .forgejo/workflows/forge.yaml
       - scripts/ci/**
+      - test/ci/**
 
 permissions:
   contents: read
@@ -62,8 +64,6 @@ concurrency:
 
 env:
   # Versions paired with a checksum are updated by hand, together with their checksum.
-  # renovate: datasource=github-releases depName=helm/helm
-  HELM_VERSION: v4.3.3
   # Kyverno 1.19: the last CLI that runs `podSecurity` rules (Pod Security Standards); 1.20
   # removed kyverno.io/v1 policies.
   KYVERNO_VERSION: v1.19.2
@@ -81,10 +81,7 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: ${{ env.HELM_VERSION }}
-      - run: scripts/ci/runner-tools.sh shellcheck python3 openssl yq
+      - run: scripts/ci/runner-tools.sh shellcheck python3 openssl yq helm
       - name: Install the Kyverno CLI
         run: |
           curl -fsSLo /tmp/kyverno.tar.gz \
@@ -110,9 +107,7 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: ${{ env.HELM_VERSION }}
+      - run: scripts/ci/runner-tools.sh helm
       - name: Permission tests against a throwaway Forgejo
         run: test/forge/accounts.sh
 
@@ -127,8 +122,20 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Only when what this job builds or tests changed: the tools image and what it copies, the
+      # BuildKit build, the runner's Docker-in-Docker sidecar. Otherwise the job succeeds at once
+      # (branch protections may require it by name).
+      - name: Does the change touch the tools image, BuildKit or the runner's sidecar?
+        id: changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          scripts/ci/changed.sh "$BASE_SHA" images/forge-runner presets/commitlint \
+            presets/semantic-release charts/buildkit scripts/forge/buildkit-certs.sh charts/forgejo-runner \
+            test/forge/buildkit-build.sh test/forge/build test/forge/dind.sh scripts/ci \
+            .forgejo/workflows/forge.yaml
       - name: The image's VERSION changes with its content
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && steps.changed.outputs.run == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -146,6 +153,7 @@ jobs:
             echo "::warning::The commitlint or semantic-release preset changed: the published tools image keeps its versions until images/forge-runner/VERSION changes."
           fi
       - name: Build the tools image
+        if: steps.changed.outputs.run == 'true'
         run: |
           version="$(cat images/forge-runner/VERSION)"
           echo "VERSION=$version" >> "$GITHUB_ENV"
@@ -155,6 +163,7 @@ jobs:
             docker --version; docker buildx version; yq --version; kubeconform -v; crane version
             commitlint --version; semantic-release --version; git --version; id'
       - name: Test build through rootless BuildKit
+        if: steps.changed.outputs.run == 'true'
         run: |
           # Ubuntu 24.04 forbids user namespaces to unconfined processes, which rootlesskit
           # creates (BuildKit's rootless documentation); other hosts have no such setting.
@@ -162,8 +171,8 @@ jobs:
             sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           test/forge/buildkit-build.sh "$TOOLS_IMAGE:$VERSION"
-      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: ${{ env.HELM_VERSION }}
+      - if: steps.changed.outputs.run == 'true'
+        run: scripts/ci/runner-tools.sh helm
       - name: The runner's Docker-in-Docker sidecar
+        if: steps.changed.outputs.run == 'true'
         run: test/forge/dind.sh "$TOOLS_IMAGE:$VERSION"

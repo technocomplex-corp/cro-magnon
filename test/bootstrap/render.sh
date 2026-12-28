@@ -132,10 +132,11 @@ overridden=" $(with_finalizer "$out/apps-override.yaml") "
 
 echo "==> Applications"
 # As Argo CD passes the cluster's API versions to Helm: content that renders only with the
-# monitoring stack's custom resources (alert rules) or KEDA's (the forge runner's ScaledJob and
-# its token) is rendered and validated too.
+# monitoring stack's custom resources (alert rules) or KEDA's (the forge runner's ScaledObject,
+# ScaledJob and token) is rendered and validated too.
 api_versions=(--api-versions operator.victoriametrics.com/v1beta1/VMRule
-  --api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/TriggerAuthentication)
+  --api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/ScaledObject
+  --api-versions keda.sh/v1alpha1/TriggerAuthentication)
 # Every application, even those off by default. Values an instance must provide come from
 # test/bootstrap/values/<name>.yaml.
 for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
@@ -189,11 +190,12 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   fi
 
   # An Application that prunes its resources when turned off must hold no data and nothing the
-  # cluster shares: only namespaced kinds that keep no state. No volume claim, no StatefulSet, no
-  # CRD (deleting one deletes every resource of its kind), no Namespace, nothing cluster-scoped.
-  # A new kind is added here only after checking it fits that rule.
+  # cluster shares: only namespaced kinds that keep no state. No volume claim, no CRD (deleting one
+  # deletes every resource of its kind), no Namespace, nothing cluster-scoped. A StatefulSet only
+  # when its volumes are a cache it deletes with itself (the forge runner's warm runners). A new
+  # kind is added here only after checking it fits that rule.
   if [[ "$(yq '.pruneOnDisable == true' <<<"$app")" == "true" ]]; then
-    stateful="$(yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "Role", "RoleBinding", "ScaledJob", "Service", "ServiceAccount", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | .kind + "/" + .metadata.name' "$out/$name.yaml")"
+    stateful="$(yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "ResourceQuota", "Role", "RoleBinding", "ScaledJob", "ScaledObject", "Service", "ServiceAccount", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | select(.kind != "StatefulSet" or .spec.persistentVolumeClaimRetentionPolicy.whenDeleted != "Delete") | .kind + "/" + .metadata.name' "$out/$name.yaml")"
     [[ -z "$stateful" ]] \
       || { echo "FAIL: $name has pruneOnDisable but renders kinds outside the allowed list:" $stateful >&2; exit 1; }
   fi

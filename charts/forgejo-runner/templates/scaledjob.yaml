@@ -1,27 +1,23 @@
 {{- if eq (include "forgejo-runner.mode" .) "keda" }}
-{{- $labels := include "forgejo-runner.labels" . | fromYaml }}
 {{- $names := list }}
-{{- range .Values.labels }}
+{{- range .Values.freshLabels }}
 {{- $names = append $names (regexReplaceAll ":.*" . "") }}
 {{- end }}
-{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]*$" (.Values.keda.organization | default "")) }}
-{{- fail "keda.organization: the forge's organization, as forge-config's organization.name" }}
-{{- end }}
-# One runner pod per job waiting for this runner's labels, up to keda.maxJobs at once, none
-# while no job waits (docs/forge.md#actions-runner). KEDA asks Forgejo for the organization's
-# jobs that are waiting or running, and starts as many Jobs as that number exceeds the Jobs still
-# running (scaling strategy `default`); each pod takes one job and exits.
+# The fresh pods (docs/forge.md#actions-runner): one runner pod per job waiting for `freshLabels`,
+# up to fresh.maxJobs at once, none while no job waits. KEDA asks Forgejo for the organization's
+# jobs for these labels that are waiting or running, and starts as many Jobs as that number
+# exceeds the Jobs still running (scaling strategy `default`); each pod takes one job and exits.
 apiVersion: keda.sh/v1alpha1
 kind: ScaledJob
 metadata:
-  name: {{ .Release.Name }}
+  name: {{ .Release.Name }}-fresh
   namespace: {{ .Release.Namespace }}
-  labels: {{- toYaml $labels | nindent 4 }}
+  labels: {{- include "forgejo-runner.labels" . | nindent 4 }}
 spec:
-  jobTargetRef: {{- include "forgejo-runner.jobSpec" . | nindent 4 }}
+  jobTargetRef: {{- include "forgejo-runner.jobSpec" (dict "root" . "tier" "fresh") | nindent 4 }}
   pollingInterval: {{ .Values.keda.pollingInterval }}
   minReplicaCount: 0
-  maxReplicaCount: {{ .Values.keda.maxJobs }}
+  maxReplicaCount: {{ .Values.fresh.maxJobs }}
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3
   scalingStrategy:
@@ -40,14 +36,14 @@ spec:
       authenticationRef:
         name: {{ .Release.Name }}-scaler
 ---
-# The scaler's Forgejo token (`read:organization`, of the forge's local admin: docs/forge.md#tokens).
-# Read by the KEDA operator only; no runner pod mounts it.
+# The scaler's Forgejo token (`read:organization`, of the forge's local admin: docs/forge.md#tokens),
+# for both tiers. Read by the KEDA operator only; no runner pod mounts it.
 apiVersion: keda.sh/v1alpha1
 kind: TriggerAuthentication
 metadata:
   name: {{ .Release.Name }}-scaler
   namespace: {{ .Release.Namespace }}
-  labels: {{- toYaml $labels | nindent 4 }}
+  labels: {{- include "forgejo-runner.labels" . | nindent 4 }}
 spec:
   secretTargetRef:
     - parameter: token

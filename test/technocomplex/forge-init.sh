@@ -209,7 +209,7 @@ printf '{"items": [%s, %s, %s]}\n' '{"status": {"succeeded": 1, "completionTime"
 status || { cat "$out"; fail "status reported a problem on a healthy factory"; }
 expect "Applications: 4, all Synced and Healthy"
 expect "Forge:        forgejo Healthy, runner Healthy, buildkit Healthy"
-expect "Runner:       connected, 1 pod(s) waiting for a job or running one (last job ended 30m ago)"
+expect "Runner:       connected, 1 pod(s) waiting for a job or running one (last fresh-pod job ended 30m ago)"
 expect "Accounts:     last applied 5m ago"
 expect "Backup:       not set up"
 [ "$(wc -l <"$out")" -le 8 ] || fail "status is more than a few lines: $(cat "$out")"
@@ -217,7 +217,7 @@ set_apps "forgejo Synced Healthy" "buildkit OutOfSync Healthy" "forgejo-runner S
 echo '{"items": []}' >"$cluster/runner-pods.json"
 if status; then fail "status reported nothing to look at"; fi
 expect "1 not Synced and Healthy: buildkit (OutOfSync, Healthy)"
-expect "Runner:       no pod right now (one starts when a job waits); last job ended 30m ago"
+expect "Runner:       no pod right now (one starts when a job waits); last fresh-pod job ended 30m ago"
 expect "Accounts:     off (no Application forge-config)"
 printf '{"items": [{"status": {"failed": 1}}]}\n' >"$cluster/runner-jobs.json"
 if status; then fail "status reported nothing to look at with failed runner Jobs"; fi

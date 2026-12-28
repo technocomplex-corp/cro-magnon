@@ -92,10 +92,22 @@ jobs:
     steps:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      # Only when the toolbox or what runs it changed. Otherwise the job succeeds at once (branch
+      # protections may require it by name).
+      - name: Does the change touch the toolbox?
+        id: changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          scripts/ci/changed.sh "$BASE_SHA" technocomplex/toolbox technocomplex/technocomplex \
+            technocomplex/scripts/toolbox-env.sh scripts/ci .forgejo/workflows/technocomplex.yaml
       - name: Help works without the image
+        if: steps.changed.outputs.run == 'true'
         run: technocomplex/technocomplex help
       - name: Build the image through the command, and run every tool
+        if: steps.changed.outputs.run == 'true'
         run: |
           technocomplex/technocomplex shell bash -euo pipefail -c '
             kubectl version --client
@@ -109,6 +121,7 @@ jobs:
             python3 --version
           '
       - name: doctor reports every item and fails without a configuration
+        if: steps.changed.outputs.run == 'true'
         run: |
           if technocomplex/technocomplex doctor --kubeconfig /nonexistent >doctor.out; then
             cat doctor.out
@@ -121,6 +134,7 @@ jobs:
             grep -q "$item" doctor.out || { echo "::error::doctor does not report: $item"; exit 1; }
           done
       - name: The config file is read in the toolbox
+        if: steps.changed.outputs.run == 'true'
         run: |
           printf 'instance:\n  repositories: [https://example.com/none.git]\nkubeconfig: /nonexistent\n' >config.yaml
           technocomplex/technocomplex --config config.yaml doctor >doctor.out || true

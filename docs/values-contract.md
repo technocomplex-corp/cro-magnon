@@ -146,7 +146,7 @@ cluster-scoped.
 | --- | --- | --- |
 | `forge-backup` | `true` | Job-only: it reads Forgejo's volume, which the `forgejo` Application owns, and writes to the off-site bucket; neither is deleted with it |
 | `forge-config` | `true` | Job-only: the accounts, teams and protections it applies live in Forgejo's database |
-| `forgejo-runner` | `true` | Job-only: one pod per CI job, nothing kept between jobs |
+| `forgejo-runner` | `true` | No data: the warm runners' volumes are a cache, deleted with their StatefulSet |
 | `buildkit` | `true` | Stateless: its build cache is an `emptyDir`, lost at every restart anyway |
 | `renovate` | `true` | Job-only: its state lives in the repositories (pull requests, dependency dashboard). Its chart's cache volume is off; an instance that turns it on loses only a cache |
 | `grafana-mcp` | `true` | Stateless: a Deployment and its Service |
@@ -155,7 +155,7 @@ cluster-scoped.
 | `argocd`, `local-path-provisioner`, `traefik` | `false` | Foundations: Argo CD itself, the volumes of every component, the only way in |
 | `external-secrets`, `secret-stores` | `false` | Foundations: deleting their CRDs or stores deletes or stalls the Secrets of every component |
 | `cert-manager`, `cluster-issuers` | `false` | Foundations: deleting cert-manager's CRDs deletes every certificate, and without the issuers no certificate renews |
-| `keda` | `false` | Foundation: deleting its CRDs deletes the forge runner's ScaledJob, and with it CI |
+| `keda` | `false` | Foundation: deleting its CRDs deletes the forge runner's ScaledObject and ScaledJob, and with them CI |
 
 A new component follows the same rule; adding it to the list means adding it to the expected
 list of `render.sh` too.

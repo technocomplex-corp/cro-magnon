@@ -83,10 +83,13 @@ gitea:
     cron.update_checker:
       ENABLED: false
 
-# Registers the Actions runner (charts/forgejo-runner) with the shared secret of the Secret
-# `forgejo-secrets` (key `runner-secret`), once Forgejo answers, then idles. Registering again
-# with the same secret changes nothing, so every start of the pod runs it. Without the key, it
-# registers nothing.
+# Registers the Actions runners (charts/forgejo-runner) from the shared secret of the Secret
+# `forgejo-secrets` (key `runner-secret`), once Forgejo answers, then idles: the main runner (the
+# warm runners, or the CronJob) and the fresh runner (keda mode's fresh pods), each with a secret
+# derived from the shared one by a one-way hash, as the runner pods derive it: a job that reads
+# its runner's registration cannot compute the other's, and no other secret is needed.
+# Registering again with the same secret changes nothing, so every start of the pod runs it.
+# Without the key, it registers nothing.
 extraContainers:
   - name: register-runner
     image: code.forgejo.org/forgejo/forgejo:15.0.14-rootless
@@ -96,9 +99,14 @@ extraContainers:
       - |
         until curl -fsS -o /dev/null http://127.0.0.1:3000/api/healthz; do sleep 5; done
         if [[ -n "${RUNNER_SECRET:-}" ]]; then
+          main_secret="$(printf 'main:%s' "$RUNNER_SECRET" | sha1sum | cut -c1-40)"
           gitea forgejo-cli actions register --name "$RUNNER_NAME" --labels "$RUNNER_LABELS" \
-            --secret "$RUNNER_SECRET"
+            --secret "$main_secret"
           echo "Runner $RUNNER_NAME registered."
+          fresh_secret="$(printf 'fresh:%s' "$RUNNER_SECRET" | sha1sum | cut -c1-40)"
+          gitea forgejo-cli actions register --name "$RUNNER_FRESH_NAME" \
+            --labels "$RUNNER_FRESH_LABELS" --secret "$fresh_secret"
+          echo "Runner $RUNNER_FRESH_NAME registered."
         else
           echo "No runner secret: no runner registered."
         fi
@@ -118,6 +126,11 @@ extraContainers:
       # declares its labels again at each start.
       - name: RUNNER_LABELS
         value: docker,host
+      # The fresh runner: fresh.name and the label names of freshLabels (checked too).
+      - name: RUNNER_FRESH_NAME
+        value: forge-runner-fresh
+      - name: RUNNER_FRESH_LABELS
+        value: fresh
       - name: RUNNER_SECRET
         valueFrom:
           secretKeyRef:
