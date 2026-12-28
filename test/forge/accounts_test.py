@@ -7,7 +7,8 @@ one in a container): never against a real forge, whose protections and tokens it
 1. charts/forge-config/scripts/forge_config.py applies CONFIG.json (rendered from the chart's
    values); the admin, as the owner, creates two repositories; two more runs protect them, and
    the last one changes nothing;
-2. scripts/forge/forge-tokens.py issues every account's token;
+2. scripts/forge/forge-tokens.py issues every account's token, and the local admin's token of the
+   runner's KEDA scaler, which reads the organization's CI queue and nothing else;
 3. each account does what the product specification allows and is refused the rest
    (product-spec.md#forge, forge identities), through Git over HTTP and the API;
 4. the owner's approval and the required checks gate the merges;
@@ -397,6 +398,28 @@ def main(config_path):
     result = subprocess.run([sys.executable, TOKENS, "--url", URL, "--out", tokens_dir, f"dev={ADMIN}"],
                             capture_output=True, text=True)
     check("forge-tokens", "no token for an admin", result.returncode != 0)
+
+    print("==> The runner scaler's token (KEDA)")
+    result = subprocess.run([sys.executable, TOKENS, "--url", URL, "--out", tokens_dir, "runner-scaler"],
+                            capture_output=True, text=True)
+    print(result.stdout + result.stderr, end="")
+    assert result.returncode == 0, "forge-tokens.py runner-scaler failed"
+    with open(os.path.join(tokens_dir, "runner-scaler"), encoding="utf-8") as f:
+        token = f.read()
+    scaler = Client(ADMIN, token)
+    check("scaler", "token printed nowhere", token not in result.stdout + result.stderr)
+    # What KEDA's forgejo-runner scaler reads (charts/forgejo-runner, mode keda).
+    status, jobs = scaler.api("GET", f"/orgs/{org}/actions/runners/jobs?labels=docker,host")
+    check("scaler", "reads the organization's CI queue", status == 200 and (jobs is None or isinstance(jobs, list)), str(status))
+    status, _ = scaler.api("GET", f"/repos/{app}")
+    check("scaler", "cannot read a repository", status in (403, 404), str(status))
+    status, _ = scaler.api("POST", f"/orgs/{org}/labels", {"name": "scaler", "color": "#000000"})
+    check("scaler", "cannot change the organization", status in (401, 403), str(status))
+    status, _ = scaler.api("GET", "/admin/users")
+    check("scaler", "cannot read the admin API", status in (401, 403), str(status))
+    result = subprocess.run([sys.executable, TOKENS, "--url", URL, "--out", tokens_dir, f"runner-scaler={names['dev']}"],
+                            capture_output=True, text=True)
+    check("forge-tokens", "the scaler's token is the admin's only", result.returncode != 0)
 
     failed = [r for r in results if not r[0]]
     print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed")

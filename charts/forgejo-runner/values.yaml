@@ -38,10 +38,30 @@ toolsImage:
   # Keep in sync with images/forge-runner/VERSION (checked by test/forge/check.sh).
   tag: 0.1.1
 
-# One job at a time, each in a fresh pod: a CronJob that starts a runner pod every minute
-# unless one is already running (concurrencyPolicy Forbid). The pod waits for a job, runs it
-# and exits, its Docker daemon with it, so nothing a job writes, pulls or builds reaches the
-# next one. A new pod starts within a minute of the previous job's end.
+# How runner pods start; each takes one job in a fresh pod, then exits with its Docker daemon, so
+# nothing a job writes, pulls or builds reaches the next one (docs/forge.md#actions-runner).
+#   keda    (default) one pod per job waiting for this runner, up to keda.maxJobs at once, none
+#           while no job waits: a KEDA ScaledJob. Needs the `keda` Application and the scaler's
+#           token (keda.tokenSecretName).
+#   cronJob the fallback: a CronJob that starts a pod every minute unless one is running
+#           (concurrencyPolicy Forbid), so one job at a time, a new pod within a minute of the
+#           previous job's end. Needs neither KEDA nor a token.
+mode: keda
+
+keda:
+  # Most runner pods at once, each with its own Docker daemon: each asks for the requests below
+  # (1.5 GiB, 1 CPU) and may fill its emptyDirs (dind.storageSizeLimit + 2 × workSizeLimit).
+  maxJobs: 2
+  # Seconds between two reads of the queue by KEDA (Forgejo's API).
+  pollingInterval: 10
+  # The forge's organization, whose jobs KEDA counts: forge-config's organization.name.
+  organization: factory
+  # Secret with the scaler's Forgejo token (`token`): a token of the forge's local admin with the
+  # scope read:organization only (scripts/forge/forge-tokens.py, role runner-scaler). From
+  # values/forgejo-runner/external-secrets.yaml with a secret store.
+  tokenSecretName: forgejo-runner-scaler
+
+# cronJob mode: when the CronJob starts a pod.
 schedule: "* * * * *"
 # Longest life of a runner pod, waiting included: none by default, since a pod may wait days for
 # a job and a job started late must not be killed. A job is bounded by `jobTimeout`.

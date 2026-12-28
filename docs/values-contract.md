@@ -111,7 +111,7 @@ Set as Helm parameters on the root application, as above. See
 | `infra.repoURL` | Placeholder | Yes |
 | `infra.targetRevision` | `main` | Optional |
 | `infra.valuesDir` | `values` | Optional |
-| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it ([certificates](certificates.md)) | Optional, to turn a component on or off |
+| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it ([certificates](certificates.md)), and for `keda` with the forge ([forge](forge.md#actions-runner)) | Optional, to turn a component on or off |
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
 | `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, the forge's) | Optional, `false` to keep one component on its SOPS Secret |
 | `sso.cloudflareAccess.teamDomain` | Empty | With single sign-on: the Cloudflare Zero Trust team domain, `<team>.cloudflareaccess.com` ([single sign-on](single-sign-on.md)) |
@@ -155,6 +155,7 @@ cluster-scoped.
 | `argocd`, `local-path-provisioner`, `traefik` | `false` | Foundations: Argo CD itself, the volumes of every component, the only way in |
 | `external-secrets`, `secret-stores` | `false` | Foundations: deleting their CRDs or stores deletes or stalls the Secrets of every component |
 | `cert-manager`, `cluster-issuers` | `false` | Foundations: deleting cert-manager's CRDs deletes every certificate, and without the issuers no certificate renews |
+| `keda` | `false` | Foundation: deleting its CRDs deletes the forge runner's ScaledJob, and with it CI |
 
 A new component follows the same rule; adding it to the list means adding it to the expected
 list of `render.sh` too.

@@ -191,7 +191,7 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   # CRD (deleting one deletes every resource of its kind), no Namespace, nothing cluster-scoped.
   # A new kind is added here only after checking it fits that rule.
   if [[ "$(yq '.pruneOnDisable == true' <<<"$app")" == "true" ]]; then
-    stateful="$(yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "Role", "RoleBinding", "Service", "ServiceAccount", "VMPodScrape", "VMRule"] | length > 0) | .kind + "/" + .metadata.name' "$out/$name.yaml")"
+    stateful="$(yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "Role", "RoleBinding", "ScaledJob", "Service", "ServiceAccount", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | .kind + "/" + .metadata.name' "$out/$name.yaml")"
     [[ -z "$stateful" ]] \
       || { echo "FAIL: $name has pruneOnDisable but renders kinds outside the allowed list:" $stateful >&2; exit 1; }
   fi

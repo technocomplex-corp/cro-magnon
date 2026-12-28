@@ -66,15 +66,17 @@ fi
 line="forgejo $(state forgejo), runner $(state forgejo-runner), buildkit $(state buildkit)"
 echo "Forge:        $line"
 
-# The runner: one pod at a time waits for a job (one-job --wait), started by its CronJob.
+# The runner: each pod waits for one job (one-job --wait), runs it and exits. KEDA starts one per
+# waiting job (the default), or the fallback CronJob one a minute; either way the pods are Jobs'.
 runner=$(k --namespace forgejo-runner get pods -o json 2>/dev/null \
   | yq -p json -oy '[.items[] | select(.status.phase == "Running")] | length' 2>/dev/null || echo 0)
-last_runner=$(k --namespace forgejo-runner get cronjobs.batch forgejo-runner -o json 2>/dev/null \
-  | yq -p json -oy '.status.lastSuccessfulTime // ""' 2>/dev/null || true)
+last_runner=$(k --namespace forgejo-runner get jobs.batch -o json 2>/dev/null \
+  | yq -p json -oy '[.items[] | select((.status.succeeded // 0) > 0) | .status.completionTime] | sort | .[-1] // ""' \
+    2>/dev/null || true)
 if [ "${runner:-0}" -gt 0 ]; then
-  echo "Runner:       connected, a pod is waiting for a job or running one${last_runner:+ (last job ended $(age "$last_runner"))}"
+  echo "Runner:       connected, $runner pod(s) waiting for a job or running one${last_runner:+ (last job ended $(age "$last_runner"))}"
 elif [ -n "$last_runner" ]; then
-  echo "Runner:       no pod right now (one starts every minute); last job ended $(age "$last_runner")"
+  echo "Runner:       no pod right now (one starts when a job waits); last job ended $(age "$last_runner")"
 else
   echo "Runner:       no pod and no job yet: is the Application forgejo-runner Healthy?"
 fi

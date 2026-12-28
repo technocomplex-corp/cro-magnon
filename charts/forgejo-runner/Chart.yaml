@@ -1,10 +1,11 @@
 apiVersion: v2
 name: forgejo-runner
 description: >-
-  The Forgejo Actions runner of the forge: one pod per job, with its own Docker daemon in a
-  Docker-in-Docker sidecar, for jobs in containers (`docker` label) or in the pinned tools image
+  The Forgejo Actions runner of the forge: one fresh pod per job, started by KEDA for each waiting
+  job (several at once, none while idle), each with its own Docker daemon in a Docker-in-Docker
+  sidecar, for jobs in containers (`docker` label) or in the pinned tools image
   (`host` label).
 type: application
-version: 0.2.1
+version: 0.3.0
 # The Forgejo runner version of the default image (values.yaml).
 appVersion: 12.13.3

@@ -61,11 +61,31 @@ for cronjob in forge-backup forge-restore-test forge-restore; do
 done
 [[ "$(yq 'select(.kind == "CronJob" and .metadata.name == "forge-restore") | .spec.suspend' "$out/forge-backup.yaml")" == "true" ]] \
   || fail "the CronJob forge-restore must be suspended"
-[[ "$(yq 'select(.kind == "CronJob") | .spec.concurrencyPolicy' "$out/forgejo-runner.yaml")" == "Forbid" ]] \
-  || fail "the runner must run one job at a time"
-[[ "$(yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.initContainers[] | select(.name == "dind") | .restartPolicy' \
-  "$out/forgejo-runner.yaml")" == "Always" ]] \
-  || fail "the runner's Docker daemon must be a native sidecar (init container dind, restartPolicy Always)"
+# The runner in its default mode, KEDA: one Job per waiting job, at most keda.maxJobs at once. Its
+# pod template is also written out as a plain Job, so that the policies and the API rules below,
+# which know the pod templates of Kubernetes' own kinds only, check it.
+yq -e 'select(.kind == "ScaledJob" and .metadata.name == "forgejo-runner")' "$out/forgejo-runner.yaml" > /dev/null \
+  || fail "the runner renders no ScaledJob in its default mode (keda)"
+yq -e 'select(.kind == "CronJob")' "$out/forgejo-runner.yaml" > /dev/null 2>&1 \
+  && fail "the runner renders a CronJob next to its ScaledJob"
+[[ "$(yq 'select(.kind == "ScaledJob") | .spec.minReplicaCount' "$out/forgejo-runner.yaml")" == "0" ]] \
+  || fail "the runner must have no pod while no job waits (minReplicaCount 0)"
+[[ "$(yq 'select(.kind == "ScaledJob") | .spec.maxReplicaCount' "$out/forgejo-runner.yaml")" =~ ^[1-9][0-9]*$ ]] \
+  || fail "the runner's ScaledJob has no cap (maxReplicaCount)"
+[[ "$(yq 'select(.kind == "ScaledJob") | .spec.rollout.strategy' "$out/forgejo-runner.yaml")" == "gradual" ]] \
+  || fail "a change of the ScaledJob must not delete the running CI jobs (rollout gradual)"
+yq 'select(.kind == "ScaledJob") | {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": .metadata.name + "-scaledjob", "namespace": .metadata.namespace}, "spec": .spec.jobTargetRef}' \
+  "$out/forgejo-runner.yaml" > "$out/forgejo-runner-scaledjob-pod.yaml"
+# The fallback mode, rendered and checked too: one job at a time.
+helm template forgejo-runner "$root/charts/forgejo-runner" --namespace forgejo-runner --set mode=cronJob \
+  | yq '(select(.metadata != null and .metadata.namespace == null) | .metadata.namespace) = "forgejo-runner"' \
+  | yq 'select(.kind == "CronJob")' > "$out/forgejo-runner-cronjob.yaml"
+[[ "$(yq '.spec.concurrencyPolicy' "$out/forgejo-runner-cronjob.yaml")" == "Forbid" ]] \
+  || fail "the runner's CronJob must run one job at a time"
+for template in "$out/forgejo-runner-scaledjob-pod.yaml:.spec.template" "$out/forgejo-runner-cronjob.yaml:.spec.jobTemplate.spec.template"; do
+  [[ "$(yq "${template#*:}.spec.initContainers[] | select(.name == \"dind\") | .restartPolicy" "${template%%:*}")" == "Always" ]] \
+    || fail "the runner's Docker daemon must be a native sidecar (init container dind, restartPolicy Always), in ${template%%:*}"
+done
 runner_labels="$(yq '[.labels[] | sub(":.*", "")] | join(",")' "$root/charts/forgejo-runner/values.yaml")"
 registered="$(yq '.extraContainers[] | select(.name == "register-runner") | .env[] | select(.name == "RUNNER_LABELS") | .value' \
   "$root/values/forgejo/values.yaml")"
@@ -78,7 +98,9 @@ yq -e 'select(.kind == "CronJob" and .metadata.name == "forge-config")' "$out/fo
 yq -e 'select(.kind == "ConfigMap" and .metadata.name == "forge-config") | .data["config.json"] | from_json | .accounts.dev' \
   "$out/forge-config.yaml" > /dev/null || fail "forge-config renders no configuration with the accounts"
 
-cat "$out"/*.yaml > "$out/all.yaml"
+# Every document of every file, a file that does not start with `---` included.
+yq ea 'select(. != null)' "$out"/*.yaml > "$out/all.txt"
+mv "$out/all.txt" "$out/all.yaml"
 
 echo "==> Kubernetes API rules"
 # shellcheck source=test/lib/kubeconform-args.sh
@@ -124,13 +146,13 @@ spec:
         privileged: true
 POD
 refused "a privileged pod" "$out/bad.yaml"
-yq 'select(.kind == "CronJob") | .metadata.namespace = "buildkit"' "$out/forgejo-runner.yaml" > "$out/bad.yaml"
+yq '.metadata.namespace = "buildkit"' "$out/forgejo-runner-scaledjob-pod.yaml" > "$out/bad.yaml"
 refused "the runner's pod outside its namespace" "$out/bad.yaml"
-yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.containers[0].securityContext.privileged = true' \
-  "$out/forgejo-runner.yaml" > "$out/bad.yaml"
+yq '.spec.template.spec.containers[0].securityContext.privileged = true' \
+  "$out/forgejo-runner-scaledjob-pod.yaml" > "$out/bad.yaml"
 refused "a privileged runner container" "$out/bad.yaml"
-yq 'select(.kind == "CronJob") | (.spec.jobTemplate.spec.template.spec.initContainers[] | select(.name == "dind") | .image) = "example.com/image:1.0.0"' \
-  "$out/forgejo-runner.yaml" > "$out/bad.yaml"
+yq '(.spec.template.spec.initContainers[] | select(.name == "dind") | .image) = "example.com/image:1.0.0"' \
+  "$out/forgejo-runner-scaledjob-pod.yaml" > "$out/bad.yaml"
 refused "a privileged sidecar of another image" "$out/bad.yaml"
 
 echo "==> Pinned versions agree"

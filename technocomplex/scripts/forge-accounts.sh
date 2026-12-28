@@ -6,20 +6,24 @@
 # repository and the ai-factory clone mounted read-only, and the cluster's kubeconfig mounted
 # read-only (KUBECONFIG; its context in TECHNOCOMPLEX_CONTEXT, empty for the current one).
 #
-# Usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [--github-only] [--replace NAME]...
+# Usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [--github-only | --runner-scaler-only] [--replace NAME]...
 #
 #   INSTANCE_DIR    the instance repository
 #   FACTORY_CLONE   the ai-factory clone of the command
 #   --github-only   only the GitHub tokens: no forge token is issued, no cluster is needed
 #                   (technocomplex forge migrate runs it so)
-#   --replace NAME  dev, ops or renovate: issue that forge token again (the previous one stops
+#   --runner-scaler-only
+#                   only the runner scaler's token, which needs no account of forge-config
+#                   (technocomplex forge init runs it so, before it waits for the runner)
+#   --replace NAME  dev, ops, renovate or runner-scaler: issue that forge token again (the previous one stops
 #                   working at once); MIRROR, READ or RENOVATE_GITHUB: type that GitHub token
 #                   again. Without it, a key that exists is never overwritten.
 #
 # What it writes, each key only when missing (or replaced):
 #   issued  FORGE_DEV_TOKEN (Infisical project agents-dev), FORGE_OPS_TOKEN (agents-ops) and
 #           RENOVATE_FORGE_TOKEN (platform): the tokens of the forge accounts that ai-factory's
-#           forge-config creates, issued by ai-factory's scripts/forge/forge-tokens.py (in
+#           forge-config creates; FORGEJO_RUNNER_SCALER_TOKEN (platform): the forge admin's own
+#           read:organization token, with which KEDA reads the CI queue. All issued by ai-factory's scripts/forge/forge-tokens.py (in
 #           FACTORY_CLONE, the same version as this script) with the scopes of each role, through Forgejo's API
 #           reached with `kubectl port-forward`, as the forge's admin (FORGEJO_ADMIN_USERNAME and
 #           FORGEJO_ADMIN_PASSWORD, read from the project platform);
@@ -42,7 +46,7 @@ fail() {
   exit 1
 }
 
-usage="usage: technocomplex [--kubeconfig PATH] [--context NAME] forge-accounts [--github-only] [--replace NAME]..."
+usage="usage: technocomplex [--kubeconfig PATH] [--context NAME] forge-accounts [--github-only | --runner-scaler-only] [--replace NAME]..."
 [ "$#" -ge 2 ] || fail "usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [ARGS...]"
 instance=$1 factory_clone=$2
 shift 2
@@ -66,28 +70,36 @@ forge_tokens=(
   "dev FORGE_DEV_TOKEN agents-dev"
   "ops FORGE_OPS_TOKEN agents-ops"
   "renovate RENOVATE_FORGE_TOKEN platform"
+  "runner-scaler FORGEJO_RUNNER_SCALER_TOKEN platform"
 )
 github_keys=(FORGE_MIRROR_GITHUB_TOKEN FORGE_GITHUB_READ_TOKEN RENOVATE_GITHUB_COM_TOKEN)
 
-replace=() github_only=''
+replace=() github_only='' scaler_only=''
 while [ "$#" -gt 0 ]; do
   case $1 in
     --github-only) github_only=1; shift ;;
+    --runner-scaler-only) scaler_only=1; shift ;;
     --replace)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then fail "$1 needs a value
 $usage"; fi
       case $2 in
-        dev | ops | renovate | MIRROR | READ | RENOVATE_GITHUB) replace+=("$2") ;;
-        *) fail "--replace takes dev, ops, renovate, MIRROR, READ or RENOVATE_GITHUB" ;;
+        dev | ops | renovate | runner-scaler | MIRROR | READ | RENOVATE_GITHUB) replace+=("$2") ;;
+        *) fail "--replace takes dev, ops, renovate, runner-scaler, MIRROR, READ or RENOVATE_GITHUB" ;;
       esac
       shift 2 ;;
     *) fail "$usage" ;;
   esac
 done
 [ -z "$context" ] || [[ $context =~ ^[A-Za-z0-9@._:/-]+$ ]] || fail "--context: not a context name"
+[ -z "$github_only" ] || [ -z "$scaler_only" ] || fail "--github-only and --runner-scaler-only exclude each other"
+if [ -n "$scaler_only" ]; then
+  # No GitHub token is asked, and no account of forge-config is needed.
+  forge_tokens=("runner-scaler FORGEJO_RUNNER_SCALER_TOKEN platform")
+  github_keys=()
+fi
 # The advice when a run stops: a replaced token is revoked as soon as it is issued, so a run that
 # replaced one must be run again with the same options.
-rerun="technocomplex forge-accounts${github_only:+ --github-only}${replace[*]:+ --replace ${replace[*]// / --replace }}"
+rerun="technocomplex forge-accounts${github_only:+ --github-only}${scaler_only:+ --runner-scaler-only}${replace[*]:+ --replace ${replace[*]// / --replace }}"
 in_list() {
   local item=$1
   shift
@@ -110,7 +122,7 @@ for store in agents-dev agents-ops; do
 done
 # The projects this run reads: the GitHub tokens live in the platform's only.
 used_stores=(platform agents-dev agents-ops)
-[ -z "$github_only" ] || used_stores=(platform)
+[ -z "$github_only$scaler_only" ] || used_stores=(platform)
 for store in "${used_stores[@]}"; do
   [[ ${store_slug[$store]} =~ ^[a-z0-9-]+$ ]] \
     || fail "no Infisical project slug for $store yet: create the project and put its slug in values/secret-stores/values.yaml or values/forge-config/tokens.yaml (docs/runbook-forge-accounts.md, step 1)"
@@ -312,7 +324,10 @@ if [ "${#roles[@]}" -gt 0 ]; then
   [ -n "$port" ] || fail "kubectl port-forward to Forgejo failed: $(head -c 300 "$work/forward.log")"
   mkdir "$work/tokens"
   args=()
-  for role in "${roles[@]}"; do args+=("$role=$(username "$role")"); done
+  for role in "${roles[@]}"; do
+    # The scaler's token is the admin's own: forge-tokens.py takes no account name for it.
+    if [ "$role" = runner-scaler ]; then args+=("$role"); else args+=("$role=$(username "$role")"); fi
+  done
   # The admin login goes through the environment of this one process, never on a command line.
   FORGEJO_ADMIN_USERNAME=$(cat "$work/FORGEJO_ADMIN_USERNAME") FORGEJO_ADMIN_PASSWORD=$(cat "$work/FORGEJO_ADMIN_PASSWORD") \
     python3 -I "$issuer" --url "http://127.0.0.1:$port" --out "$work/tokens" "${args[@]}" \
@@ -371,6 +386,8 @@ if [ "$total" -gt 0 ]; then
 else
   if [ -n "$github_only" ]; then
     echo "Nothing to write: the GitHub tokens are already in Infisical."
+  elif [ -n "$scaler_only" ]; then
+    echo "Nothing to write: the runner scaler's token is already in Infisical."
   else
     echo "Nothing to write: every forge token and GitHub token is already in Infisical."
   fi

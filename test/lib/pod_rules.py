@@ -36,12 +36,14 @@ def dig(obj, *keys):
 
 def pod_specs(obj):
     """Yields (path, pod spec, extra volume names) for every pod template of a resource, CronJobs
-    included. A StatefulSet's volumeClaimTemplates are volumes of its pods too."""
+    and KEDA's ScaledJobs included. A StatefulSet's volumeClaimTemplates are volumes of its pods too."""
     kind, api = obj.get("kind"), obj.get("apiVersion")
     if (api, kind) == ("v1", "Pod"):
         yield "spec", dig(obj, "spec"), []
     elif (api, kind) == ("batch/v1", "CronJob"):
         yield "spec.jobTemplate.spec.template.spec", dig(obj, "spec", "jobTemplate", "spec", "template", "spec"), []
+    elif (api, kind) == ("keda.sh/v1alpha1", "ScaledJob"):
+        yield "spec.jobTargetRef.template.spec", dig(obj, "spec", "jobTargetRef", "template", "spec"), []
     elif (api, kind) in WORKLOADS:
         claims = [dig(c, "metadata").get("name") for c in dig(obj, "spec").get("volumeClaimTemplates") or []]
         yield "spec.template.spec", dig(obj, "spec", "template", "spec"), claims
@@ -109,6 +111,10 @@ def self_test():
     cronjob = {"apiVersion": "batch/v1", "kind": "CronJob", "spec": {"jobTemplate": {"spec": {"template": {"spec": bad}}}}}
     if not any(check_pod(spec, claims) for _, spec, claims in pod_specs(cronjob)):
         print("FAIL: self-test (the pod template of a CronJob is not checked)", file=sys.stderr)
+        return 1
+    scaledjob = {"apiVersion": "keda.sh/v1alpha1", "kind": "ScaledJob", "spec": {"jobTargetRef": {"template": {"spec": bad}}}}
+    if not any(check_pod(spec, claims) for _, spec, claims in pod_specs(scaledjob)):
+        print("FAIL: self-test (the pod template of a ScaledJob is not checked)", file=sys.stderr)
         return 1
     statefulset = {
         "apiVersion": "apps/v1",

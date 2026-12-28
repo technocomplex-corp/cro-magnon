@@ -1,0 +1,20 @@
+# Defaults of KEDA's official chart (docs/forge.md#actions-runner). KEDA starts the forge runner's
+# pods (the ScaledJob of charts/forgejo-runner); nothing else of the factory uses it yet.
+
+# The chart installs and upgrades its CRDs; they stay when the Application is turned off (no
+# pruneOnDisable), with the runner's ScaledJob.
+crds:
+  install: true
+
+# Sized for a single small node: the chart's requests (smaller for the webhooks), and memory
+# limits below the chart's 1000Mi for three small Go processes.
+resources:
+  operator:
+    requests: {cpu: 100m, memory: 100Mi}
+    limits: {memory: 512Mi}
+  metricServer:
+    requests: {cpu: 100m, memory: 100Mi}
+    limits: {memory: 512Mi}
+  webhooks:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {memory: 256Mi}

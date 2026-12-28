@@ -19,7 +19,8 @@ Access is on ([single-sign-on.md](single-sign-on.md#forgejo), off by default).
 | --- | --- | --- | --- | --- |
 | `forgejo` | Forgejo's official chart (OCI `code.forgejo.org/forgejo-helm/forgejo`) | `forgejo` (`restricted`) | 0 | Forgejo, rootless image, SQLite on one volume (`forgejo-data`), the container registry, Actions; a sidecar that registers the runner |
 | `buildkit` | [`charts/buildkit`](../charts/buildkit/) | `buildkit` (`baseline`) | 0 | Rootless BuildKit, an optional image builder behind mutual TLS |
-| `forgejo-runner` | [`charts/forgejo-runner`](../charts/forgejo-runner/) | `forgejo-runner` (`privileged`) | 5 | The Actions runner, one fresh pod per job with its own Docker daemon (Docker-in-Docker) |
+| `keda` | KEDA's official chart (`kedacore/keda`) | `keda` (`restricted`) | -10 | KEDA, which starts a runner pod for each waiting CI job ([Actions runner](#actions-runner)) |
+| `forgejo-runner` | [`charts/forgejo-runner`](../charts/forgejo-runner/) | `forgejo-runner` (`privileged`) | 5 | The Actions runner, one fresh pod per job with its own Docker daemon (Docker-in-Docker), several at once |
 | `forge-backup` | [`charts/forge-backup`](../charts/forge-backup/) | `forgejo` | 5 | The daily backup, the monthly restore test, the restore Job, their alerts |
 | `forge-config` | [`charts/forge-config`](../charts/forge-config/) | `forgejo` | 5 | The organization, the accounts and teams, the branch and tag protections of every repository ([accounts and protections](#accounts-and-protections)) |
 | `renovate` | Renovate's official chart | `renovate` (`restricted`) | 5 | Self-hosted Renovate as a CronJob ([renovate.md](renovate.md#self-hosted-renovate-on-the-forge)) |
@@ -37,9 +38,10 @@ Step 7 of the migration. In this order:
 1. **The nodes** (cluster layer): the runner needs nothing of them but Kubernetes 1.29 or later,
    for its native sidecar ([Docker-in-Docker on Talos](#docker-in-docker-on-talos)); BuildKit,
    while it is on, needs user namespaces and a seccomp profile on every node that may run it
-   ([BuildKit on Talos](#buildkit-on-talos)). Check the size of the nodes too: the runner's pod
-   asks for 1.5 GiB (runner and Docker daemon) and may use 12 GiB, BuildKit asks for 512 MiB and
-   may use 4 GiB.
+   ([BuildKit on Talos](#buildkit-on-talos)). Check the size of the nodes too: each runner pod
+   asks for 1.5 GiB and 1 CPU (runner and Docker daemon), may use 12 GiB, and may fill 80 GiB of
+   the node's disk with its `emptyDir`s, and up to `keda.maxJobs` (2) run at once; KEDA asks for
+   about 300 MiB; BuildKit asks for 512 MiB and may use 4 GiB.
 2. **The off-site bucket**: create a Cloudflare R2 bucket for the forge's backups, and an R2 API
    token with *Object Read & Write* on that bucket only. The restic repository is
    `s3:https://<account-id>.r2.cloudflarestorage.com/<bucket>/forgejo`; the first backup creates
@@ -57,7 +59,10 @@ Step 7 of the migration. In this order:
 5. **The instance values** of `forgejo`, in the infra repository's `forgejo/values.yaml`: the
    domain (`gitea.config.server.DOMAIN`, `ROOT_URL`), the ingress or route of the instance's
    access path, the admin's e-mail (`gitea.admin.email`), the volume size if 10 GiB is not
-   enough. Nothing else is required: every other default is generic.
+   enough. Nothing else is required: every other default is generic. In
+   `forgejo-runner/values.yaml`: `keda.organization`, the organization's name (the same as
+   `forge-config`'s `organization.name`), and `keda.maxJobs` if 2 is not right for the node
+   ([Actions runner](#actions-runner)).
 6. **The tools image** `ghcr.io/technocomplex-corp/forge-runner-tools` (label `host`): the `forge`
    workflow builds and tests it, and the owner publishes each new `VERSION` from a clone of `main`,
    with a GitHub token that may write the package (CI does not: on Forgejo, a GitHub token in the
@@ -74,8 +79,8 @@ Step 7 of the migration. In this order:
    secret.
 7. **Turn it on**, in one pull request of the infra repository: the Helm parameters
    `applications.forgejo.enabled=true`, `applications.buildkit.enabled=true`,
-   `applications.forgejo-runner.enabled=true` and `applications.forge-backup.enabled=true` on the
-   root application (see [values-contract.md](values-contract.md#root-application-patch)).
+   `applications.keda.enabled=true`, `applications.forgejo-runner.enabled=true` and
+   `applications.forge-backup.enabled=true` on the root application (see [values-contract.md](values-contract.md#root-application-patch)).
    `forge-config` and `renovate` wait for step 8 ([turn the accounts on](#turn-the-accounts-on)).
 8. **Check**: run a backup (`technocomplex backup`, or [by hand](#backup)), then a restore
    test, before any repository moves. Both alerts clear once each has succeeded once. *Not for now
@@ -84,8 +89,9 @@ Step 7 of the migration. In this order:
 
 To turn a part of the forge off again, set its `enabled` parameter to `false`. `forge-backup`,
 `forge-config`, `forgejo-runner`, `buildkit` and `renovate` delete their resources when turned off;
-`forgejo` keeps its volume and everything else
-([turn a component off](values-contract.md#turn-a-component-off)).
+`forgejo` keeps its volume and everything else, and `keda` its CRDs (with them, the runner's
+ScaledJob) ([turn a component off](values-contract.md#turn-a-component-off)). Without `keda`, the
+runner needs `mode: cronJob` ([Actions runner](#actions-runner)).
 
 ## Secrets
 
@@ -99,6 +105,7 @@ instance without a store can still provide them itself.
 | `FORGEJO_ADMIN_USERNAME`, `FORGEJO_ADMIN_PASSWORD` | `forgejo-admin` (`forgejo`) | Forgejo's local admin, kept in sync at each start; the restore test reads both forges with it | Yes |
 | `FORGEJO_SECRET_KEY` | `forgejo-secrets` (`forgejo`) | Forgejo's `SECRET_KEY`: decrypts the credentials stored in its database (push mirror tokens, ...). Any random string, for example `openssl rand -hex 32` | Yes |
 | `FORGEJO_RUNNER_SECRET` | `forgejo-secrets` (`forgejo`), `forgejo-runner` (`forgejo-runner`) | Shared secret of the runner's registration: exactly 40 hexadecimal characters, `openssl rand -hex 20` | No: a new one registers a new runner |
+| `FORGEJO_RUNNER_SCALER_TOKEN` | `forgejo-runner-scaler` (`forgejo-runner`) | The Forgejo token with which KEDA reads the CI queue ([tokens](#tokens)) | No: the forge issues it again |
 | `BUILDKIT_CA_CERT`, `BUILDKIT_SERVER_CERT`, `BUILDKIT_SERVER_KEY` | `buildkit-server-tls` (`buildkit`) | Server side of BuildKit's mutual TLS ([certificates](#buildkit-certificates)) | No: new ones can be generated |
 | `BUILDKIT_CA_CERT`, `BUILDKIT_CLIENT_CERT`, `BUILDKIT_CLIENT_KEY` | `buildkit-client-tls` (`forgejo-runner`) | Client side, for the runner's jobs | No |
 | `FORGE_BACKUP_RESTIC_REPOSITORY` | `forge-backup` (`forgejo`) | The restic repository in the bucket (see step 2 above) | Yes |
@@ -244,6 +251,17 @@ does not have ([factory command](factory-command.md#technocomplex-forge-accounts
 | `renovate` | `RENOVATE_FORGE_TOKEN` | The platform's (`renovate` reads it) |
 | `release` | Not issued yet: the release job comes to the forge at step 9 | |
 | `argocd` | None: `technocomplex install` issues it and applies it directly (step 11) | |
+| `runner-scaler` | `FORGEJO_RUNNER_SCALER_TOKEN` | The platform's (the ExternalSecret `forgejo-runner-scaler` reads it) |
+
+**The runner scaler's token** is the one token held by an admin account. KEDA reads the
+organization's CI queue (`GET /api/v1/orgs/{org}/actions/runners/jobs`), which Forgejo shows only to
+an owner of the organization or an admin, and `forge-config` keeps every account out of the
+Owners team. So it is a token of the forge's local admin, named `runner-scaler`, with the scope
+`read:organization` only: it cannot read code, write anything, or use the admin API (the
+[tests](#tests) check it). It lives in the runner's namespace, but only the KEDA operator reads
+it (TriggerAuthentication); no runner pod mounts it, so a CI job cannot reach it.
+`technocomplex forge init` issues it as soon as Forgejo runs, before it waits for the runner
+(`forge-accounts --runner-scaler-only`).
 
 ## Repositories move
 
@@ -376,27 +394,60 @@ the path on its own filesystem, not in the job's container.
   `docker run --volumes-from "$HOSTNAME" -w "$PWD" image ...` (the job container's hostname is its
   ID unless its `options` set another).
 
-**A fresh pod per job**: a CronJob starts a runner pod every minute unless one is already running
-(`concurrencyPolicy: Forbid`), so there is at most one. The pod runs `forgejo-runner one-job
---wait`: it waits for one job, runs it and exits; its pod is never reused. The Docker daemon is a
-native sidecar (an init container with `restartPolicy: Always`): it starts first, and stops when
-the runner exits. The runner waits up to two minutes for `docker version` to answer; a daemon that
-never does fails the pod, and the CronJob starts another a minute later, rather than leaving a
-pod stuck. The daemon's networks take the pod's MTU (`--mtu` and the default MTU of new
-networks), since a cluster's overlay is often below 1500. Its data
-(`/var/lib/docker`: images, containers, volumes, build cache) and everything the runner's
-container may write (HOME, the work directory, `/tmp`, on a read-only root filesystem) are
-`emptyDir` volumes, so nothing a job writes, pulls or builds reaches the next job, the release job
-included. Costs of this mechanism, accepted for one runner:
+**A fresh pod per job, several at once**: each runner pod runs `forgejo-runner one-job --wait`:
+it waits for one job, runs it and exits; its pod is never reused. KEDA starts the pods (owner,
+2026-12-28): a `ScaledJob` asks Forgejo every 10 seconds for the organization's jobs whose
+`runs-on` labels are all the runner's (`docker`, `host`) and that are waiting or running, and
+starts one Job for each beyond the runner Jobs still alive, up to `keda.maxJobs` at once (2 by
+default); while no job waits, no runner pod exists. Each pod has its own Docker daemon and takes
+one job (`capacity: 1`): jobs run in parallel, never in the same pod or daemon. A change of the
+chart never cuts a running job short (rollout `gradual`).
 
-- a new pod starts within a minute after the previous job ends, so a workflow of several jobs
-  waits up to a minute between them;
+| `mode` | What starts the pods | At once | Needs |
+| --- | --- | --- | --- |
+| `keda` (default) | KEDA's `ScaledJob`, one pod per waiting job | `keda.maxJobs` (2) | The `keda` Application, `keda.organization`, the scaler's token ([tokens](#tokens)) |
+| `cronJob` (fallback) | A CronJob, a pod every minute unless one runs (`concurrencyPolicy: Forbid`) | 1 | Nothing more |
+
+To fall back, the instance sets `mode: cronJob` in its `forgejo-runner/values.yaml` (and
+`forgejo-runner-scaler: null` in its `forgejo-runner/external-secrets.yaml` if the store has no
+scaler token). The pod is the same in both modes.
+
+**Every pod registers as the same runner.** Forgejo registers the runner once, with the shared
+secret (the `register-runner` sidecar of Forgejo's pod), and each pod writes the same registration
+file from it. Forgejo 15 assigns each waiting job to one fetch only, whatever the number of
+processes with the same registration (a limit applies to *ephemeral* runners only), so the pods
+never take the same job; Forgejo's page shows one runner, `forge-runner`. Forgejo's ephemeral
+registration (one runner per pod, deleted after its job) is not used: each pod would have to
+register itself with a token that may register runners, which a job of that pod could read.
+
+**How the cap is chosen**: each pod asks for 1.5 GiB and 1 CPU and may fill 80 GiB of the node's
+disk (`dind.storageSizeLimit` and twice `workSizeLimit`). Raise `keda.maxJobs` to 3 when the node
+has 4.5 GiB of memory requests free beside everything else, read with `kubectl describe node`
+(*Allocated resources*), and the disk room for three pods; beyond that, on one node, the jobs
+only share the same CPUs.
+
+The Docker daemon is a native sidecar (an init container with `restartPolicy: Always`): it starts
+first, and stops when the runner exits. The runner waits up to two minutes for `docker version` to
+answer; a daemon that never does fails the pod, and a new one takes its place (KEDA at its next
+poll, the CronJob a minute later) rather than a pod stuck waiting. The daemon's networks take the
+pod's MTU (`--mtu` and the default MTU of new networks), since a cluster's overlay is often below
+1500. Its data (`/var/lib/docker`: images, containers, volumes, build cache) and everything the
+runner's container may write (HOME, the work directory, `/tmp`, on a read-only root filesystem)
+are `emptyDir` volumes, so nothing a job writes, pulls or builds reaches the next job, the release
+job included. Costs of this mechanism:
+
+- a pod starts for each job (about the poll interval plus the pod's start; up to a minute in
+  `cronJob` mode, between the jobs of a workflow too);
 - every job pulls its images again (no cache survives the pod): the default image comes from
   Forgejo's registry `data.forgejo.org`, not Docker Hub and its rate limit, and an instance may
   give the daemon a registry mirror (`dind.extraArgs`, such as
   `--registry-mirror=https://mirror.example.com`);
 - a job runs at most three hours (`jobTimeout`); a pod may wait for a job as long as needed (no
-  `activeDeadlineSeconds` by default, so a job picked up late is never cut short).
+  `activeDeadlineSeconds` by default, so a job picked up late is never cut short). A job cancelled
+  before a pod took it leaves that pod waiting: it takes the next job, and counts in the cap
+  meanwhile;
+- KEDA counts the organization's jobs for these labels whoever runs them: another runner of the
+  same organization with the same labels would make it start pods for jobs that runner takes.
 
 **Security, as accepted by the owner**: the Docker daemon is privileged, so a job, which reaches
 its socket, can take root on the node. The limits are those of the decision: the namespace
@@ -640,7 +691,8 @@ these subcommands drive what this package ships:
 On pull requests, the `forge` workflow (nothing runs on a cluster):
 
 - [`test/forge/check.sh`](../test/forge/check.sh): renders every Application of the forge,
-  checks the CronJobs the command needs, validates the manifests with kubeconform (strict) and
+  checks the CronJobs the command needs, the runner's ScaledJob (none at rest, a cap, rollout
+  `gradual`) and its fallback CronJob (one job at a time), each with its pod checked as a Job, validates the manifests with kubeconform (strict) and
   [`test/lib/pod_rules.py`](../test/lib/pod_rules.py) (rules of the API server that schemas do
   not carry: unique container, volume and port names in a pod, volume mounts that resolve; a
   name used twice is refused when Argo CD syncs), applies [`test/forge/policies.yaml`](../test/forge/policies.yaml)
@@ -654,7 +706,8 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   BuildKit certificates;
 - [`test/forge/accounts.sh`](../test/forge/accounts.sh): starts a throwaway Forgejo in a
   container (the package's image and `app.ini` settings), applies the rendered configuration of
-  `forge-config`, issues every token with `forge-tokens.py`, and runs
+  `forge-config`, issues every token with `forge-tokens.py` (the runner scaler's too: it reads the
+  organization's CI queue and is refused a repository, a change and the admin API), and runs
   [`test/forge/accounts_test.py`](../test/forge/accounts_test.py): for each account, what it may
   do and what it is refused (Dev pushes its prefixes, opens a pull request, and is refused the
   default branch, other branches, tags, merges, repositories and forks; Ops reads the code, opens
@@ -677,6 +730,7 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   `kernel.apparmor_restrict_unprivileged_userns` is set to `0`: Ubuntu 24.04 blocks the user
   namespaces of rootlesskit otherwise.
 
-`test/bootstrap/render.sh` also renders and validates the six Applications with the others,
+`test/bootstrap/render.sh` also renders and validates the six Applications with the others, and
+`keda`,
 `test/lib/pod_rules.py` included. The
 first real backup and restore test run when the forge is turned on (step 7).
