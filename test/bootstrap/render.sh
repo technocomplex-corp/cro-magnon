@@ -102,7 +102,7 @@ echo "==> Resources finalizer (pruneOnDisable)"
 # Exactly these Applications prune their resources when turned off: stateless or job-only
 # components (docs/values-contract.md#turn-a-component-off). Changing the list in apps/values.yaml
 # means changing it here too, on purpose.
-expected_prune="buildkit factory-monitoring forge-backup forge-config forgejo-runner grafana-mcp renovate"
+expected_prune="buildkit factory-monitoring forge-backup forge-config forgejo-runner grafana-mcp renovate traefik-default-certificate"
 finalizer=resources-finalizer.argocd.argoproj.io
 with_finalizer() {
   yq -N "select(.kind == \"Application\") | select((.metadata.finalizers // []) | contains([\"$finalizer\"])) | .metadata.name" "$1" \
@@ -195,7 +195,7 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   # when its volumes are a cache it deletes with itself (the forge runner's warm runners). A new
   # kind is added here only after checking it fits that rule.
   if [[ "$(yq '.pruneOnDisable == true' <<<"$app")" == "true" ]]; then
-    stateful="$(yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "ResourceQuota", "Role", "RoleBinding", "ScaledJob", "ScaledObject", "Service", "ServiceAccount", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | select(.kind != "StatefulSet" or .spec.persistentVolumeClaimRetentionPolicy.whenDeleted != "Delete") | .kind + "/" + .metadata.name' "$out/$name.yaml")"
+    stateful="$(yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "ResourceQuota", "Role", "RoleBinding", "ScaledJob", "ScaledObject", "Service", "ServiceAccount", "TLSStore", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | select(.kind != "StatefulSet" or .spec.persistentVolumeClaimRetentionPolicy.whenDeleted != "Delete") | .kind + "/" + .metadata.name' "$out/$name.yaml")"
     [[ -z "$stateful" ]] \
       || { echo "FAIL: $name has pruneOnDisable but renders kinds outside the allowed list:" $stateful >&2; exit 1; }
   fi

@@ -111,9 +111,9 @@ Set as Helm parameters on the root application, as above. See
 | `infra.repoURL` | Placeholder | Yes |
 | `infra.targetRevision` | `main` | Optional |
 | `infra.valuesDir` | `values` | Optional |
-| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it ([certificates](certificates.md)), and for `keda` with the forge ([forge](forge.md#actions-runner)) | Optional, to turn a component on or off |
+| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it, and `traefik-default-certificate` (transitional), which needs its certificate in it ([certificates](certificates.md)), and for `keda` with the forge ([forge](forge.md#actions-runner)) | Optional, to turn a component on or off |
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
-| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, the forge's) | Optional, `false` to keep one component on its SOPS Secret |
+| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, `traefik-default-certificate`, the forge's) | Optional, `false` to keep one component on its SOPS Secret |
 | `sso.cloudflareAccess.teamDomain` | Empty | With single sign-on: the Cloudflare Zero Trust team domain, `<team>.cloudflareaccess.com` ([single sign-on](single-sign-on.md)) |
 | `sso.store` | `platform` | Optional: the ClusterSecretStore of the tools' single sign-on clients |
 | `applications.<name>.sso` | `false` (only `forgejo` supports it) | Optional, `true` once the tool's client is in the store ([single sign-on](single-sign-on.md#forgejo)) |
@@ -151,6 +151,7 @@ cluster-scoped.
 | `renovate` | `true` | Job-only: its state lives in the repositories (pull requests, dependency dashboard). Its chart's cache volume is off; an instance that turns it on loses only a cache |
 | `grafana-mcp` | `true` | Stateless: a Deployment and its Service |
 | `factory-monitoring` | `true` | Dashboards and scrape targets: the metrics and logs stay in the monitoring stack |
+| `traefik-default-certificate` | `true` | Transitional: a TLSStore and its Secret; the certificate stays in the secret store, and Traefik goes back to its self-signed default |
 | `forgejo`, `monitoring` | `false` | Persistent volumes: the forge's data, the metrics and logs |
 | `argocd`, `local-path-provisioner`, `traefik` | `false` | Foundations: Argo CD itself, the volumes of every component, the only way in |
 | `external-secrets`, `secret-stores` | `false` | Foundations: deleting their CRDs or stores deletes or stalls the Secrets of every component |

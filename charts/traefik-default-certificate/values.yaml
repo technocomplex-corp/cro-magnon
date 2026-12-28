@@ -1,0 +1,8 @@
+# Traefik's default certificate, fixed (docs/certificates.md#fixed-default-certificate-transitional).
+# Transitional: it goes away once no client pins it any more.
+
+# The Secret that holds the certificate and its key, under `tls.crt` and `tls.key`, in Traefik's
+# namespace. With External Secrets, values/traefik-default-certificate/external-secrets.yaml
+# creates it from the store keys TRAEFIK_DEFAULT_TLS_CERT and TRAEFIK_DEFAULT_TLS_KEY, which
+# `technocomplex secrets` generates; without, the instance provides it.
+secretName: traefik-default-certificate

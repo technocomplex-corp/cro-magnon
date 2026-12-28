@@ -1,0 +1,7 @@
+apiVersion: v2
+name: traefik-default-certificate
+description: >-
+  Transitional: Traefik's default TLSStore, whose default certificate is a fixed one kept in the
+  secret store, so that a client that pins it keeps working across Traefik's restarts.
+type: application
+version: 0.1.0

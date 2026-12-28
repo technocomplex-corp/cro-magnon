@@ -7,8 +7,11 @@
 #      CRDs, the public resolvers of the DNS-01 self-check;
 #   2. renders the factory's Ingresses (Forgejo, Grafana, Argo CD) as an instance turns their TLS
 #      on, and checks that each asks a ClusterIssuer of the factory for a certificate of its host;
-#   3. validates the manifests with kubeconform (strict) and the pod rules of test/lib;
-#   4. applies Pod Security `restricted`, which cert-manager's namespace enforces, to its pods with
+#   3. checks Traefik's fixed default certificate (transitional): off by default, with no
+#      Application and no TLSStore; on, its Application, the TLSStore `default` and the
+#      ExternalSecret it reads, from the store keys TRAEFIK_DEFAULT_TLS_CERT and _KEY;
+#   4. validates the manifests with kubeconform (strict) and the pod rules of test/lib;
+#   5. applies Pod Security `restricted`, which cert-manager's namespace enforces, to its pods with
 #      the Kyverno CLI, and checks that the policy refuses a privileged pod.
 #
 # Requires: helm, yq (v4), kubeconform, kyverno, python3. Needs network access to the chart
@@ -128,7 +131,47 @@ for pair in forgejo:forge.example.com monitoring:grafana.example.com argocd:argo
   echo "    $app: $host from $wanted"
 done
 
-cat "$out/cert-manager.yaml" "$out/cluster-issuers.yaml" "$out/cluster-issuers-secrets.yaml" > "$out/all.yaml"
+echo "==> Traefik's fixed default certificate (transitional)"
+tdc=traefik-default-certificate
+apps() { yq "$1" "$root/apps/values.yaml"; }
+[[ "$(apps ".applications.\"$tdc\".enabled")" == "false" ]] || fail "applications.$tdc must be off by default"
+[[ "$(apps ".applications.\"$tdc\".namespace")" == "$(apps '.applications.traefik.namespace')" ]] \
+  || fail "applications.$tdc must deploy to Traefik's namespace"
+[[ "$(apps ".applications.traefik.syncWave < .applications.\"$tdc\".syncWave and .applications.\"secret-stores\".syncWave < .applications.\"$tdc\".syncWave")" == "true" ]] \
+  || fail "$tdc must come after traefik (its TLSStore CRD) and secret-stores (its Secret)"
+[[ "$(apps ".applications.\"$tdc\".externalSecrets")" == "true" ]] \
+  || fail "$tdc must take its certificate from the secret store (externalSecrets: true)"
+# Off (the default): no Application, and Traefik renders no TLSStore of its own.
+helm template root "$root/apps" --namespace argocd --set externalSecrets.enabled=true > "$out/apps-off.yaml"
+if yq -e "select(.kind == \"Application\" and .metadata.name == \"$tdc\")" "$out/apps-off.yaml" > /dev/null 2>&1; then
+  fail "$tdc is rendered while it is off"
+fi
+render_app traefik "$out/traefik.yaml"
+if yq -e 'select(.kind == "TLSStore")' "$out/traefik.yaml" > /dev/null 2>&1; then
+  fail "Traefik renders a TLSStore of its own: it would conflict with $tdc's"
+fi
+# On: the Application, its chart and its ExternalSecret.
+helm template root "$root/apps" --namespace argocd --set externalSecrets.enabled=true \
+  --set "applications.$tdc.enabled=true" > "$out/apps-on.yaml"
+yq -e "select(.kind == \"Application\" and .metadata.name == \"$tdc\") | .spec.sources[] | select(.path == \"charts/$tdc\")" \
+  "$out/apps-on.yaml" > /dev/null || fail "$tdc on renders no Application with charts/$tdc"
+yq -e "select(.metadata.name == \"$tdc\") | .spec.sources[] | select(.path == \"charts/component-secrets\") | .helm.valueFiles[] | select(. == \"\$factory/values/$tdc/external-secrets.yaml\")" \
+  "$out/apps-on.yaml" > /dev/null || fail "$tdc on does not read values/$tdc/external-secrets.yaml"
+render_app "$tdc" "$out/$tdc.yaml"
+[[ "$(yq -N 'select(.kind == "TLSStore") | .metadata.name + "/" + .metadata.namespace' "$out/$tdc.yaml")" == "default/traefik" ]] \
+  || fail "$tdc must render the TLSStore default (the only one Traefik reads) in Traefik's namespace"
+helm lint --strict "$root/charts/component-secrets" --values "$root/values/$tdc/external-secrets.yaml" > /dev/null
+helm template "$tdc-secrets" "$root/charts/component-secrets" --namespace traefik \
+  --values "$root/values/$tdc/external-secrets.yaml" > "$out/$tdc-secrets.yaml"
+[[ "$(yq -N 'select(.kind == "TLSStore") | .spec.defaultCertificate.secretName' "$out/$tdc.yaml")" == \
+   "$(yq -N 'select(.kind == "ExternalSecret") | .spec.target.name' "$out/$tdc-secrets.yaml")" ]] \
+  || fail "the TLSStore does not read the Secret the ExternalSecret creates"
+[[ "$(yq -N 'select(.kind == "ExternalSecret") | .spec.data[] | .secretKey + "=" + .remoteRef.key' "$out/$tdc-secrets.yaml" | sort | xargs)" == \
+   "tls.crt=TRAEFIK_DEFAULT_TLS_CERT tls.key=TRAEFIK_DEFAULT_TLS_KEY" ]] \
+  || fail "the ExternalSecret must map tls.crt and tls.key to the keys technocomplex secrets writes"
+
+cat "$out/cert-manager.yaml" "$out/cluster-issuers.yaml" "$out/cluster-issuers-secrets.yaml" \
+  "$out/$tdc.yaml" "$out/$tdc-secrets.yaml" > "$out/all.yaml"
 
 echo "==> Kubernetes API rules"
 # shellcheck source=test/lib/kubeconform-args.sh

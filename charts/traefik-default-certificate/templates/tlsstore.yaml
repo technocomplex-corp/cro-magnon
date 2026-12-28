@@ -1,0 +1,14 @@
+{{- /*
+Traefik reads one TLSStore only, the one named `default`, in any namespace: its default
+certificate is the one Traefik serves on a route without a certificate of its own, and to a client
+that asks no host name or an unknown one. Without it, Traefik generates a new self-signed
+certificate at each start. The Traefik chart's own `tlsStore` value must stay empty, or the two
+TLSStores named `default` conflict.
+*/ -}}
+apiVersion: traefik.io/v1alpha1
+kind: TLSStore
+metadata:
+  name: default
+spec:
+  defaultCertificate:
+    secretName: {{ required "secretName is required" .Values.secretName | quote }}
