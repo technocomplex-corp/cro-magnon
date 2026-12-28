@@ -45,7 +45,11 @@ run "$work/p" "$work/prebuilt"
 [[ "$(cat "$work/p/node_modules/marker")" == lock-b && "$(calls)" == 1 ]] \
   || fail "another lock file is not installed"
 [ -L "$work/p/node_modules" ] || fail "node_modules is not a link to the cache"
-if (echo x > "$work/p/node_modules/marker") 2>/dev/null; then fail "the cached copy is writable"; fi
+# Root writes through any mode (the `docker` label's job container): checked as another user only.
+if [ "$(id -u)" != 0 ] && (echo x > "$work/p/node_modules/marker") 2>/dev/null; then
+  fail "the cached copy is writable"
+fi
+[ -z "$(find "$work/p/node_modules/" -perm /222)" ] || fail "the cached copy has writable files"
 
 project p lock-b
 run "$work/p"
