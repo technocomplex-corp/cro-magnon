@@ -8,15 +8,20 @@ forgejo:
 # (values/forgejo/values.yaml, sidecar `register-runner`).
 name: forge-runner
 
-# Labels the runner accepts. Workflows say `runs-on: docker`: each job runs in a container of
-# the pod's Docker daemon (the Docker-in-Docker sidecar), from the label's image unless the job
-# sets `container:`, and may use `services:`, Docker actions and `docker build`/`docker run`
-# (the daemon's socket is mounted in the job container at /var/run/docker.sock). `host` runs the
-# steps directly in the runner's container, from the tools image, which reaches the same daemon
-# through DOCKER_HOST.
+# Labels of the warm runners (keda mode), where every check runs. `docker` runs each job in a
+# container of the pod's Docker daemon (the Docker-in-Docker sidecar), from the label's image
+# unless the job sets `container:`, and may use `services:`, Docker actions and
+# `docker build`/`docker run` (the daemon's socket is mounted in the job container at
+# /var/run/docker.sock). `host` runs the steps directly in the runner's container, from the tools
+# image, which reaches the same daemon through DOCKER_HOST.
 labels:
   - docker:docker://data.forgejo.org/oci/node:24-trixie
   - host:host
+
+# Labels of the fresh pods: a job that reads a secret or publishes (a release, a push) says
+# `runs-on: fresh`, and runs in a new pod with an empty Docker daemon, never on a warm runner.
+freshLabels:
+  - fresh:docker://data.forgejo.org/oci/node:24-trixie
 
 # Secret holding the runner's registration secret (`runner-secret`, 40 hexadecimal
 # characters), shared with Forgejo. From values/forgejo-runner/external-secrets.yaml with a
@@ -32,29 +37,30 @@ runnerImage:
 # The image of the runner's container, where the steps of `host` jobs run (images/forge-runner):
 # node, helm, gitleaks, commitlint, lychee, semantic-release, the docker client with buildx, ...
 # It runs as UID 1000 with a read-only root filesystem; HOME, the work directory and /tmp are
-# emptyDirs.
+# emptyDirs, kept for the life of a warm runner's pod.
 toolsImage:
   repository: ghcr.io/technocomplex-corp/forge-runner-tools
   # Keep in sync with images/forge-runner/VERSION (checked by test/forge/check.sh).
   tag: 0.1.1
 
-# How runner pods start; each takes one job in a fresh pod, then exits with its Docker daemon, so
-# nothing a job writes, pulls or builds reaches the next one (docs/forge.md#actions-runner).
-#   keda    one pod per job waiting for this runner, up to keda.maxJobs at once, none while no job
-#           waits: a KEDA ScaledJob. Needs the `keda` Application and the scaler's token
-#           (keda.tokenSecretName).
+# How runner pods start (docs/forge.md#actions-runner).
+#   keda    two tiers, with KEDA:
+#           - warm runners for the `labels` above: a StatefulSet of runner pods that take one job
+#             after another and keep their Docker images, cloned actions and tools in between, on
+#             a volume of their own; KEDA scales it from 0 to warm.maxRunners with the queue, and
+#             back to 0 after warm.idleMinutes without a job;
+#           - fresh pods for `freshLabels`: one pod per waiting job (a KEDA ScaledJob), up to
+#             fresh.maxJobs at once, that takes that job and exits with its Docker daemon.
+#           Needs the `keda` Application and the scaler's token (keda.tokenSecretName).
 #   cronJob the fallback: a CronJob that starts a pod every minute unless one is running
-#           (concurrencyPolicy Forbid), so one job at a time, a new pod within a minute of the
-#           previous job's end. Needs neither KEDA nor a token.
+#           (concurrencyPolicy Forbid), for every label (`labels` and `freshLabels`): one job at a
+#           time, each in a fresh pod. Needs neither KEDA nor a token.
 #   auto    (default) `keda` once the cluster has KEDA's API (the `keda` Application is on),
 #           `cronJob` before: turning `keda` on switches the runner. KEDA and its CRDs stay when
 #           the Application is turned off: the way back is `cronJob`.
 mode: auto
 
 keda:
-  # Most runner pods at once, each with its own Docker daemon: each asks for the requests below
-  # (1.5 GiB, 1 CPU) and may fill its emptyDirs (dind.storageSizeLimit + 2 × workSizeLimit).
-  maxJobs: 2
   # Seconds between two reads of the queue by KEDA (Forgejo's API).
   pollingInterval: 10
   # The forge's organization, whose jobs KEDA counts: forge-config's organization.name.
@@ -63,6 +69,52 @@ keda:
   # scope read:organization only (scripts/forge/forge-tokens.py, role runner-scaler). From
   # values/forgejo-runner/external-secrets.yaml with a secret store.
   tokenSecretName: forgejo-runner-scaler
+
+# keda mode: the warm runners, for the checks.
+warm:
+  # Most warm runner pods at once, each with its own Docker daemon and cache volume; one job at a
+  # time in each. Raise it with the quota below.
+  maxRunners: 2
+  # Minutes without a job before KEDA stops a warm runner (and the last one): a burst of pull
+  # requests finds warm runners, an idle forge runs none.
+  idleMinutes: 15
+  # Seconds a stopped warm runner has to finish its running job (runner `shutdown_timeout`, and
+  # the pod's terminationGracePeriodSeconds plus a minute): at least `jobTimeout`, so that scaling
+  # down or a chart change never cuts a job short (checked by test/forge/check.sh).
+  stopTimeoutSeconds: 10800
+  # The volume of each warm runner: its Docker daemon's data (images, build cache). It outlives
+  # the pod, so a runner started again after an idle period finds its images.
+  cache:
+    size: 40Gi
+    # Empty: the cluster's default StorageClass.
+    storageClassName: ""
+    # The janitor of each warm runner prunes the images, volumes and build cache that no running
+    # container uses once the daemon holds more than this (GB), when no container runs. A
+    # provisioner such as local-path does not enforce `size`: this is what bounds the disk.
+    pruneAboveGB: 30
+    # Minutes between two passes of the janitor. Each pass also removes the containers and
+    # networks a job left behind and the files of /tmp, once older than `stopTimeoutSeconds`.
+    janitorIntervalMinutes: 10
+
+# keda mode: the fresh pods, for `freshLabels`. They register as a runner of their own (`name`),
+# with a registration secret derived from the shared one (docs/forge.md#actions-runner), so that
+# the warm runners never take their jobs.
+fresh:
+  name: forge-runner-fresh
+  # Most fresh pods at once.
+  maxJobs: 1
+
+# The runners' share of the node, for every pod of the namespace at once (a ResourceQuota): the
+# warm runners at their most plus the fresh pods. A pod beyond it is not created (KEDA and the
+# StatefulSet retry). test/forge/check.sh checks that the defaults fit warm.maxRunners and
+# fresh.maxJobs pods; raise both together when the node grows (docs/forge.md#actions-runner).
+quota:
+  requests.cpu: "4"
+  requests.memory: 6Gi
+  limits.cpu: "12"
+  limits.memory: 24Gi
+  requests.storage: 100Gi
+  persistentvolumeclaims: "4"
 
 # cronJob mode: when the CronJob starts a pod.
 schedule: "* * * * *"
@@ -75,21 +127,24 @@ jobTimeout: 3h
 # The Docker daemon of the jobs: a Docker-in-Docker sidecar, privileged (the namespace is
 # labelled Pod Security `privileged`, see docs/forge.md#actions-runner). It listens only on a
 # Unix socket in a volume shared with the runner, owned by group 1000 (the runner's); its data
-# (/var/lib/docker: images, containers, build cache) is an emptyDir lost with the pod.
+# (/var/lib/docker: images, containers, build cache) is the warm runner's cache volume, or an
+# emptyDir lost with a fresh pod.
 dind:
   image:
     repository: docker.io/library/docker
     tag: 29.10.2-dind
   # Extra arguments of dockerd, such as `--registry-mirror=https://mirror.example.com`.
   extraArgs: []
-  # Size of /var/lib/docker for one job.
+  # Size of /var/lib/docker for one job of a fresh pod.
   storageSizeLimit: 40Gi
+  # The job containers of `docker` jobs run under this daemon, and count here.
   resources:
     requests:
-      cpu: 500m
-      memory: 512Mi
+      cpu: 750m
+      memory: 1Gi
     limits:
-      memory: 8Gi
+      cpu: "2"
+      memory: 4Gi
 
 # Optional: the BuildKit service and the client side of its mutual TLS (`ca.pem`, `cert.pem`,
 # `key.pem`), mounted in /etc/buildkit-client when the Secret exists. `forge-buildx` in the tools
@@ -101,12 +156,24 @@ buildkit:
 # Size of the writable emptyDirs of the runner's container (HOME, /tmp).
 workSizeLimit: 20Gi
 
+# The runner's container, where `host` jobs run their steps. Every container of the namespace
+# declares its requests and limits, as the quota requires.
 resources:
   requests:
-    cpu: 500m
-    memory: 1Gi
+    cpu: 250m
+    memory: 512Mi
   limits:
-    memory: 4Gi
+    cpu: "1"
+    memory: 2Gi
+
+# The small containers: the init container that installs the runner, the warm runners' janitor.
+smallResources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 100m
+    memory: 128Mi
 
 # Extra environment of the runner's container (and so of `host` jobs), as a list of EnvVar.
 extraEnv: []

@@ -8,7 +8,8 @@
 #      Pod Security level of each namespace) with the Kyverno CLI, and checks that they refuse a
 #      privileged pod elsewhere and any other privileged container in the runner's namespace;
 #   4. checks that pinned versions agree (tools image, Forgejo image of the backup and sidecar);
-#   5. lints the scripts and tests the restore layout on a synthetic dump;
+#   5. lints the scripts, tests the restore layout on a synthetic dump, the warm runners' janitor
+#      and the CI's path filter (scripts/ci/changed.sh);
 #   6. generates BuildKit certificates and checks them.
 # The permission tests of the accounts (test/forge/accounts.sh) need Docker and run apart.
 #
@@ -22,7 +23,8 @@ trap 'rm -rf "$out"' EXIT
 
 forge_apps=(forgejo buildkit forgejo-runner forge-backup forge-config renovate)
 # As on a cluster with the `keda` Application on: the runner's default mode (auto) is then keda.
-keda_api=(--api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/TriggerAuthentication)
+keda_api=(--api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/ScaledObject
+  --api-versions keda.sh/v1alpha1/TriggerAuthentication)
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "==> Render the forge's Applications"
@@ -63,36 +65,127 @@ for cronjob in forge-backup forge-restore-test forge-restore; do
 done
 [[ "$(yq 'select(.kind == "CronJob" and .metadata.name == "forge-restore") | .spec.suspend' "$out/forge-backup.yaml")" == "true" ]] \
   || fail "the CronJob forge-restore must be suspended"
-# The runner in its default mode, KEDA: one Job per waiting job, at most keda.maxJobs at once. Its
-# pod template is also written out as a plain Job, so that the policies and the API rules below,
-# which know the pod templates of Kubernetes' own kinds only, check it.
-yq -e 'select(.kind == "ScaledJob" and .metadata.name == "forgejo-runner")' "$out/forgejo-runner.yaml" > /dev/null \
-  || fail "the runner renders no ScaledJob in its default mode with KEDA in the cluster"
-yq -e 'select(.kind == "CronJob")' "$out/forgejo-runner.yaml" > /dev/null 2>&1 \
-  && fail "the runner renders a CronJob next to its ScaledJob"
-[[ "$(yq 'select(.kind == "ScaledJob") | .spec.minReplicaCount' "$out/forgejo-runner.yaml")" == "0" ]] \
-  || fail "the runner must have no pod while no job waits (minReplicaCount 0)"
-[[ "$(yq 'select(.kind == "ScaledJob") | .spec.maxReplicaCount' "$out/forgejo-runner.yaml")" =~ ^[1-9][0-9]*$ ]] \
-  || fail "the runner's ScaledJob has no cap (maxReplicaCount)"
-[[ "$(yq 'select(.kind == "ScaledJob") | .spec.rollout.strategy' "$out/forgejo-runner.yaml")" == "gradual" ]] \
+# The runner in its default mode, KEDA: warm runners for the checks, a StatefulSet that KEDA scales
+# from 0 to warm.maxRunners, and fresh pods for `freshLabels`, one Job per waiting job, at most
+# fresh.maxJobs at once. The fresh pod is checked as a Job too (KEDA's jobTargetRef is a Job's spec)
+# by the API rules and the policies below.
+runner="$out/forgejo-runner.yaml"
+runner_values="$root/charts/forgejo-runner/values.yaml"
+for kind in StatefulSet/forgejo-runner-warm ScaledObject/forgejo-runner-warm ScaledJob/forgejo-runner-fresh \
+  ResourceQuota/forgejo-runner ConfigMap/forgejo-runner ConfigMap/forgejo-runner-fresh; do
+  yq -e "select(.kind == \"${kind%/*}\" and .metadata.name == \"${kind#*/}\")" "$runner" > /dev/null \
+    || fail "the runner renders no $kind in its default mode with KEDA in the cluster"
+done
+yq -e 'select(.kind == "CronJob")' "$runner" > /dev/null 2>&1 \
+  && fail "the runner renders a CronJob next to its KEDA resources"
+for kind in ScaledJob ScaledObject; do
+  [[ "$(yq "select(.kind == \"$kind\") | .spec.minReplicaCount" "$runner")" == "0" ]] \
+    || fail "the runner's $kind must have no pod while no job waits (minReplicaCount 0)"
+  [[ "$(yq "select(.kind == \"$kind\") | .spec.maxReplicaCount" "$runner")" =~ ^[1-9][0-9]*$ ]] \
+    || fail "the runner's $kind has no cap (maxReplicaCount)"
+done
+[[ "$(yq 'select(.kind == "ScaledObject") | .spec.scaleTargetRef.name' "$runner")" == "forgejo-runner-warm" ]] \
+  || fail "the ScaledObject does not scale the warm runners"
+[[ "$(yq 'select(.kind == "ScaledJob") | .spec.rollout.strategy' "$runner")" == "gradual" ]] \
   || fail "a change of the ScaledJob must not delete the running CI jobs (rollout gradual)"
+# KEDA sets the number of warm runners: Argo CD must not set it back.
+[[ "$(yq 'select(.kind == "StatefulSet") | .spec | has("replicas")' "$runner")" == "false" ]] \
+  || fail "the warm runners' StatefulSet sets replicas, which KEDA owns"
+[[ "$(yq 'select(.kind == "StatefulSet") | .spec.persistentVolumeClaimRetentionPolicy.whenDeleted' "$runner")" == "Delete" ]] \
+  || fail "the warm runners' cache volumes must be deleted with them"
+# A stopped warm runner finishes its job: its grace period and shutdown_timeout cover jobTimeout.
+job_timeout="$(yq '.jobTimeout' "$runner_values")"
+case $job_timeout in
+  *h) job_seconds=$((${job_timeout%h} * 3600)) ;;
+  *m) job_seconds=$((${job_timeout%m} * 60)) ;;
+  *s) job_seconds=${job_timeout%s} ;;
+  *) fail "jobTimeout $job_timeout: expected hours, minutes or seconds (3h)" ;;
+esac
+stop="$(yq '.warm.stopTimeoutSeconds' "$runner_values")"
+(( stop >= job_seconds )) || fail "warm.stopTimeoutSeconds ($stop) is shorter than jobTimeout ($job_timeout)"
+(( $(yq 'select(.kind == "StatefulSet") | .spec.template.spec.terminationGracePeriodSeconds' "$runner") > stop )) \
+  || fail "the warm runners' grace period is not longer than their shutdown_timeout"
+yq 'select(.kind == "ConfigMap" and .metadata.name == "forgejo-runner") | .data["config.yaml"]' "$runner" \
+  | grep -qx "  shutdown_timeout: ${stop}s" || fail "the warm runners' shutdown_timeout is not warm.stopTimeoutSeconds"
+# The warm runners take `labels`, the fresh pods `freshLabels`, each tier its own registration.
+tier_labels() { yq "select(.kind == \"ConfigMap\" and .metadata.name == \"$2\") | .data[\"config.yaml\"] | from_yaml | .runner.labels | map(sub(\":.*\", \"\")) | join(\",\")" "$1"; }
+runner_labels="$(yq '[.labels[] | sub(":.*", "")] | join(",")' "$runner_values")"
+fresh_labels="$(yq '[.freshLabels[] | sub(":.*", "")] | join(",")' "$runner_values")"
+[[ "$(tier_labels "$runner" forgejo-runner)" == "$runner_labels" ]] || fail "the warm runners do not take labels ($runner_labels)"
+[[ "$(tier_labels "$runner" forgejo-runner-fresh)" == "$fresh_labels" ]] || fail "the fresh pods do not take freshLabels ($fresh_labels)"
 yq 'select(.kind == "ScaledJob") | {"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": .metadata.name + "-scaledjob", "namespace": .metadata.namespace}, "spec": .spec.jobTargetRef}' \
-  "$out/forgejo-runner.yaml" > "$out/forgejo-runner-scaledjob-pod.yaml"
-# Without KEDA in the cluster, the default mode (auto) falls back to the CronJob: one job at a time.
+  "$runner" > "$out/forgejo-runner-scaledjob-pod.yaml"
+[[ "$(yq '.spec.template.spec.initContainers[] | select(.name == "install-runner") | .env[] | select(.name == "RUNNER_NAME") | .value' "$out/forgejo-runner-scaledjob-pod.yaml")" \
+  == "$(yq '.fresh.name' "$runner_values")" ]] || fail "the fresh pods do not register as fresh.name"
+yq 'select(.kind == "StatefulSet")' "$runner" > "$out/forgejo-runner-warm.txt"
+# The quota leaves room for every runner at once: warm.maxRunners warm runners, fresh.maxJobs fresh
+# pods (each pod counted with all its containers, init containers included).
+yq -o=json -I=0 'select(.kind == "StatefulSet" or .kind == "ScaledJob" or .kind == "ResourceQuota")' "$runner" \
+  | python3 -c '
+import json, sys
+units = {"": 1, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40}
+def qty(v):
+    v = str(v)
+    for u in sorted(units, key=len, reverse=True):
+        if u and v.endswith(u):
+            return float(v[: -len(u)]) * units[u]
+    return float(v)
+docs = [json.loads(line) for line in sys.stdin if line.strip()]
+by = {d["kind"]: d for d in docs}
+need = {}
+def add(key, value):
+    need[key] = need.get(key, 0) + value
+def pod(spec, times):
+    for c in spec.get("initContainers", []) + spec["containers"]:
+        for kind in ("requests", "limits"):
+            for res in ("cpu", "memory"):
+                value = c.get("resources", {}).get(kind, {}).get(res)
+                if value is None:
+                    sys.exit(f"FAIL: container {c["name"]} declares no {kind}.{res}, which the quota requires")
+                add(f"{kind}.{res}", qty(value) * times)
+sts, job, quota = by["StatefulSet"], by["ScaledJob"], by["ResourceQuota"]["spec"]["hard"]
+warm = int(sys.argv[1]); fresh = int(sys.argv[2])
+pod(sts["spec"]["template"]["spec"], warm)
+pod(job["spec"]["jobTargetRef"]["template"]["spec"], fresh)
+for claim in sts["spec"]["volumeClaimTemplates"]:
+    add("requests.storage", qty(claim["spec"]["resources"]["requests"]["storage"]) * warm)
+    add("persistentvolumeclaims", warm)
+for key, value in need.items():
+    if key not in quota:
+        sys.exit(f"FAIL: the runners quota does not bound {key}")
+    if qty(quota[key]) < value:
+        sys.exit(f"FAIL: the runners quota {key} ({quota[key]}) is below what its runners need at once ({value:g})")
+' "$(yq '.warm.maxRunners' "$runner_values")" "$(yq '.fresh.maxJobs' "$runner_values")"
+# Without KEDA in the cluster, the default mode (auto) falls back to the CronJob: one job at a time,
+# in a fresh pod, for every label.
 helm template forgejo-runner "$root/charts/forgejo-runner" --namespace forgejo-runner \
   | yq '(select(.metadata != null and .metadata.namespace == null) | .metadata.namespace) = "forgejo-runner"' \
-  | yq 'select(.kind == "CronJob")' > "$out/forgejo-runner-cronjob.yaml"
+  > "$out/forgejo-runner-cron-all.txt"
+yq 'select(.kind == "CronJob")' "$out/forgejo-runner-cron-all.txt" > "$out/forgejo-runner-cronjob.yaml"
 [[ "$(yq '.spec.concurrencyPolicy' "$out/forgejo-runner-cronjob.yaml")" == "Forbid" ]] \
   || fail "the runner's CronJob must run one job at a time"
-for template in "$out/forgejo-runner-scaledjob-pod.yaml:.spec.template" "$out/forgejo-runner-cronjob.yaml:.spec.jobTemplate.spec.template"; do
+[[ "$(tier_labels "$out/forgejo-runner-cron-all.txt" forgejo-runner)" == "$runner_labels,$fresh_labels" ]] \
+  || fail "the CronJob does not take every label ($runner_labels,$fresh_labels)"
+for template in "$out/forgejo-runner-scaledjob-pod.yaml:.spec.template" "$out/forgejo-runner-cronjob.yaml:.spec.jobTemplate.spec.template" \
+  "$out/forgejo-runner-warm.txt:.spec.template"; do
   [[ "$(yq "${template#*:}.spec.initContainers[] | select(.name == \"dind\") | .restartPolicy" "${template%%:*}")" == "Always" ]] \
     || fail "the runner's Docker daemon must be a native sidecar (init container dind, restartPolicy Always), in ${template%%:*}"
 done
-runner_labels="$(yq '[.labels[] | sub(":.*", "")] | join(",")' "$root/charts/forgejo-runner/values.yaml")"
-registered="$(yq '.extraContainers[] | select(.name == "register-runner") | .env[] | select(.name == "RUNNER_LABELS") | .value' \
-  "$root/values/forgejo/values.yaml")"
-[[ "$runner_labels" == "$registered" ]] \
-  || fail "Forgejo registers the runner with labels $registered, the runner has $runner_labels"
+# Forgejo registers both runners with the labels they take, the fresh one with the secret the
+# fresh pods derive, by the same command.
+register() { yq ".extraContainers[] | select(.name == \"register-runner\") | .env[] | select(.name == \"$1\") | .value" "$root/values/forgejo/values.yaml"; }
+[[ "$runner_labels" == "$(register RUNNER_LABELS)" ]] \
+  || fail "Forgejo registers the runner with labels $(register RUNNER_LABELS), the runner has $runner_labels"
+[[ "$fresh_labels" == "$(register RUNNER_FRESH_LABELS)" ]] \
+  || fail "Forgejo registers the fresh runner with labels $(register RUNNER_FRESH_LABELS), the fresh pods have $fresh_labels"
+[[ "$(yq '.fresh.name' "$runner_values")" == "$(register RUNNER_FRESH_NAME)" ]] \
+  || fail "Forgejo registers the fresh runner as $(register RUNNER_FRESH_NAME), not fresh.name"
+derive="printf 'fresh:%s' \"\$"
+yq '.spec.template.spec.initContainers[] | select(.name == "install-runner") | .command[2]' "$out/forgejo-runner-scaledjob-pod.yaml" \
+  | grep -qF "secret=\"\$(${derive}secret\" | sha1sum | cut -c1-40)\"" || fail "the fresh pods do not derive their secret as expected"
+yq '.extraContainers[] | select(.name == "register-runner") | .command[2]' "$root/values/forgejo/values.yaml" \
+  | grep -qF "fresh_secret=\"\$(${derive}RUNNER_SECRET\" | sha1sum | cut -c1-40)\"" \
+  || fail "Forgejo does not derive the fresh runner's secret as the fresh pods do"
 [[ "$(yq '.applications."forgejo-runner".namespaceLabels."pod-security.kubernetes.io/enforce"' "$root/apps/values.yaml")" == "privileged" ]] \
   || fail "the namespace forgejo-runner must be labelled privileged for the Docker-in-Docker sidecar"
 yq -e 'select(.kind == "CronJob" and .metadata.name == "forge-config")' "$out/forge-config.yaml" > /dev/null \
@@ -100,7 +193,8 @@ yq -e 'select(.kind == "CronJob" and .metadata.name == "forge-config")' "$out/fo
 yq -e 'select(.kind == "ConfigMap" and .metadata.name == "forge-config") | .data["config.json"] | from_json | .accounts.dev' \
   "$out/forge-config.yaml" > /dev/null || fail "forge-config renders no configuration with the accounts"
 
-# Every document of every file, a file that does not start with `---` included.
+# Every document of every file, a file that does not start with `---` included (the .txt files are
+# copies of documents already there).
 yq ea 'select(. != null)' "$out"/*.yaml > "$out/all.txt"
 mv "$out/all.txt" "$out/all.yaml"
 
@@ -156,6 +250,10 @@ refused "a privileged runner container" "$out/bad.yaml"
 yq '(.spec.template.spec.initContainers[] | select(.name == "dind") | .image) = "example.com/image:1.0.0"' \
   "$out/forgejo-runner-scaledjob-pod.yaml" > "$out/bad.yaml"
 refused "a privileged sidecar of another image" "$out/bad.yaml"
+# The warm runners' janitor runs the Docker daemon's image, as a restricted container.
+yq '(.spec.template.spec.containers[] | select(.name == "janitor") | .securityContext.privileged) = true' \
+  "$out/forgejo-runner-warm.txt" > "$out/bad.yaml"
+refused "a privileged janitor" "$out/bad.yaml"
 
 echo "==> Pinned versions agree"
 tools_tag="$(yq '.toolsImage.tag' "$root/charts/forgejo-runner/values.yaml")"
@@ -172,11 +270,14 @@ done
 echo "    tools image $tools_tag, Forgejo $app_version"
 
 echo "==> Scripts"
-shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forge-backup/scripts/*.sh \
+shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forge-backup/scripts/*.sh "$root"/charts/forgejo-runner/files/*.sh \
+  "$root"/scripts/ci/*.sh "$root"/test/ci/*.sh \
   "$root"/images/forge-runner/bin/* "$root"/test/forge/*.sh "$root"/test/lib/*.sh
 python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' "$root"/charts/forge-backup/scripts/*.py \
   "$root"/charts/forge-config/scripts/*.py "$root"/scripts/forge/*.py "$root"/test/forge/*.py
 python3 "$root/test/forge/restore_layout_test.py"
+bash "$root/test/forge/runner-janitor.sh"
+bash "$root/test/ci/changed.sh"
 
 echo "==> BuildKit certificates"
 "$root/scripts/forge/buildkit-certs.sh" "$out/certs" > /dev/null

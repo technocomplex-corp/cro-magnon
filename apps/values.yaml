@@ -270,13 +270,14 @@ applications:
       pod-security.kubernetes.io/enforce: baseline
     path: charts/buildkit
 
-  # The Forgejo Actions runner, one fresh pod per job with its own Docker daemon
-  # (Docker-in-Docker, privileged: decided by the owner on 2026-12-28, see
-  # docs/forge.md#actions-runner), started by KEDA for each waiting job (`keda` above). After
-  # Forgejo, which registers it.
+  # The Forgejo Actions runner, with its own Docker daemon in each pod (Docker-in-Docker,
+  # privileged: decided by the owner on 2026-12-28, see docs/forge.md#actions-runner): warm
+  # runners for the checks, from 0 to a cap with the queue, and a fresh pod for each job that
+  # reads a secret or publishes, both started by KEDA (`keda` above). After Forgejo, which
+  # registers it.
   forgejo-runner:
     enabled: false
-    # Job-only: one pod per CI job, nothing kept between jobs.
+    # No data: the warm runners' volumes are a cache, deleted with their StatefulSet.
     pruneOnDisable: true
     externalSecrets: true
     syncWave: 5

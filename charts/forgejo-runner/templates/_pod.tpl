@@ -9,8 +9,8 @@ capabilities:
 {{- end -}}
 
 {{/*
-The mode in use: `keda` or `cronJob`. `auto` is `keda` once the cluster serves KEDA's ScaledJob
-(Argo CD gives Helm the cluster's API versions), `cronJob` before.
+The mode in use: `keda` or `cronJob`. `auto` is `keda` once the cluster serves KEDA's API (Argo CD
+gives Helm the cluster's API versions), `cronJob` before.
 */}}
 {{- define "forgejo-runner.mode" -}}
 {{- if eq .Values.mode "auto" -}}
@@ -28,12 +28,40 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/*
-The Job around the pod, the same in both modes. A failed CI job is reported by Forgejo; the pod is
-never retried.
+The labels of a tier's pods: `component` tells the warm runners from the fresh pods.
+Argument: (dict "root" $ "tier" "warm"|"fresh"|"cron").
+*/}}
+{{- define "forgejo-runner.podLabels" -}}
+{{ include "forgejo-runner.labels" .root }}
+app.kubernetes.io/component: {{ ternary "warm-runner" "fresh-runner" (eq .tier "warm") }}
+{{- end -}}
+
+{{/*
+The runner labels of a tier: the warm runners take `labels`, the fresh pods of keda mode
+`freshLabels`, the CronJob both (every job then gets a fresh pod).
+*/}}
+{{- define "forgejo-runner.tierLabels" -}}
+{{- if eq .tier "warm" -}}
+{{- toYaml .root.Values.labels -}}
+{{- else if eq .tier "fresh" -}}
+{{- toYaml .root.Values.freshLabels -}}
+{{- else -}}
+{{- toYaml (concat .root.Values.labels .root.Values.freshLabels) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The name of a tier's ConfigMap: the fresh pods of keda mode have their own. */}}
+{{- define "forgejo-runner.configName" -}}
+{{- if eq .tier "fresh" }}{{ .root.Release.Name }}-fresh{{ else }}{{ .root.Release.Name }}{{ end -}}
+{{- end -}}
+
+{{/*
+The Job around a fresh pod (keda mode's ScaledJob, the CronJob). A failed CI job is reported by
+Forgejo; the pod is never retried. Argument: (dict "root" $ "tier" "fresh"|"cron").
 */}}
 {{- define "forgejo-runner.jobSpec" -}}
 backoffLimit: 0
-{{- with .Values.activeDeadlineSeconds }}
+{{- with .root.Values.activeDeadlineSeconds }}
 activeDeadlineSeconds: {{ . }}
 {{- end }}
 ttlSecondsAfterFinished: 3600
@@ -41,17 +69,30 @@ template: {{- include "forgejo-runner.podTemplate" . | nindent 2 }}
 {{- end -}}
 
 {{/*
-The runner's pod, the same in both modes (values `mode`): one job, then the pod exits with its
-Docker daemon. Rendered as the `template` of a Job, at column 0.
+A runner's pod, rendered as a pod template at column 0. Argument: (dict "root" $ "tier" t):
+  warm   a warm runner of the StatefulSet: `forgejo-runner daemon`, one job after another; the
+         Docker daemon's data on the pod's cache volume, a janitor beside it;
+  fresh  a fresh pod of keda mode's ScaledJob: one job (`one-job`), then the pod exits with its
+         Docker daemon; it registers as the fresh runner (fresh.name, derived secret);
+  cron   the CronJob's pod: as `fresh`, as the main runner, for every label.
 */}}
 {{- define "forgejo-runner.podTemplate" -}}
-{{- $labels := include "forgejo-runner.labels" . | fromYaml -}}
+{{- $root := .root -}}
+{{- $tier := .tier -}}
+{{- $values := $root.Values -}}
+{{- $warm := eq $tier "warm" -}}
+{{- $podLabels := include "forgejo-runner.podLabels" . | fromYaml -}}
 metadata:
-  labels: {{- toYaml $labels | nindent 4 }}
+  labels: {{- toYaml $podLabels | nindent 4 }}
   annotations:
-    checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    checksum/config: {{ include (print $root.Template.BasePath "/configmap.yaml") $root | sha256sum }}
 spec:
-  restartPolicy: Never
+  restartPolicy: {{ ternary "Always" "Never" $warm }}
+  {{- if $warm }}
+  # A stopped warm runner finishes its running job first (runner shutdown_timeout), and its
+  # Docker daemon, a native sidecar, stops after it.
+  terminationGracePeriodSeconds: {{ add $values.warm.stopTimeoutSeconds 60 }}
+  {{- end }}
   automountServiceAccountToken: false
   enableServiceLinks: false
   # Non-root everywhere but in the Docker daemon, which runs as root and privileged.
@@ -60,51 +101,58 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   initContainers:
-    # Copies the runner binary and writes its registration file from the shared secret
-    # (no call to Forgejo: Forgejo registered the same secret on its side). Container names
-    # are unique across initContainers and containers.
+    # Copies the runner binary and writes its registration file from the shared secret (no call
+    # to Forgejo: Forgejo registered the same secret on its side). The fresh pods of keda mode
+    # register as the fresh runner, with a secret derived from the shared one, as Forgejo's
+    # `register-runner` sidecar derives it (values/forgejo/values.yaml): one runner per set of
+    # labels, since Forgejo keeps the labels a runner declares last. Container names are unique
+    # across initContainers and containers.
     - name: install-runner
-      image: {{ printf "%s:%s" .Values.runnerImage.repository .Values.runnerImage.tag | quote }}
+      image: {{ printf "%s:%s" $values.runnerImage.repository $values.runnerImage.tag | quote }}
       command:
         - /bin/sh
         - -ec
         - |
           cp /bin/forgejo-runner /runner/forgejo-runner
           cd /runner
+          secret="$(cat /secret/runner-secret)"
+          {{- if eq $tier "fresh" }}
+          secret="$(printf 'fresh:%s' "$secret" | sha1sum | cut -c1-40)"
+          {{- end }}
           forgejo-runner create-runner-file --instance "$FORGEJO_URL" \
-            --name "$RUNNER_NAME" --secret "$(cat /secret/runner-secret)"
+            --name "$RUNNER_NAME" --secret "$secret"
       env:
         - name: FORGEJO_URL
-          value: {{ .Values.forgejo.url | quote }}
+          value: {{ $values.forgejo.url | quote }}
         - name: RUNNER_NAME
-          value: {{ .Values.name | quote }}
-      securityContext: {{- include "forgejo-runner.containerSecurityContext" . | nindent 8 }}
+          value: {{ ternary $values.fresh.name $values.name (eq $tier "fresh") | quote }}
+      securityContext: {{- include "forgejo-runner.containerSecurityContext" $root | nindent 8 }}
+      resources: {{- toYaml $values.smallResources | nindent 8 }}
       volumeMounts:
         - name: runner
           mountPath: /runner
         - name: secret
           mountPath: /secret
           readOnly: true
-    # The jobs' Docker daemon (Docker-in-Docker), a native sidecar: it starts before the
-    # runner and stops when the runner exits, so each job gets a new, empty daemon. The
-    # only privileged container of the forge, in the only namespace labelled Pod Security
-    # `privileged` (docs/forge.md#actions-runner).
+    # The jobs' Docker daemon (Docker-in-Docker), a native sidecar: it starts before the runner
+    # and stops after it. The only privileged container of the forge, in the only namespace
+    # labelled Pod Security `privileged` (docs/forge.md#actions-runner).
     - name: dind
-      image: {{ printf "%s:%s" .Values.dind.image.repository .Values.dind.image.tag | quote }}
+      image: {{ printf "%s:%s" $values.dind.image.repository $values.dind.image.tag | quote }}
       restartPolicy: Always
       command:
         - /bin/sh
         - -ec
-        # Only a Unix socket, in the volume shared with the runner, for the runner's group
-        # (not in /run/docker, the daemon's own state directory). The daemon's networks
-        # take the pod's MTU: the cluster's overlay is often below 1500, and larger
-        # packets of the job containers would be dropped.
+        # Only a Unix socket, in the volume shared with the runner, for the runner's group (not in
+        # /run/docker, the daemon's own state directory). The daemon's networks take the pod's
+        # MTU: the cluster's overlay is often below 1500, and larger packets of the job
+        # containers would be dropped.
         - |
           mtu="$(cat /sys/class/net/eth0/mtu)"
           exec dockerd-entrypoint.sh dockerd --host=unix:///run/dind/docker.sock --group=1000 \
             --mtu="$mtu" --default-network-opt="bridge=com.docker.network.driver.mtu=$mtu" "$@"
         - dind
-        {{- range .Values.dind.extraArgs }}
+        {{- range $values.dind.extraArgs }}
         - {{ . | quote }}
         {{- end }}
       env:
@@ -118,7 +166,7 @@ spec:
         runAsUser: 0
         runAsGroup: 0
         runAsNonRoot: false
-      resources: {{- toYaml .Values.dind.resources | nindent 8 }}
+      resources: {{- toYaml $values.dind.resources | nindent 8 }}
       volumeMounts:
         - name: docker-socket
           mountPath: /run/dind
@@ -132,7 +180,21 @@ spec:
           mountPath: /tmp
   containers:
     - name: runner
-      image: {{ printf "%s:%s" .Values.toolsImage.repository .Values.toolsImage.tag | quote }}
+      image: {{ printf "%s:%s" $values.toolsImage.repository $values.toolsImage.tag | quote }}
+      {{- if $warm }}
+      # Waits for the daemon (two minutes at most); removes what a job of a previous runner
+      # process may have left running (none of it can belong to a job any more); then takes one
+      # job after another. A daemon that never answers fails the container, which restarts.
+      command:
+        - /bin/bash
+        - -ec
+        - |
+          for _ in $(seq 120); do docker version > /dev/null 2>&1 && break; sleep 1; done
+          docker ps -aq | xargs -r docker rm -f > /dev/null
+          docker network prune -f > /dev/null
+          docker volume prune -af > /dev/null
+          exec /runner/forgejo-runner daemon --config /etc/forgejo-runner/config.yaml
+      {{- else }}
       # Waits for the daemon (two minutes at most), then takes one job. A daemon that never
       # answers fails the pod (the runner cannot start), and a new pod takes its place (KEDA at
       # its next poll, the CronJob a minute later), rather than a pod stuck waiting.
@@ -142,20 +204,21 @@ spec:
         - |
           for _ in $(seq 120); do docker version > /dev/null 2>&1 && break; sleep 1; done
           exec /runner/forgejo-runner one-job --wait --config /etc/forgejo-runner/config.yaml
+      {{- end }}
       env:
         - name: HOME
           value: /home/runner
         - name: DOCKER_HOST
           value: unix:///run/dind/docker.sock
         - name: BUILDKIT_HOST
-          value: {{ .Values.buildkit.address | quote }}
+          value: {{ $values.buildkit.address | quote }}
         - name: BUILDKIT_TLS_DIR
           value: /etc/buildkit-client
-        {{- with .Values.extraEnv }}
+        {{- with $values.extraEnv }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-      securityContext: {{- include "forgejo-runner.containerSecurityContext" . | nindent 8 }}
-      resources: {{- toYaml .Values.resources | nindent 8 }}
+      securityContext: {{- include "forgejo-runner.containerSecurityContext" $root | nindent 8 }}
+      resources: {{- toYaml $values.resources | nindent 8 }}
       volumeMounts:
         - name: runner
           mountPath: /runner
@@ -171,43 +234,77 @@ spec:
           mountPath: /home/runner
         - name: tmp
           mountPath: /tmp
+    {{- if $warm }}
+    # Bounds what the warm runner keeps between jobs (files/janitor.sh): what jobs left behind,
+    # and the daemon's data once above warm.cache.pruneAboveGB. The Docker client of the dind
+    # image, as the runner's group, through the daemon's socket.
+    - name: janitor
+      image: {{ printf "%s:%s" $values.dind.image.repository $values.dind.image.tag | quote }}
+      command: [/bin/sh, /etc/forgejo-runner/janitor.sh]
+      env:
+        - name: DOCKER_HOST
+          value: unix:///run/dind/docker.sock
+        # The Docker client's configuration directory: none, nothing is written.
+        - name: DOCKER_CONFIG
+          value: /run/janitor-docker
+        - name: MAX_AGE_SECONDS
+          value: {{ $values.warm.stopTimeoutSeconds | quote }}
+        - name: PRUNE_ABOVE_GB
+          value: {{ $values.warm.cache.pruneAboveGB | quote }}
+        - name: INTERVAL_SECONDS
+          value: {{ mul $values.warm.cache.janitorIntervalMinutes 60 | quote }}
+        - name: SCRATCH
+          value: /scratch/tmp
+      securityContext: {{- include "forgejo-runner.containerSecurityContext" $root | nindent 8 }}
+      resources: {{- toYaml $values.smallResources | nindent 8 }}
+      volumeMounts:
+        - name: docker-socket
+          mountPath: /run/dind
+        - name: config
+          mountPath: /etc/forgejo-runner
+          readOnly: true
+        - name: tmp
+          mountPath: /scratch/tmp
+    {{- end }}
   volumes:
     - name: runner
       emptyDir:
         sizeLimit: 256Mi
     - name: secret
       secret:
-        secretName: {{ .Values.secretName }}
+        secretName: {{ $values.secretName }}
         items:
           - key: runner-secret
             path: runner-secret
     - name: config
       configMap:
-        name: {{ .Release.Name }}
+        name: {{ include "forgejo-runner.configName" . }}
     - name: buildkit-client
       secret:
-        secretName: {{ .Values.buildkit.tlsSecret }}
+        secretName: {{ $values.buildkit.tlsSecret }}
         # Optional: jobs build images with the pod's Docker daemon by default.
         optional: true
     - name: docker-socket
       emptyDir:
         sizeLimit: 1Mi
+    {{- if not $warm }}
     - name: docker-data
       emptyDir:
-        sizeLimit: {{ .Values.dind.storageSizeLimit }}
+        sizeLimit: {{ $values.dind.storageSizeLimit }}
+    {{- end }}
     - name: home
       emptyDir:
-        sizeLimit: {{ .Values.workSizeLimit }}
+        sizeLimit: {{ $values.workSizeLimit }}
     - name: tmp
       emptyDir:
-        sizeLimit: {{ .Values.workSizeLimit }}
-  {{- with .Values.nodeSelector }}
+        sizeLimit: {{ $values.workSizeLimit }}
+  {{- with $values.nodeSelector }}
   nodeSelector: {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- with .Values.tolerations }}
+  {{- with $values.tolerations }}
   tolerations: {{- toYaml . | nindent 4 }}
   {{- end }}
-  {{- with .Values.affinity }}
+  {{- with $values.affinity }}
   affinity: {{- toYaml . | nindent 4 }}
   {{- end }}
 {{- end -}}

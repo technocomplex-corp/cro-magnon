@@ -534,7 +534,7 @@ requests, CI (Actions), branch and tag protections and container registry.
 | GitHub | A mirror of every repository: public repositories stay public there, private ones stay private; GitHub is no longer the forge | **Decided** (owner, 2026-12-23); every branch and tag of each, public or private, **Decided** (owner, 2026-12-28, below) |
 | Backup | Daily `forgejo dump` to off-site object storage, Cloudflare R2 by default (free tier, 10 GB), encrypted with restic; retention 7 daily and 4 weekly snapshots | **Decided** (owner, 2026-12-23); restic and retention **Proposed** |
 | Restore | `technocomplex restore-forge`; fallback from the GitHub mirror; monthly restore test | **Decided** (owner, 2026-12-23); details **Proposed** |
-| CI | Forgejo Actions, one runner in the cluster with Docker-in-Docker, a fresh pod per job; rootless BuildKit optional ([runner](#actions-runner)) | **Decided** (owner, 2026-12-28) |
+| CI | Forgejo Actions, in the cluster with Docker-in-Docker: warm runners for the checks, a fresh pod per job that reads a secret or publishes; rootless BuildKit optional ([runner](#actions-runner)) | **Decided** (owner, 2026-12-28) |
 | Registry | Forgejo's built-in container registry for private images; public images copied to GHCR on a version tag | **Proposed** |
 | Exposure | Web and API behind the instance's access path; Git over SSH on the LAN or the VPN only | **Proposed** |
 
@@ -616,21 +616,25 @@ bit less secure, we are not a bank".
   workflows, runs each job in a container of that daemon; `host` runs the steps directly in the
   runner's container, from a pinned tools image that carries what the factory's workflows need
   (node, helm, gitleaks, commitlint, lychee, semantic-release, the `docker` client with buildx,
-  ...), and reaches the same daemon. Each job gets a fresh pod, several in parallel (**Decided**,
-  owner, 2026-12-28): KEDA starts one runner pod per waiting job, up to a configurable cap (2 or
-  3), and none while the queue is empty; each pod has its own daemon and takes one job, then
-  exits (Forgejo's one-job mode), never a shared daemon nor a runner with several jobs at once
-  (a CronJob, one job at a time, stays as the fallback), and the daemon's data and the runner's
-  writable paths are `emptyDir` volumes, so nothing a job writes, pulls or builds (tools,
-  credentials left in its home, images, containers) reaches the next job, the release job
-  included. A job can take root on the node through the privileged daemon: accepted, since the
-  runner takes jobs only from the forge's own repositories, whose pull requests come from the
+  ...), and reaches the same daemon. Two tiers (**Decided**, owner, 2026-12-28, replacing that
+  day's "a fresh pod per job"; measurements in issue #100): **warm runners** for every check, runner
+  pods that take one job after another and keep their Docker images, cloned actions and tools
+  between jobs, the daemon's data on a volume of their own, started by KEDA from 0 to a cap with
+  the queue and stopped after a quiet period; and **fresh pods** for any job that reads a secret or
+  publishes (releases, pushes), under the label `fresh`: one pod per job, which exits with its
+  daemon, so nothing a previous job wrote, pulled or built reaches it (a CronJob, one job at a
+  time in a fresh pod for every label, stays as the fallback without KEDA). The runners take a
+  bounded share of the node (a quota on their namespace, every container with requests and
+  limits), raised when the node grows. Accepted risk: a check can leave a poisoned image or cache
+  for the next check, since only the factory's own code runs there; releases and secrets stay
+  in fresh pods. A job can take root on the node through the privileged daemon: accepted, since
+  the runner takes jobs only from the forge's own repositories, whose pull requests come from the
   owner and the agents: external pull requests arrive on GitHub and are brought over by the owner
   after review, so no untrusted code runs on it unreviewed.
 - **Workflow rule**: workflows may use `container:`, `services:`, actions of the Docker type,
   and `docker build`, `docker run` and `docker compose` on `runs-on: docker`. A tool a workflow
   needs comes from its container image, from the tools image (`runs-on: host`), or is installed by
-  a step.
+  a step. A job that reads a secret or publishes says `runs-on: fresh`.
 - **Image builds**: with the pod's Docker daemon by default, pushing to the forge's registry.
   The rootless [BuildKit](https://github.com/moby/buildkit) service stays available, but is no
   longer required: jobs reach it through the buildx `remote` driver, only from the runner's

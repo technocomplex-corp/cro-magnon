@@ -1,11 +1,14 @@
+{{- $mode := include "forgejo-runner.mode" . }}
+{{- $tiers := ternary (list "warm" "fresh") (list "cron") (eq $mode "keda") }}
+{{- range $tiers }}
+{{- $ctx := dict "root" $ "tier" . }}
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Release.Name }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    app.kubernetes.io/name: forgejo-runner
-    app.kubernetes.io/instance: {{ .Release.Name }}
+  name: {{ include "forgejo-runner.configName" $ctx }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "forgejo-runner.labels" $ | nindent 4 }}
 data:
   config.yaml: |
     log:
@@ -15,11 +18,16 @@ data:
       # Written by the init container from the registration secret.
       file: /runner/.runner
       capacity: 1
-      timeout: {{ .Values.jobTimeout }}
+      timeout: {{ $.Values.jobTimeout }}
+      {{- if eq . "warm" }}
+      # A stopped warm runner takes no new job and finishes the running one first.
+      shutdown_timeout: {{ $.Values.warm.stopTimeoutSeconds }}s
+      {{- end }}
       fetch_interval: 2s
-      labels: {{- toYaml .Values.labels | nindent 8 }}
+      labels: {{- include "forgejo-runner.tierLabels" $ctx | nindent 8 }}
     cache:
-      # Nothing outlives a job's pod: a cache server in it would be lost with it.
+      # No cache server for actions/cache: the warm runners keep their Docker images and cloned
+      # actions, and a fresh pod keeps nothing.
       enabled: false
     container:
       # The daemon of the Docker-in-Docker sidecar, also mounted in each job container at
@@ -31,5 +39,13 @@ data:
       privileged: false
       # Workflows may not bind-mount paths of the daemon's container.
       valid_volumes: []
+      # An image already in the daemon is used as is: the warm runners keep them.
+      force_pull: false
     host:
+      # Also where the runner keeps the actions it clones.
       workdir_parent: /home/runner/work
+  {{- if eq . "warm" }}
+  janitor.sh: |
+{{ $.Files.Get "files/janitor.sh" | indent 4 }}
+  {{- end }}
+{{- end }}

@@ -47,8 +47,6 @@ concurrency:
 env:
   # Versions paired with a checksum are updated by hand, together with their checksum; the same
   # versions as forge.yaml.
-  # renovate: datasource=github-releases depName=helm/helm
-  HELM_VERSION: v4.3.3
   KYVERNO_VERSION: v1.19.2
   KYVERNO_SHA256: 357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
   KUBECONFORM_VERSION: v0.8.0
@@ -63,10 +61,7 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: https://github.com/azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
-        with:
-          version: ${{ env.HELM_VERSION }}
-      - run: scripts/ci/runner-tools.sh shellcheck python3 yq
+      - run: scripts/ci/runner-tools.sh shellcheck python3 yq helm
       - name: Install the Kyverno CLI
         run: |
           curl -fsSLo /tmp/kyverno.tar.gz \

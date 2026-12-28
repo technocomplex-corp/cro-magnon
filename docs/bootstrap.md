@@ -39,7 +39,7 @@ deployed at `latest`.
 ## Prerequisites
 
 - A Kubernetes cluster and a `kubectl` context pointing at it.
-- `helm`: CI tests Helm v4 (`HELM_VERSION` in `.forgejo/workflows/bootstrap.yaml`).
+- `helm`: CI tests Helm v4 (`HELM_VERSION` in `scripts/ci/runner-tools.sh`).
 - The private age key of the instance (see [Secrets](#secrets-sops-age-and-ksops)).
 - While this repository is private: a read-only token or deploy key for it.
 
