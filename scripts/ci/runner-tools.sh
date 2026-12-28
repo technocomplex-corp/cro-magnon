@@ -26,7 +26,11 @@ HELM_SHA256=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
 
 packages=() downloads=()
 for tool in "$@"; do
-  if command -v "$tool" >/dev/null 2>&1; then continue; fi
+  # docker: the client alone is not enough, the checks build with buildx.
+  if command -v "$tool" >/dev/null 2>&1 \
+    && { [ "$tool" != docker ] || docker buildx version >/dev/null 2>&1; }; then
+    continue
+  fi
   case $tool in
     shellcheck | python3 | pipx | jq | openssl) packages+=("$tool") ;;
     docker) packages+=(docker-cli docker-buildx) ;;

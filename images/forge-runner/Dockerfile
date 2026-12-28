@@ -38,6 +38,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN --mount=type=bind,from=debian-ca,source=/etc/ssl/certs/ca-certificates.crt,target=/tmp/debian-ca.crt \
   sed -i -E 's#http://(deb|security)\.debian\.org/#https://\1.debian.org/#g' \
     /etc/apt/sources.list.d/debian.sources \
+  && ! grep -qE '^URIs: *http://' /etc/apt/sources.list.d/debian.sources \
   && apt-get -o Acquire::https::CAInfo=/tmp/debian-ca.crt update \
   && apt-get -o Acquire::https::CAInfo=/tmp/debian-ca.crt install -y --no-install-recommends \
     bash ca-certificates curl git jq openssh-client python3 shellcheck tar xz-utils \

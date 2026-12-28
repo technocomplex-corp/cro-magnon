@@ -47,6 +47,7 @@ ARG INFISICAL_VERSION=v0.45.14
 # hadolint ignore=DL3008
 RUN sed -i -E 's#http://(deb|security)\.debian\.org/#https://\1.debian.org/#g' \
       /etc/apt/sources.list.d/debian.sources \
+ && ! grep -qE '^URIs: *http://' /etc/apt/sources.list.d/debian.sources \
  && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git openssl \
  && rm -rf /var/lib/apt/lists/*
