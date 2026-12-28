@@ -1,51 +1,6 @@
 {{- $mode := include "forgejo-runner.mode" . }}
 {{- $tiers := ternary (list "warm" "fresh") (list "cron") (eq $mode "keda") }}
 {{- range $tiers }}
-{{- $ctx := dict "root" $ "tier" . }}
 ---
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: {{ include "forgejo-runner.configName" $ctx }}
-  namespace: {{ $.Release.Namespace }}
-  labels: {{- include "forgejo-runner.labels" $ | nindent 4 }}
-data:
-  config.yaml: |
-    log:
-      level: info
-      job_level: info
-    runner:
-      # Written by the init container from the registration secret.
-      file: /runner/.runner
-      capacity: 1
-      timeout: {{ $.Values.jobTimeout }}
-      {{- if eq . "warm" }}
-      # A stopped warm runner takes no new job and finishes the running one first.
-      shutdown_timeout: {{ $.Values.warm.stopTimeoutSeconds }}s
-      {{- end }}
-      fetch_interval: 2s
-      labels: {{- include "forgejo-runner.tierLabels" $ctx | nindent 8 }}
-    cache:
-      # No cache server for actions/cache: the warm runners keep their Docker images and cloned
-      # actions, and a fresh pod keeps nothing.
-      enabled: false
-    container:
-      # The daemon of the Docker-in-Docker sidecar, also mounted in each job container at
-      # /var/run/docker.sock, so that its steps can run `docker build` and `docker run`.
-      docker_host: unix:///run/dind/docker.sock
-      # A network per job, which its `services:` join.
-      network: ""
-      # Job containers are not privileged; the daemon itself is.
-      privileged: false
-      # Workflows may not bind-mount paths of the daemon's container.
-      valid_volumes: []
-      # An image already in the daemon is used as is: the warm runners keep them.
-      force_pull: false
-    host:
-      # Also where the runner keeps the actions it clones.
-      workdir_parent: /home/runner/work
-  {{- if eq . "warm" }}
-  janitor.sh: |
-{{ $.Files.Get "files/janitor.sh" | indent 4 }}
-  {{- end }}
+{{ include "forgejo-runner.configMap" (dict "root" $ "tier" .) }}
 {{- end }}

@@ -8,8 +8,9 @@
 {{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]*$" (.Values.keda.organization | default "")) }}
 {{- fail "keda.organization: the forge's organization, as forge-config's organization.name" }}
 {{- end }}
-{{- if lt (int .Values.warm.stopTimeoutSeconds) 60 }}
-{{- fail "warm.stopTimeoutSeconds: at least jobTimeout, in seconds" }}
+{{- $jobSeconds := include "forgejo-runner.jobTimeoutSeconds" . | int }}
+{{- if lt (int .Values.warm.stopTimeoutSeconds) $jobSeconds }}
+{{- fail (printf "warm.stopTimeoutSeconds (%v) must be at least jobTimeout (%s, %d seconds): a stopped runner finishes its job, and the janitor removes only containers older than that" .Values.warm.stopTimeoutSeconds .Values.jobTimeout $jobSeconds) }}
 {{- end }}
 # The warm runners (docs/forge.md#actions-runner): runner pods that take one job after another
 # and keep their Docker daemon's data on a volume of their own, so that the next job finds its

@@ -22,6 +22,23 @@ gives Helm the cluster's API versions), `cronJob` before.
 {{- end -}}
 {{- end -}}
 
+{{/*
+jobTimeout in seconds: a Go duration of hours, minutes and seconds (`3h`, `90m`, `1h30m`).
+*/}}
+{{- define "forgejo-runner.jobTimeoutSeconds" -}}
+{{- $timeout := toString .Values.jobTimeout -}}
+{{- $parts := regexFindAll "[0-9]+[hms]" $timeout -1 -}}
+{{- if or (not $parts) (ne (join "" $parts) $timeout) -}}
+{{- fail (printf "jobTimeout must be hours, minutes and seconds such as 3h or 1h30m, not %s" $timeout) -}}
+{{- end -}}
+{{- $seconds := 0 -}}
+{{- range $parts -}}
+{{- $n := int (trimSuffix "h" (trimSuffix "m" (trimSuffix "s" .))) -}}
+{{- $seconds = add $seconds (mul $n (ternary 3600 (ternary 60 1 (hasSuffix "m" .)) (hasSuffix "h" .))) -}}
+{{- end -}}
+{{- $seconds -}}
+{{- end -}}
+
 {{- define "forgejo-runner.labels" -}}
 app.kubernetes.io/name: forgejo-runner
 app.kubernetes.io/instance: {{ .Release.Name }}
@@ -85,7 +102,7 @@ A runner's pod, rendered as a pod template at column 0. Argument: (dict "root" $
 metadata:
   labels: {{- toYaml $podLabels | nindent 4 }}
   annotations:
-    checksum/config: {{ include (print $root.Template.BasePath "/configmap.yaml") $root | sha256sum }}
+    checksum/config: {{ include "forgejo-runner.configMap" . | sha256sum }}
 spec:
   restartPolicy: {{ ternary "Always" "Never" $warm }}
   {{- if $warm }}
@@ -97,16 +114,24 @@ spec:
   enableServiceLinks: false
   # Non-root everywhere but in the Docker daemon, which runs as root and privileged.
   securityContext:
+    {{- if not $warm }}
     fsGroup: 1000
+    {{- else }}
+    # No fsGroup on a warm runner: the kubelet would change the group of every file of its cache
+    # volume (the Docker daemon's image layers) at each start. Nothing needs it: the emptyDirs are
+    # writable by all, the Secret's files readable by all, and only the daemon (root) writes the
+    # cache volume.
+    {{- end }}
     seccompProfile:
       type: RuntimeDefault
   initContainers:
-    # Copies the runner binary and writes its registration file from the shared secret (no call
-    # to Forgejo: Forgejo registered the same secret on its side). The fresh pods of keda mode
-    # register as the fresh runner, with a secret derived from the shared one, as Forgejo's
-    # `register-runner` sidecar derives it (values/forgejo/values.yaml): one runner per set of
-    # labels, since Forgejo keeps the labels a runner declares last. Container names are unique
-    # across initContainers and containers.
+    # Copies the runner binary and writes its registration file (no call to Forgejo: Forgejo
+    # registered the same secret on its side). Two runners, since Forgejo keeps the labels a runner
+    # declares last: the main one (warm runners, CronJob) and, for the fresh pods of keda mode, the
+    # fresh one. Each secret is derived from the shared one by a one-way hash, as Forgejo's
+    # `register-runner` sidecar derives it (values/forgejo/values.yaml): a job reads its own
+    # runner's registration file, but neither the shared secret (mounted here only) nor so the
+    # other runner's. Container names are unique across initContainers and containers.
     - name: install-runner
       image: {{ printf "%s:%s" $values.runnerImage.repository $values.runnerImage.tag | quote }}
       command:
@@ -115,10 +140,8 @@ spec:
         - |
           cp /bin/forgejo-runner /runner/forgejo-runner
           cd /runner
-          secret="$(cat /secret/runner-secret)"
-          {{- if eq $tier "fresh" }}
-          secret="$(printf 'fresh:%s' "$secret" | sha1sum | cut -c1-40)"
-          {{- end }}
+          shared="$(cat /secret/runner-secret)"
+          secret="$(printf '{{ ternary "fresh" "main" (eq $tier "fresh") }}:%s' "$shared" | sha1sum | cut -c1-40)"
           forgejo-runner create-runner-file --instance "$FORGEJO_URL" \
             --name "$RUNNER_NAME" --secret "$secret"
       env:

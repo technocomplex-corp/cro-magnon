@@ -54,7 +54,11 @@ if [ "${JANITOR_ONCE:-}" = 1 ]; then
   pass
   exit 0
 fi
+# PID 1 of its container: without a trap, the shell ignores SIGTERM, and the pod would wait its
+# whole grace period (the Docker daemon, a native sidecar, stops only after the janitor).
+trap 'exit 0' TERM INT
 while true; do
   pass
-  sleep "$INTERVAL_SECONDS"
+  sleep "$INTERVAL_SECONDS" &
+  wait $!
 done

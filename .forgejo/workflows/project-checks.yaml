@@ -163,8 +163,8 @@ jobs:
           helm template test chart --set ingress.host=app.example.com \
             | kubeconform -strict -ignore-missing-schemas -summary
 
-  # Built with the runner's Docker daemon, not pushed. No build cache: each job gets a new
-  # daemon.
+  # Built with the runner's Docker daemon, not pushed. A warm runner keeps its build cache
+  # between jobs, so layers an earlier check built may be reused.
   image:
     name: Image
     if: inputs.image

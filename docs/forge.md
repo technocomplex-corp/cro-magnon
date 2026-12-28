@@ -448,15 +448,18 @@ To stay on the CronJob, or go back to it, with KEDA in the cluster, the instance
 **Two registrations, one secret.** Forgejo keeps the labels a runner declares last, so the warm
 runners and the fresh pods register as two runners: `forge-runner` (`docker`, `host`; the
 CronJob too, with `fresh` added) and `forge-runner-fresh` (`fresh`, values `fresh.name`). Forgejo
-registers both (the `register-runner` sidecar of Forgejo's pod), the first with the shared secret,
-the second with a secret derived from it (`printf 'fresh:%s' "$secret" | sha1sum | cut -c1-40`, the
-same command on both sides, checked by the [tests](#tests)), so no other secret is needed; each pod
-writes its registration file from it. All the pods of one registration share it: Forgejo 15
-assigns each waiting job to one fetch only, whatever the number of processes with the same
-registration (a limit applies to *ephemeral* runners only), so the pods never take the same job.
-Forgejo's ephemeral registration (one runner per pod, deleted after its job) is not used: each pod
-would have to register itself with a token that may register runners, which a job of that pod
-could read.
+registers both (the `register-runner` sidecar of Forgejo's pod), each with a secret derived from
+the shared one by a one-way hash (`printf 'main:%s' "$shared" | sha1sum | cut -c1-40`, and `fresh:`
+for the other, the same commands on both sides, checked by the [tests](#tests)), so no other secret
+is needed. Each pod's init container, the only one that mounts the shared secret, writes its
+runner's registration file: a job can read that file, but neither the shared secret nor so the
+other runner's registration, so a check on a warm runner cannot pose as the fresh runner and take
+a `fresh` job (short of taking root on the node through the privileged daemon, the risk accepted
+below). All the pods of one registration share it: Forgejo 15 assigns each waiting job to one
+fetch only, whatever the number of processes with the same registration (a limit applies to
+*ephemeral* runners only), so the pods never take the same job. Forgejo's ephemeral registration
+(one runner per pod, deleted after its job) is not used: each pod would have to register itself
+with a token that may register runners, which a job of that pod could read.
 
 **The runners' share of the node**: a `ResourceQuota` on the namespace bounds every runner pod at
 once (values `quota`: by default 4 CPUs and 6 GiB of requests, 12 CPUs and 24 GiB of limits,
@@ -482,7 +485,10 @@ volume's size, so a janitor beside each warm runner
 files of `/tmp` once older than `warm.stopTimeoutSeconds` (no job can still use them), and, once
 the daemon holds more than `warm.cache.pruneAboveGB` (30), the images, volumes and build cache no
 container uses, while no container runs. When the runner starts, it removes every container,
-network and unused volume a previous runner process left. Costs and limits:
+network and unused volume a previous runner process left. Its HOME and `/tmp` (`workSizeLimit`,
+20 GiB each) are not pruned beyond that: they start empty with each pod, and a warm runner lives
+from a burst of jobs to `warm.idleMinutes` after it; a pod that filled one would be evicted, and
+its job fail. Costs and limits:
 
 - the first job after a runner starts pulls its images (about a minute and a half for the 442 MB
   label image, issue #100), and a job that only a pruned or new runner takes does too;

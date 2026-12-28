@@ -93,16 +93,15 @@ done
   || fail "the warm runners' StatefulSet sets replicas, which KEDA owns"
 [[ "$(yq 'select(.kind == "StatefulSet") | .spec.persistentVolumeClaimRetentionPolicy.whenDeleted' "$runner")" == "Delete" ]] \
   || fail "the warm runners' cache volumes must be deleted with them"
-# A stopped warm runner finishes its job: its grace period and shutdown_timeout cover jobTimeout.
-job_timeout="$(yq '.jobTimeout' "$runner_values")"
-case $job_timeout in
-  *h) job_seconds=$((${job_timeout%h} * 3600)) ;;
-  *m) job_seconds=$((${job_timeout%m} * 60)) ;;
-  *s) job_seconds=${job_timeout%s} ;;
-  *) fail "jobTimeout $job_timeout: expected hours, minutes or seconds (3h)" ;;
-esac
+# A stopped warm runner finishes its job: the chart refuses a stop timeout shorter than jobTimeout,
+# and the pod's grace period and the runner's shutdown_timeout follow it.
+if helm template forgejo-runner "$root/charts/forgejo-runner" "${keda_api[@]}" --set jobTimeout=1h30m \
+  --set warm.stopTimeoutSeconds=5399 > /dev/null 2>&1; then
+  fail "the chart accepts a warm.stopTimeoutSeconds shorter than jobTimeout"
+fi
+helm template forgejo-runner "$root/charts/forgejo-runner" "${keda_api[@]}" --set jobTimeout=1h30m \
+  --set warm.stopTimeoutSeconds=5400 > /dev/null || fail "the chart refuses a warm.stopTimeoutSeconds equal to jobTimeout"
 stop="$(yq '.warm.stopTimeoutSeconds' "$runner_values")"
-(( stop >= job_seconds )) || fail "warm.stopTimeoutSeconds ($stop) is shorter than jobTimeout ($job_timeout)"
 (( $(yq 'select(.kind == "StatefulSet") | .spec.template.spec.terminationGracePeriodSeconds' "$runner") > stop )) \
   || fail "the warm runners' grace period is not longer than their shutdown_timeout"
 yq 'select(.kind == "ConfigMap" and .metadata.name == "forgejo-runner") | .data["config.yaml"]' "$runner" \
@@ -180,12 +179,19 @@ register() { yq ".extraContainers[] | select(.name == \"register-runner\") | .en
   || fail "Forgejo registers the fresh runner with labels $(register RUNNER_FRESH_LABELS), the fresh pods have $fresh_labels"
 [[ "$(yq '.fresh.name' "$runner_values")" == "$(register RUNNER_FRESH_NAME)" ]] \
   || fail "Forgejo registers the fresh runner as $(register RUNNER_FRESH_NAME), not fresh.name"
-derive="printf 'fresh:%s' \"\$"
-yq '.spec.template.spec.initContainers[] | select(.name == "install-runner") | .command[2]' "$out/forgejo-runner-scaledjob-pod.yaml" \
-  | grep -qF "secret=\"\$(${derive}secret\" | sha1sum | cut -c1-40)\"" || fail "the fresh pods do not derive their secret as expected"
-yq '.extraContainers[] | select(.name == "register-runner") | .command[2]' "$root/values/forgejo/values.yaml" \
-  | grep -qF "fresh_secret=\"\$(${derive}RUNNER_SECRET\" | sha1sum | cut -c1-40)\"" \
-  || fail "Forgejo does not derive the fresh runner's secret as the fresh pods do"
+# Each registration secret is the same one-way hash of the shared secret on both sides.
+init_script() { yq "$2.spec.initContainers[] | select(.name == \"install-runner\") | .command[2]" "$1"; }
+for check in "warm:main:$out/forgejo-runner-warm.txt:.spec.template" "fresh:fresh:$out/forgejo-runner-scaledjob-pod.yaml:.spec.template" \
+  "cron:main:$out/forgejo-runner-cronjob.yaml:.spec.jobTemplate.spec.template"; do
+  IFS=: read -r tier role file path <<<"$check"
+  init_script "$file" "$path" | grep -qxF "secret=\"\$(printf '$role:%s' \"\$shared\" | sha1sum | cut -c1-40)\"" \
+    || fail "the $tier pods do not derive their registration secret as the $role runner's"
+done
+for role in main fresh; do
+  yq '.extraContainers[] | select(.name == "register-runner") | .command[2]' "$root/values/forgejo/values.yaml" \
+    | grep -qF "_secret=\"\$(printf '$role:%s' \"\$RUNNER_SECRET\" | sha1sum | cut -c1-40)\"" \
+    || fail "Forgejo does not derive the $role runner's secret as its pods do"
+done
 [[ "$(yq '.applications."forgejo-runner".namespaceLabels."pod-security.kubernetes.io/enforce"' "$root/apps/values.yaml")" == "privileged" ]] \
   || fail "the namespace forgejo-runner must be labelled privileged for the Docker-in-Docker sidecar"
 yq -e 'select(.kind == "CronJob" and .metadata.name == "forge-config")' "$out/forge-config.yaml" > /dev/null \

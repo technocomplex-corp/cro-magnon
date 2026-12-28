@@ -181,7 +181,8 @@ nothing; it never asks for the age key.
 
 Reads only, and prints a few lines: whether the Kubernetes API answers; the Argo CD Applications
 (how many, and those not Synced and Healthy); and when the forge is on, the health of its
-Applications, its runner (a pod waiting for a job or running one, and when its last job ended),
+Applications, its runner (its pods, and when the last job of a fresh pod ended: the warm runners
+leave no Job behind),
 when the accounts were last applied (`forge-config`), and `Backup: not set up` (no forge backup for
 now, owner, 2026-12-28). It exits non-zero when an Application is not Synced and Healthy.
 
@@ -189,7 +190,7 @@ now, owner, 2026-12-28). It exits non-zero when an Application is not Synced and
 Cluster:      the Kubernetes API answers (context example)
 Applications: 24, all Synced and Healthy
 Forge:        forgejo Healthy, runner Healthy, buildkit Healthy
-Runner:       connected, a pod is waiting for a job or running one (last job ended 30m ago)
+Runner:       connected, 2 pod(s) waiting for a job or running one (last fresh-pod job ended 30m ago)
 Accounts:     last applied 5m ago
 Backup:       not set up
 ```
