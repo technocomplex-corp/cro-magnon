@@ -4,7 +4,8 @@
 # Infisical stub keeps the project's secrets as files, one per key. Checks that the token is
 # checked with Cloudflare before it is written, that nothing existing is overwritten unless
 # replaced, that Traefik's default certificate is generated with the instance's names and its pin
-# printed, and that no value is printed nor passed on a command line. Needs bash, yq and openssl.
+# printed, and that no value is printed nor passed on a command line. Needs bash, yq, openssl and
+# python3.
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -171,7 +172,7 @@ printf '%s\n' forgejo-client-id-0123456789 forgejo-client-secret-2 | run >"$work
 
 # 5d. Traefik's fixed default certificate (transitional). Declined (Enter): nothing generated.
 printf '\n' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "declining Traefik's certificate failed"; }
-grep -q 'Nothing to write' "$work/out" || fail "decline: $(cat "$work/out")"
+grep -q "Nothing to write: .*, but Traefik's" "$work/out" || fail "decline: $(cat "$work/out")"
 [ ! -e "$store/TRAEFIK_DEFAULT_TLS_CERT" ] && [ ! -e "$store/TRAEFIK_DEFAULT_TLS_KEY" ] || fail "declined, but written"
 # Its names come from the instance's values: Forgejo's address and Ingress, Grafana's, Argo CD's.
 mkdir -p "$work/instance/values/forgejo" "$work/instance/values/monitoring" "$work/instance/values/argocd"
@@ -190,6 +191,10 @@ printf 'global:\n  domain: argocd.example.com\n' >"$work/instance/values/argocd/
 printf '%s\n' y 'bad_name!' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "a bad name stopped the run"; }
 grep -q "not generated: 'bad_name!' is not a host name or an IP address" "$work/out" || fail "bad name: $(cat "$work/out")"
 [ ! -e "$store/TRAEFIK_DEFAULT_TLS_CERT" ] || fail "written with a bad name"
+for bad in 10.0.0.256 forge:8443 '::::'; do
+  printf '%s\n' y "$bad" | run >"$work/out" 2>&1 || { cat "$work/out"; fail "a bad address stopped the run"; }
+  grep -qF "not generated: '$bad' is not a host name or an IP address" "$work/out" || fail "bad address $bad: $(cat "$work/out")"
+done
 # Accepted, with a typed address and name: both keys written, the pin printed, the key never.
 : >"$work/infisical.log"
 printf '%s\n' y '10.0.0.5 extra.example.com' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "Traefik's certificate was not generated"; }
@@ -229,6 +234,10 @@ run </dev/null >"$work/out" 2>&1 || { cat "$work/out"; fail "half a pair stopped
 grep -q 'has TRAEFIK_DEFAULT_TLS_CERT but not TRAEFIK_DEFAULT_TLS_KEY' "$work/out" || fail "half a pair: $(cat "$work/out")"
 grep -q 'pin sha256//' "$work/out" && fail "a pin was printed without its key"
 mv "$work/key-before" "$key"
+mv "$cert" "$work/cert-before"
+run </dev/null >"$work/out" 2>&1 || { cat "$work/out"; fail "half a pair stopped the run"; }
+grep -q 'has TRAEFIK_DEFAULT_TLS_KEY but not TRAEFIK_DEFAULT_TLS_CERT' "$work/out" || fail "half a pair: $(cat "$work/out")"
+mv "$work/cert-before" "$cert"
 
 # 6. Again: nothing asked, nothing written, Cloudflare not called.
 : >"$work/curl.log"

@@ -4,7 +4,7 @@
 #
 # Versions are tracked by Renovate: base images by digest, ARGs through their `# renovate:`
 # annotation. kubectl, helm and yq serve install, doctor and shell; the Infisical CLI,
-# openssl and python3 (of the base image) serve forge-secrets and forge-accounts; git fetches ai-factory at
+# openssl and python3 (of the base image) serve forge-secrets, forge-accounts and secrets; git fetches ai-factory at
 # the version the instance pins; sops and age decrypt the bootstrap secrets of an instance that
 # still keeps them in SOPS, until SOPS is retired (step 5 of the migration to the three layers,
 # docs/product-spec.md).

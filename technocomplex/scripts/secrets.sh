@@ -284,7 +284,9 @@ pin_of() { # CERT_FILE: the pin of its public key, as curl's --pinnedpubkey take
 }
 add_name() { # NAME: a host name or an IP address, once; returns 1 when it is neither
   local name=$1 entry
-  if [[ $name =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || [[ $name =~ ^[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*$ ]]; then
+  if [[ $name =~ ^[0-9.]+$ ]] || [[ $name == *:* ]]; then
+    # An address, checked as one (not a secret: on python3's command line).
+    python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$name" 2>/dev/null || return 1
     entry="IP:$name"
   elif [[ $name =~ ^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$ ]]; then
     entry="DNS:$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
@@ -293,7 +295,7 @@ add_name() { # NAME: a host name or an IP address, once; returns 1 when it is ne
   fi
   in_list "$entry" ${traefik_names[@]+"${traefik_names[@]}"} || traefik_names+=("$entry")
 }
-traefik_generate=''
+traefik_generate='' traefik_declined=''
 if in_list "$cert_key" "${replace[@]}"; then
   traefik_generate=1
 elif ! exists "$cert_key" || ! exists "$tls_key"; then
@@ -308,7 +310,7 @@ elif ! exists "$cert_key" || ! exists "$tls_key"; then
   IFS= read -r answer || true
   case $answer in
     y | Y | yes | YES) traefik_generate=1 ;;
-    *) ;; # Not asked for: nothing to say, the question comes back on the next run.
+    *) traefik_declined=1 ;; # The question comes back on the next run.
   esac
 fi
 if [ -n "$traefik_generate" ]; then
@@ -383,6 +385,10 @@ if [ "${#new[@]}" -gt 0 ]; then
   else
     echo "No copy in the password manager: the provider issues a new one. External Secrets reads it within the hour."
   fi
+elif [ "${#skipped[@]}" -eq 0 ] && [ -z "$forgejo_note" ] && [ -z "$traefik_note" ] && [ -n "$traefik_declined" ]; then
+  echo "Nothing to write: every key is already in the Infisical project $slug ($environment), but Traefik's"
+  echo "transitional default certificate, not asked for (only for an instance whose clients pin it)."
+  echo "To type one again: technocomplex secrets --replace CLOUDFLARE (or FORGEJO_SSO, TRAEFIK_TLS)"
 elif [ "${#skipped[@]}" -eq 0 ] && [ -z "$forgejo_note" ] && [ -z "$traefik_note" ]; then
   echo "Nothing to write: every key is already in the Infisical project $slug ($environment)."
   echo "To type one again: technocomplex secrets --replace CLOUDFLARE (or FORGEJO_SSO, TRAEFIK_TLS)"
@@ -393,6 +399,8 @@ if in_list "$cert_key" ${new[@]+"${new[@]}"}; then
   traefik_cert=$work/values/$cert_key
 elif exists "$cert_key" && ! exists "$tls_key"; then
   echo "warning: the store has $cert_key but not $tls_key: generate the pair again with technocomplex secrets --replace TRAEFIK_TLS" >&2
+elif exists "$tls_key" && ! exists "$cert_key"; then
+  echo "warning: the store has $tls_key but not $cert_key: generate the pair again with technocomplex secrets --replace TRAEFIK_TLS" >&2
 elif exists "$cert_key"; then
   traefik_cert=$work/traefik-cert.pem
   NAME=$cert_key yq -p json -oy '.[] | select(.key == strenv(NAME)) | .value' "$work/export.json" >"$traefik_cert"
