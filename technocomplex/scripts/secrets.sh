@@ -10,19 +10,23 @@
 #
 #   INSTANCE_DIR    the instance repository
 #   FACTORY_CLONE   the ai-factory clone of the command (unused today; same interface as forge-secrets)
-#   --replace NAME  ask NAME again even though it exists (CLOUDFLARE). Without it, an existing key
-#                   is never overwritten and nothing is asked for it.
+#   --replace NAME  ask NAME again even though it exists (CLOUDFLARE, FORGEJO_SSO). Without it, an
+#                   existing key is never overwritten and nothing is asked for it.
 #
 # What it writes, each key only when missing (or replaced):
 #   CLOUDFLARE_DNS_API_TOKEN  the Cloudflare API token of cert-manager's DNS-01 solver
 #                             (ai-factory docs/certificates.md): Zone: DNS: Edit and Zone: Zone:
 #                             Read, on the instance's DNS zone only. Checked with Cloudflare's API
 #                             (the token is active and finds the zone) before it is written.
+#   FORGEJO_SSO_CLIENT_ID,    the client of Forgejo's Cloudflare Access application of type SaaS
+#   FORGEJO_SSO_CLIENT_SECRET (OIDC), for its single sign-on (ai-factory docs/single-sign-on.md);
+#                             asked together, written together.
 # No value is ever printed.
 #
 # The Infisical instance, project and environment come from the instance repository's
 # values/secret-stores/values.yaml (store platform); the DNS zone from its
-# values/cluster-issuers/values.yaml (cloudflare.dnsZones), when it lists one.
+# values/cluster-issuers/values.yaml (cloudflare.dnsZones), when it lists one; Forgejo's address,
+# for its redirect URL, from its values/forgejo/values.yaml (gitea.config.server.ROOT_URL).
 set -euo pipefail
 shopt -s inherit_errexit
 umask 077
@@ -48,7 +52,8 @@ while [ "$#" -gt 0 ]; do
 $usage"; fi
       case $2 in
         CLOUDFLARE) replace+=(CLOUDFLARE_DNS_API_TOKEN) ;;
-        *) fail "--replace takes CLOUDFLARE" ;;
+        FORGEJO_SSO) replace+=(FORGEJO_SSO_CLIENT_ID FORGEJO_SSO_CLIENT_SECRET) ;;
+        *) fail "--replace takes CLOUDFLARE or FORGEJO_SSO" ;;
       esac
       shift 2 ;;
     *) fail "$usage" ;;
@@ -208,6 +213,53 @@ Zone / DNS / Edit on that zone. Nothing was written."
   fi
 fi
 
+# Forgejo's single sign-on: the client ID and secret of its Cloudflare Access application, asked
+# together, when either is missing (or replaced).
+forge_url=''
+[ ! -f "$instance/values/forgejo/values.yaml" ] \
+  || forge_url=$(yq '.gitea.config.server.ROOT_URL // ""' "$instance/values/forgejo/values.yaml")
+if [[ $forge_url =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]]; then
+  redirect="${forge_url%/}/user/oauth2/cloudflare-access/callback"
+else
+  redirect='https://<forge host>/user/oauth2/cloudflare-access/callback'
+fi
+id_key=FORGEJO_SSO_CLIENT_ID secret_key=FORGEJO_SSO_CLIENT_SECRET forgejo_note=''
+if in_list "$id_key" "${replace[@]}" || ! exists "$id_key" || ! exists "$secret_key"; then
+  # Half a pair is replaced whole: the ID and the secret go together.
+  if exists "$id_key" || exists "$secret_key"; then replace+=("$id_key" "$secret_key"); fi
+  if [ -n "$tty" ]; then
+    printf '%s\n' '' "Forgejo's single sign-on: its own Cloudflare Access application, the OIDC provider of its login." \
+      "Create it at https://one.dash.cloudflare.com/ > Access > Applications > Add an application > SaaS:" \
+      "  Application:      Forgejo, with OIDC as the authentication protocol" \
+      "  Redirect URL:     $redirect" \
+      "  Scopes:           openid, email, profile; PKCE off" \
+      "  Policies:         one Allow policy that includes you only (for example, Emails: your address)" \
+      "Save, then copy the Client ID and the Client secret (shown once). Nothing typed is shown." >&2
+  fi
+  # A wrong answer skips the pair, with what was wrong, and keeps what was typed before it.
+  forgejo_skip=''
+  ask "Forgejo's Cloudflare client ID (Enter skips, if the instance has no Forgejo single sign-on): " \
+    "$work/values/$id_key"
+  if [ ! -s "$work/values/$id_key" ]; then
+    forgejo_skip='skipped'
+  elif [[ ! $(cat "$work/values/$id_key") =~ ^[A-Za-z0-9._-]{16,}$ ]]; then
+    forgejo_skip="not written: this is not a Cloudflare Access client ID (letters, digits, '.', '_' or '-', at least 16)"
+  else
+    ask "Forgejo's Cloudflare client secret: " "$work/values/$secret_key"
+    if [ ! -s "$work/values/$secret_key" ]; then
+      forgejo_skip='not written: no client secret'
+    elif [ "$(cat "$work/values/$secret_key")" = "$(cat "$work/values/$id_key")" ]; then
+      forgejo_skip='not written: the client secret is the client ID'
+    else
+      new+=("$id_key" "$secret_key")
+    fi
+  fi
+  if [ -n "$forgejo_skip" ]; then
+    rm -f "$work/values/$id_key" "$work/values/$secret_key"
+    forgejo_note="Forgejo's single sign-on client $forgejo_skip. Needed only with applications.forgejo.sso; to store it later: technocomplex secrets."
+  fi
+fi
+
 # --- Write ------------------------------------------------------------------------------------------
 
 if [ "${#new[@]}" -gt 0 ]; then
@@ -225,11 +277,12 @@ if [ "${#new[@]}" -gt 0 ]; then
     || fail "writing to Infisical failed; run technocomplex secrets again (it asks only what is missing)"
   echo "Written to the Infisical project $slug ($environment): ${new[*]}"
   echo "No copy in the password manager: the provider issues a new one. External Secrets reads it within the hour."
-elif [ "${#skipped[@]}" -eq 0 ]; then
+elif [ "${#skipped[@]}" -eq 0 ] && [ -z "$forgejo_note" ]; then
   echo "Nothing to write: every key is already in the Infisical project $slug ($environment)."
-  echo "To type one again: technocomplex secrets --replace CLOUDFLARE"
+  echo "To type one again: technocomplex secrets --replace CLOUDFLARE (or FORGEJO_SSO)"
 fi
 rm -rf "$work/values"
 if [ "${#skipped[@]}" -gt 0 ]; then
   echo "Skipped: ${skipped[*]}. Run technocomplex secrets again once it exists."
 fi
+[ -z "$forgejo_note" ] || echo "$forgejo_note"

@@ -42,6 +42,62 @@ if yq -e '.spec.sources[] | select(.path == "charts/component-secrets")' "$out/a
   exit 1
 fi
 
+echo "==> Single sign-on"
+# Off by default: no tool reads sso.yaml, no charts/sso source.
+sso_apps="$(yq '.applications | to_entries | .[] | select(.value | has("sso")) | .key' "$root/apps/values.yaml" | xargs)"
+[[ "$sso_apps" == "forgejo" ]] \
+  || { echo "FAIL: applications with an sso switch: '$sso_apps', expected 'forgejo'" >&2; exit 1; }
+if grep -q -e '/sso.yaml$' -e 'path: charts/sso$' "$out/apps-external-secrets.yaml"; then
+  echo "FAIL: single sign-on is rendered while no application turns it on" >&2
+  exit 1
+fi
+sso_on=(--set externalSecrets.enabled=true --set sso.cloudflareAccess.teamDomain=example.cloudflareaccess.com)
+for name in $sso_apps; do sso_on+=(--set "applications.$name.sso=true"); done
+helm template root "$root/apps" --namespace argocd --set infra.enabled=true "${all_on[@]}" \
+  "${sso_on[@]}" > "$out/apps-sso.yaml"
+kubeconform_check "$out/apps-sso.yaml"
+for name in $sso_apps; do
+  # Its sso.yaml between the factory's defaults and the instance's values, and its Secret from
+  # charts/sso in its own Application.
+  files="$(yq -N "select(.metadata.name == \"$name\") | .spec.sources[0].helm.valueFiles[]" "$out/apps-sso.yaml" | xargs)"
+  [[ "$files" == "\$factory/values/$name/values.yaml \$factory/values/$name/sso.yaml \$infra/values/$name/values.yaml" ]] \
+    || { echo "FAIL: $name: value files with sso on: $files" >&2; exit 1; }
+  tool="$(yq -N "select(.metadata.name == \"$name\") | .spec.sources[] | select(.path == \"charts/sso\") | .helm.parameters[] | select(.name == \"tool\") | .value" "$out/apps-sso.yaml")"
+  [[ "$tool" == "$name" ]] || { echo "FAIL: $name has no charts/sso source for itself" >&2; exit 1; }
+done
+# Refused without External Secrets, without a team domain, or on a tool without sso.yaml.
+if helm template root "$root/apps" --namespace argocd --set applications.forgejo.enabled=true \
+  --set applications.forgejo.sso=true --set sso.cloudflareAccess.teamDomain=example.cloudflareaccess.com > /dev/null 2>&1; then
+  echo "FAIL: sso renders without External Secrets" >&2
+  exit 1
+fi
+if helm template root "$root/apps" --namespace argocd --set externalSecrets.enabled=true \
+  --set applications.forgejo.enabled=true --set applications.forgejo.sso=true > /dev/null 2>&1; then
+  echo "FAIL: sso renders without a team domain" >&2
+  exit 1
+fi
+if helm template root "$root/apps" --namespace argocd "${sso_on[@]}" --set applications.monitoring.sso=true > /dev/null 2>&1; then
+  echo "FAIL: sso renders on a tool that does not support it" >&2
+  exit 1
+fi
+# charts/sso: one ExternalSecret per tool, and only a Cloudflare Access team domain.
+for name in $sso_apps; do
+  helm lint --strict "$root/charts/sso" --set "tool=$name" \
+    --set cloudflareAccess.teamDomain=example.cloudflareaccess.com > /dev/null
+  helm template "$name-sso" "$root/charts/sso" --namespace "$(yq ".applications.\"$name\".namespace" "$root/apps/values.yaml")" \
+    --set "tool=$name" --set cloudflareAccess.teamDomain=example.cloudflareaccess.com > "$out/$name-sso.yaml"
+  kubeconform_check "$out/$name-sso.yaml"
+done
+[[ "$(yq '.spec.target.template.data.discoveryURL' "$out/forgejo-sso.yaml")" == \
+   'https://example.cloudflareaccess.com/cdn-cgi/access/sso/oidc/{{ .clientID }}/.well-known/openid-configuration' ]] \
+  || { echo "FAIL: the discovery URL of forgejo-oidc is not Cloudflare Access's" >&2; exit 1; }
+for bad in example.com https://example.cloudflareaccess.com 'x.cloudflareaccess.com/y'; do
+  if helm template x "$root/charts/sso" --set tool=forgejo --set "cloudflareAccess.teamDomain=$bad" > /dev/null 2>&1; then
+    echo "FAIL: charts/sso accepts the team domain $bad" >&2
+    exit 1
+  fi
+done
+
 echo "==> Resources finalizer (pruneOnDisable)"
 # Exactly these Applications prune their resources when turned off: stateless or job-only
 # components (docs/values-contract.md#turn-a-component-off). Changing the list in apps/values.yaml
@@ -113,6 +169,23 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   fi
   kubeconform_check "$out/$name.yaml"
 
+  # With single sign-on on: sso.yaml right after the factory's defaults, as in the Application.
+  if [[ -f "$root/values/$name/sso.yaml" ]]; then
+    echo "--> $name: with values/$name/sso.yaml"
+    sso_values=(--values "$root/values/$name/values.yaml" --values "$root/values/$name/sso.yaml")
+    if [[ -f "$root/test/bootstrap/values/$name.yaml" ]]; then
+      sso_values+=(--values "$root/test/bootstrap/values/$name.yaml")
+    fi
+    if [[ "$(yq '.chart != null' <<<"$app")" == "true" ]]; then
+      helm template "$release" "${chart_ref[@]}" --version "$version" "${api_versions[@]}" \
+        --namespace "$namespace" "${sso_values[@]}" > "$out/$name-with-sso.yaml"
+    else
+      helm template "$release" "$root/$path" --namespace "$namespace" "${api_versions[@]}" \
+        "${sso_values[@]}" > "$out/$name-with-sso.yaml"
+    fi
+    kubeconform_check "$out/$name-with-sso.yaml"
+  fi
+
   # An Application that prunes its resources when turned off must hold no data and nothing the
   # cluster shares: only namespaced kinds that keep no state. No volume claim, no StatefulSet, no
   # CRD (deleting one deletes every resource of its kind), no Namespace, nothing cluster-scoped.
@@ -135,6 +208,15 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
     kubeconform_check "$out/$name-secrets.yaml"
   fi
 done
+
+echo "==> Single sign-on of Forgejo"
+# Forgejo's init container adds the authentication source from forgejo-oidc, with the discovery
+# URL expanded by its shell (inside double quotes).
+# shellcheck disable=SC2016 # the variable is literal in the rendered script
+grep -q -- '--auto-discover-url "${FORGEJO_SSO_DISCOVERY_URL}"' "$out/forgejo-with-sso.yaml" \
+  || { echo "FAIL: Forgejo's init script does not add the source with the discovery URL of forgejo-oidc" >&2; exit 1; }
+[[ "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.initContainers[] | select(.name == "configure-gitea") | .env[] | select(.name == "FORGEJO_SSO_DISCOVERY_URL" or .name == "GITEA_OAUTH_KEY_0" or .name == "GITEA_OAUTH_SECRET_0") | .valueFrom.secretKeyRef.name' "$out/forgejo-with-sso.yaml" | sort | uniq -c | xargs)" == "3 forgejo-oidc" ]] \
+  || { echo "FAIL: Forgejo's configure-gitea does not read forgejo-oidc" >&2; exit 1; }
 
 echo "==> Pod templates"
 python3 "$root/test/lib/pod_rules.py" --self-test

@@ -139,7 +139,7 @@ its `bootstrap/` and `values/`.
 | `technocomplex logout` | Ends the Infisical session kept on this machine |
 | `technocomplex forge-secrets [--without-backup] [--replace NAME]... [--admin-username NAME]`, `--show` | Generates the forge's secrets and writes the missing ones to the secret store, with the owner's own Infisical login: see below |
 | `technocomplex forge-accounts [--github-only] [--replace NAME]...` | Issues the forge tokens of Dev, Ops and Renovate and stores them, with the GitHub tokens the owner types: see below |
-| `technocomplex secrets [--replace NAME]...` | Stores the factory's secrets that the owner creates at a provider, today cert-manager's Cloudflare API token, with the page and permissions to create it: see below |
+| `technocomplex secrets [--replace NAME]...` | Stores the factory's secrets that the owner creates at a provider, cert-manager's Cloudflare API token and the client of Forgejo's Cloudflare Access application, with where and how to create them: see below |
 | `technocomplex shell [CMD...]` | A shell in the toolbox, or CMD run in it, for debugging: the current directory is mounted read-write (at `/run/technocomplex/work` when it is under `/tmp`, the toolbox's own tmpfs), the kubeconfig read-only; a kubeconfig of Infisical that cannot be read is only a warning here |
 | `technocomplex help` | The usage |
 
@@ -318,11 +318,12 @@ once. Without a readable kubeconfig, only the GitHub tokens are written. It neve
 ### technocomplex secrets
 
 Stores the factory's secrets that the owner creates at a provider and types once, in the Infisical
-project of the platform store, with the owner's own Infisical login. Today one:
+project of the platform store, with the owner's own Infisical login:
 
 | Key | Use | Created at |
 | --- | --- | --- |
 | `CLOUDFLARE_DNS_API_TOKEN` | cert-manager's DNS-01 challenge for the Let's Encrypt certificates of the factory's host names ([certificates](certificates.md)) | `https://dash.cloudflare.com/profile/api-tokens`, Create Token, Custom token: Zone / DNS / Edit and Zone / Zone / Read, Zone Resources: Include / Specific zone / the instance's zone only |
+| `FORGEJO_SSO_CLIENT_ID`, `FORGEJO_SSO_CLIENT_SECRET` | The client of Forgejo's single sign-on through Cloudflare Access ([single sign-on](single-sign-on.md#forgejo)) | `https://one.dash.cloudflare.com/`, Access > Applications > Add an application > SaaS: OIDC, redirect URL `<ROOT_URL>/user/oauth2/cloudflare-access/callback`, scopes `openid`, `email`, `profile`, PKCE off, an Allow policy for the owner only |
 
 Before asking, it prints the page and the permissions, naming the zone of the instance's
 `values/cluster-issuers/values.yaml` (`cloudflare.dnsZones`). The token is typed (not shown; an
@@ -330,6 +331,11 @@ empty answer skips it), then checked with Cloudflare's API before anything is wr
 must be active, and must find that zone as cert-manager does (`GET /zones?name=<zone>`, which needs
 Zone / Zone / Read). It writes **only what is missing**: `--replace CLOUDFLARE` asks it again. It
 never prints a value. No copy goes to the password manager: Cloudflare issues a new token.
+
+For Forgejo, it prints the steps above with the redirect URL built from the instance's
+`values/forgejo/values.yaml` (`gitea.config.server.ROOT_URL`), then asks the client ID and the
+client secret, which are written together; an empty client ID skips both. `--replace FORGEJO_SSO`
+asks them again. No copy goes to the password manager: Cloudflare issues a new secret.
 
 These three commands run in the toolbox with `/tmp` (its `HOME`) on a tmpfs, so the session and every
 value stay in memory; the instance repository, the ai-factory clone and the kubeconfig are mounted

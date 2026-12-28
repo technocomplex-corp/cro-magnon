@@ -1,0 +1,36 @@
+# Single sign-on of Forgejo through Cloudflare Access (docs/single-sign-on.md), layered on top of
+# values.yaml when the instance sets `applications.forgejo.sso: true`: an OAuth2 authentication
+# source, which the chart's configure-gitea init container adds, or updates, at each start
+# (`forgejo admin auth add-oauth`; Forgejo's API cannot manage authentication sources). Its client
+# and discovery URL come from the Secret forgejo-oidc (charts/sso). Redirect URL of the Cloudflare
+# Access application: https://<forge host>/user/oauth2/cloudflare-access/callback, from
+# `gitea.config.server.ROOT_URL`, which the instance sets.
+#
+# Registration stays off (values.yaml): a new identity creates no account. At the first login,
+# Forgejo asks to link it to an existing account, with that account's password; afterwards, the
+# link is the login. The local admin keeps its password login for break-glass
+# (docs/single-sign-on.md#break-glass).
+#
+# Turning `sso` off removes the Secret, not the source, which stays in Forgejo's database with
+# its client: delete it as well (docs/single-sign-on.md#turn-it-off).
+
+# The chart passes the discovery URL to the init container's shell, which expands the variable.
+# Both settings below are lists: an instance that sets `deployment.env` or `gitea.oauth` in its own
+# values replaces them, and must repeat these entries.
+deployment:
+  env:
+    - name: FORGEJO_SSO_DISCOVERY_URL
+      valueFrom:
+        secretKeyRef:
+          name: forgejo-oidc
+          key: discoveryURL
+
+gitea:
+  oauth:
+    - name: cloudflare-access
+      provider: openidConnect
+      # Keys `key` (client ID) and `secret` (client secret).
+      existingSecret: forgejo-oidc
+      autoDiscoverUrl: "${FORGEJO_SSO_DISCOVERY_URL}"
+      # Comma-separated: two scopes, on top of openid.
+      scopes: email,profile

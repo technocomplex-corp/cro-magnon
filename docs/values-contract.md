@@ -37,7 +37,8 @@ Every Application rendered by [`apps/`](../apps/) is a multi-source Application:
 | --- | --- |
 | The component's chart | Official chart (`chart`) or in-house chart of this repository (`path`) |
 | [`charts/component-secrets`](../charts/component-secrets/) | The component's ExternalSecrets, from `values/<name>/external-secrets.yaml` then `<infra.valuesDir>/<name>/external-secrets.yaml` (only when `externalSecrets.enabled` and the component is marked `externalSecrets: true`, see [secrets.md](secrets.md#for-a-factory-component)) |
-| This repository, ref `$factory` | Default values: `values/<name>/values.yaml` |
+| [`charts/sso`](../charts/sso/) | The tool's single sign-on Secret (only with `applications.<name>.sso`, see [single-sign-on.md](single-sign-on.md)) |
+| This repository, ref `$factory` | Default values: `values/<name>/values.yaml`, then `values/<name>/sso.yaml` with `applications.<name>.sso` |
 | The infra repository, ref `$infra` | Instance values: `<infra.valuesDir>/<name>/values.yaml` (only when `infra.enabled`) |
 
 Value files apply in that order, so instance values override the defaults. Missing value
@@ -113,6 +114,9 @@ Set as Helm parameters on the root application, as above. See
 | `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it ([certificates](certificates.md)) | Optional, to turn a component on or off |
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
 | `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, the forge's) | Optional, `false` to keep one component on its SOPS Secret |
+| `sso.cloudflareAccess.teamDomain` | Empty | With single sign-on: the Cloudflare Zero Trust team domain, `<team>.cloudflareaccess.com` ([single sign-on](single-sign-on.md)) |
+| `sso.store` | `platform` | Optional: the ClusterSecretStore of the tools' single sign-on clients |
+| `applications.<name>.sso` | `false` (only `forgejo` supports it) | Optional, `true` once the tool's client is in the store ([single sign-on](single-sign-on.md#forgejo)) |
 | `applications.<name>.pruneOnDisable` | `true` for the stateless and job-only components listed in [turn a component off](#turn-a-component-off) | Optional; `false` to keep a component's resources when it is turned off |
 | `project` | `default` | Optional |
 

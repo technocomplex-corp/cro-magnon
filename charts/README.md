@@ -9,6 +9,7 @@ dashboards and scrape targets of [`factory-monitoring`](factory-monitoring/), se
 [`cluster-issuers`](cluster-issuers/), see [docs/certificates.md](../docs/certificates.md), and the forge's [`buildkit`](buildkit/),
 [`forgejo-runner`](forgejo-runner/), [`forge-backup`](forge-backup/) and
 [`forge-config`](forge-config/), see
-[docs/forge.md](../docs/forge.md)). Third-party tools use their official charts with
+[docs/forge.md](../docs/forge.md), and the single sign-on Secret of a tool, [`sso`](sso/), see
+[docs/single-sign-on.md](../docs/single-sign-on.md)). Third-party tools use their official charts with
 values from [`values/`](../values/); there is no single umbrella chart, so each component is
 deployed and upgraded on its own.

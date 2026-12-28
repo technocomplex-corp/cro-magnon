@@ -12,7 +12,8 @@ are in the product specification ([Forge](product-spec.md#forge),
 Until `factory.yaml` exists (step 3), the package is deployed by the current app of apps
 ([apps/](../apps/)): one Application per component, **all off by default**, with their defaults
 in [`values/`](../values/) and their secrets from the secret store through External Secrets.
-Forgejo keeps a local admin login until single sign-on (step 4).
+Forgejo keeps its local admin login, for break-glass once single sign-on through Cloudflare
+Access is on ([single-sign-on.md](single-sign-on.md#forgejo), off by default).
 
 | Application | Chart | Namespace (Pod Security) | Wave | What it runs |
 | --- | --- | --- | --- | --- |

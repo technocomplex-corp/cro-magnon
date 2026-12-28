@@ -144,6 +144,28 @@ grep -qx 'https://api.cloudflare.com/client/v4/zones?name=example.com' "$work/cu
 [ -s "$store/CLOUDFLARE_DNS_API_TOKEN" ] || fail "the token was not written with a subdomain"
 printf 'cloudflare:\n  dnsZones: [example.com]\n' >"$work/instance/values/cluster-issuers/values.yaml"
 
+# 5c. Forgejo's client: a bad client ID, then the pair, written together, never printed.
+printf '%s\n' short-id | run >"$work/out" 2>&1 || { cat "$work/out"; fail "a bad client ID stopped the run"; }
+grep -q 'not a Cloudflare Access client ID' "$work/out" || fail "bad client ID: $(cat "$work/out")"
+[ ! -e "$store/FORGEJO_SSO_CLIENT_ID" ] || fail "a bad client ID was written"
+# A bad client ID keeps the Cloudflare token typed before it.
+rm "$store/CLOUDFLARE_DNS_API_TOKEN"
+printf '%s\n' cf-good-token-0123 short-id | run >"$work/out" 2>&1 || { cat "$work/out"; fail "token then bad ID failed"; }
+[ -s "$store/CLOUDFLARE_DNS_API_TOKEN" ] || fail "a bad client ID dropped the Cloudflare token"
+[ ! -e "$store/FORGEJO_SSO_CLIENT_ID" ] || fail "a bad client ID was written with the token"
+printf '%s\n' forgejo-client-id-0123456789 forgejo-client-secret-xyz | run >"$work/out" 2>&1 \
+  || { cat "$work/out"; fail "Forgejo's client was not written"; }
+[ "$(cat "$store/FORGEJO_SSO_CLIENT_ID")" = forgejo-client-id-0123456789 ] || fail "the client ID written differs"
+[ "$(cat "$store/FORGEJO_SSO_CLIENT_SECRET")" = forgejo-client-secret-xyz ] || fail "the client secret written differs"
+grep -q 'Written to the Infisical project platform-test (prod): FORGEJO_SSO_CLIENT_ID FORGEJO_SSO_CLIENT_SECRET' "$work/out" \
+  || fail "$(cat "$work/out")"
+not_printed forgejo-client-secret-xyz "$work/out"
+# Half a pair is asked again, and both are written.
+rm "$store/FORGEJO_SSO_CLIENT_SECRET"
+printf '%s\n' forgejo-client-id-0123456789 forgejo-client-secret-2 | run >"$work/out" 2>&1 \
+  || { cat "$work/out"; fail "half a pair was not completed"; }
+[ "$(cat "$store/FORGEJO_SSO_CLIENT_SECRET")" = forgejo-client-secret-2 ] || fail "half a pair: the secret differs"
+
 # 6. Again: nothing asked, nothing written, Cloudflare not called.
 : >"$work/curl.log"
 run </dev/null >"$work/out" 2>&1 || { cat "$work/out"; fail "second run failed"; }
@@ -155,10 +177,16 @@ if printf '%s\n' bad-token-xyz | run --replace CLOUDFLARE >"$work/out" 2>&1; the
 [ "$(cat "$store/CLOUDFLARE_DNS_API_TOKEN")" = cf-good-token-0123 ] || fail "a refused replacement changed the store"
 printf '%s\n' cf-good-token-0123 | run --replace CLOUDFLARE >"$work/out" 2>&1 || { cat "$work/out"; fail "replace failed"; }
 grep -q 'Written to' "$work/out" || fail "replace: $(cat "$work/out")"
+# --replace FORGEJO_SSO asks the pair again, and only it.
+printf '%s\n' forgejo-client-id-new-0123456 forgejo-client-secret-new | run --replace FORGEJO_SSO >"$work/out" 2>&1 \
+  || { cat "$work/out"; fail "replace FORGEJO_SSO failed"; }
+[ "$(cat "$store/FORGEJO_SSO_CLIENT_ID")" = forgejo-client-id-new-0123456 ] || fail "--replace FORGEJO_SSO kept the old ID"
+[ "$(cat "$store/FORGEJO_SSO_CLIENT_SECRET")" = forgejo-client-secret-new ] || fail "--replace FORGEJO_SSO kept the old secret"
+[ "$(cat "$store/CLOUDFLARE_DNS_API_TOKEN")" = cf-good-token-0123 ] || fail "--replace FORGEJO_SSO changed the Cloudflare token"
 
 # 8. Arguments and settings.
 if run --replace NOPE </dev/null >"$work/out" 2>&1; then fail "--replace NOPE accepted"; fi
-grep -q -- '--replace takes CLOUDFLARE' "$work/out" || fail "$(cat "$work/out")"
+grep -q -- '--replace takes CLOUDFLARE or FORGEJO_SSO' "$work/out" || fail "$(cat "$work/out")"
 if run --bogus </dev/null >"$work/out" 2>&1; then fail "--bogus accepted"; fi
 grep -q 'usage: technocomplex secrets' "$work/out" || fail "$(cat "$work/out")"
 printf 'cloudflare:\n  dnsZones: ["bad zone"]\n' >"$work/instance/values/cluster-issuers/values.yaml"

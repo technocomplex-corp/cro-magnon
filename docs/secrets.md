@@ -173,6 +173,7 @@ Components that can take their Secret from the store:
 
 | Component | Secret | Keys, and default names in the store `platform` |
 | --- | --- | --- |
+| `forgejo` (with `applications.forgejo.sso`) | `forgejo-oidc`, from [`charts/sso`](../charts/sso/) | `key`, `secret` and `discoveryURL`, built from `FORGEJO_SSO_CLIENT_ID` and `FORGEJO_SSO_CLIENT_SECRET` ([single sign-on](single-sign-on.md#forgejo)) |
 | `grafana-mcp` | `grafana-mcp` | `grafana-token`: `GRAFANA_MCP_GRAFANA_TOKEN`; `server-token`: `GRAFANA_MCP_SERVER_TOKEN` ([monitoring](monitoring.md#turn-it-on-in-an-instance)) |
 | `cluster-issuers` | `cloudflare-dns-api-token` (namespace `cert-manager`) | `api-token`: `CLOUDFLARE_DNS_API_TOKEN` ([certificates](certificates.md#turn-it-on-in-an-instance)) |
 

@@ -31,6 +31,19 @@ infra:
 externalSecrets:
   enabled: false
 
+# Single sign-on of the factory's tools through Cloudflare Access, used directly as the OIDC
+# provider of each tool, with one Cloudflare Access application of type SaaS (OIDC) per tool (see
+# docs/single-sign-on.md). Off by default. An instance turns it on per tool with
+# `applications.<name>.sso: true`, once the tool's client ID and secret are in its secret store
+# (`technocomplex secrets`): the tool then gets `values/<name>/sso.yaml` on top of its defaults,
+# and its Secret from charts/sso. It needs External Secrets and the team domain below.
+sso:
+  cloudflareAccess:
+    # The instance's Cloudflare Zero Trust team domain, for example example.cloudflareaccess.com.
+    teamDomain: ""
+  # The ClusterSecretStore that holds the tools' clients.
+  store: platform
+
 # pruneOnDisable (per application, default false): adds Argo CD's resources finalizer to the
 # Application, so that turning it off (`enabled: false`), which deletes the Application, also
 # deletes what it deployed. Without it, the resources keep running and the owner deletes them by
@@ -39,6 +52,9 @@ externalSecrets:
 # volume (forgejo, monitoring) nor on a foundation (argocd, storage, ingress, External Secrets
 # and its stores). See docs/values-contract.md#turn-a-component-off; test/bootstrap/render.sh
 # checks the list below.
+#
+# sso (per application, default false; only on the tools that have a `values/<name>/sso.yaml`,
+# forgejo today): single sign-on of the tool, see `sso` above.
 #
 # One entry per component. The key is the Application name; it is also the directory of
 # the component's default values in this repository (`values/<name>/values.yaml`) and in
@@ -208,6 +224,8 @@ applications:
   forgejo:
     enabled: false
     externalSecrets: true
+    # Single sign-on through Cloudflare Access (values/forgejo/sso.yaml).
+    sso: false
     syncWave: 0
     namespace: forgejo
     namespaceLabels:

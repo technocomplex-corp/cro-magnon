@@ -86,12 +86,14 @@ Commands:
                        out the backup's keys (FORGE_BACKUP_*), as forge init does.
   forge-secrets --show Show the values to copy into KeePass, once, then clear the screen.
   secrets [--replace NAME]...
-                       Store the factory's secrets that you create at a provider: today the
-                       Cloudflare API token of cert-manager (CLOUDFLARE_DNS_API_TOKEN), in the
-                       Infisical project of the platform store, with your own Infisical login.
-                       Prints the page and the permissions to create it, asks it (not shown, Enter
-                       skips it), checks it with Cloudflare's API, then writes it. Asks only what is
-                       missing: --replace CLOUDFLARE asks it again. Never prints a value.
+                       Store the factory's secrets that you create at a provider, in the Infisical
+                       project of the platform store, with your own Infisical login: the Cloudflare
+                       API token of cert-manager (CLOUDFLARE_DNS_API_TOKEN), checked with
+                       Cloudflare's API, and the client of Forgejo's Cloudflare Access application
+                       (FORGEJO_SSO_CLIENT_ID and _SECRET). Prints where and how to create each,
+                       asks it (not shown, Enter skips it), then writes it. Asks only what is
+                       missing: --replace CLOUDFLARE or FORGEJO_SSO asks one again. Never prints a
+                       value.
   forge-accounts [--github-only] [--replace NAME]...
                        Issue the forge tokens of Dev, Ops and Renovate (accounts created by the
                        forge-config package) and write them to Infisical (the projects of the
