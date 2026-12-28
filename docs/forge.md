@@ -423,7 +423,9 @@ says `runs-on: host`. A job container reaches the daemon's socket when it runs a
 UID or GID 1000, the group the socket belongs to. Job containers are not privileged
 (`container.privileged: false`), and a workflow cannot bind-mount paths of the daemon's container
 (`valid_volumes` is empty). A `docker` job installs what its image lacks with the image's package
-manager (`apt-get update && apt-get install -y ...`, as root, without `sudo`).
+manager, as root, without `sudo`: the factory's checks call `scripts/ci/runner-tools.sh`, which
+first points apt at the Debian mirrors over https (the image has ca-certificates), so that a
+network that drops port 80 to the mirror does not break them.
 
 **Mounting the workspace in a nested container** (`docker run -v "$PWD:/w"`): the daemon resolves
 the path on its own filesystem, not in the job's container.

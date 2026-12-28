@@ -41,9 +41,14 @@ ARG YQ_VERSION=v4.55.1
 # renovate: datasource=github-releases depName=Infisical/cli
 ARG INFISICAL_VERSION=v0.45.14
 
-# Packages of the pinned Debian base image; the image digest fixes their versions.
+# Packages of the pinned Debian base image; the image digest fixes their versions. From the
+# Debian mirrors over https, not the image's http: a network that drops port 80 to the mirror's
+# address must not break the build (#116); the base image has ca-certificates.
 # hadolint ignore=DL3008
-RUN apt-get update \
+RUN sed -i -E 's#http://(deb|security)\.debian\.org/#https://\1.debian.org/#g' \
+      /etc/apt/sources.list.d/debian.sources \
+ && ! grep -qE '^URIs: *http://' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git openssl \
  && rm -rf /var/lib/apt/lists/*
 

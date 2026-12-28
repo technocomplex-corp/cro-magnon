@@ -6,7 +6,8 @@
 # UID 1000 on a read-only root filesystem: the downloads go to ~/.local/bin there).
 #
 # Usage: scripts/ci/runner-tools.sh TOOL...
-#   Debian packages: shellcheck, python3, pipx, jq, openssl, docker (the client and buildx)
+#   Debian packages: shellcheck, python3, pipx, jq, openssl, docker (the client and buildx),
+#     from the Debian mirrors over https
 #   checked downloads: yq (mikefarah/yq v4), kubectl, helm
 #
 # Every download is checked against its pinned checksum. Versions paired with a checksum are
@@ -25,7 +26,11 @@ HELM_SHA256=6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
 
 packages=() downloads=()
 for tool in "$@"; do
-  if command -v "$tool" >/dev/null 2>&1; then continue; fi
+  # docker: the client alone is not enough, the checks build with buildx.
+  if command -v "$tool" >/dev/null 2>&1 \
+    && { [ "$tool" != docker ] || docker buildx version >/dev/null 2>&1; }; then
+    continue
+  fi
   case $tool in
     shellcheck | python3 | pipx | jq | openssl) packages+=("$tool") ;;
     docker) packages+=(docker-cli docker-buildx) ;;
@@ -41,6 +46,20 @@ if [ "${#packages[@]}" -gt 0 ]; then
   if [ "$(id -u)" != 0 ] && [ "${#as_root[@]}" = 0 ]; then
     echo "error: ${packages[*]} missing, and no root to install them (use runs-on: docker)" >&2
     exit 1
+  fi
+  # The Debian mirrors over https, not the image's http: a network that drops port 80 to the
+  # mirror's address must not break the checks (#116). The job image (node:*-trixie) has
+  # ca-certificates; without them apt could not check the mirror's certificate.
+  sources=()
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    if [ -f "$file" ] && grep -qE 'http://(deb|security)\.debian\.org/' "$file"; then sources+=("$file"); fi
+  done
+  if [ "${#sources[@]}" -gt 0 ]; then
+    if [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+      echo "error: no CA certificates (/etc/ssl/certs/ca-certificates.crt) for apt over https: use a job image with ca-certificates" >&2
+      exit 1
+    fi
+    "${as_root[@]}" sed -i -E 's#http://(deb|security)\.debian\.org/#https://\1.debian.org/#g' "${sources[@]}"
   fi
   export DEBIAN_FRONTEND=noninteractive
   "${as_root[@]}" apt-get update -qq

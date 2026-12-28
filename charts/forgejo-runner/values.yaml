@@ -41,7 +41,7 @@ runnerImage:
 toolsImage:
   repository: ghcr.io/technocomplex-corp/forge-runner-tools
   # Keep in sync with images/forge-runner/VERSION (checked by test/forge/check.sh).
-  tag: 0.1.1
+  tag: 0.1.2
 
 # How runner pods start (docs/forge.md#actions-runner).
 #   keda    two tiers, with KEDA:
