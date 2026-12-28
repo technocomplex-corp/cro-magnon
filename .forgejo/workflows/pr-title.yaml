@@ -64,6 +64,19 @@ jobs:
       - name: Lint the pull request title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
+        shell: bash
         run: |
-          printf '%s\n' "$PR_TITLE" | "$PRESET_DIR/node_modules/.bin/commitlint" \
+          # Forgejo marks a pull request as a draft, and blocks its merge, while its title starts
+          # with `WIP:` or `[WIP]` (WORK_IN_PROGRESS_PREFIXES, any case). The prefix goes before
+          # the merge, so it is stripped here and the rest is linted.
+          title=$PR_TITLE
+          shopt -s nocasematch
+          for prefix in 'WIP:' '[WIP]'; do
+            if [[ $title == "$prefix"* ]]; then
+              title=${title:${#prefix}}
+              title=${title#"${title%%[![:space:]]*}"}
+              break
+            fi
+          done
+          printf '%s\n' "$title" | "$PRESET_DIR/node_modules/.bin/commitlint" \
             --config "$PRESET_DIR/index.js" --verbose
