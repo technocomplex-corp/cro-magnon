@@ -6,6 +6,11 @@
 # hand together with its checksum, and with a new VERSION. Renovate updates the base image.
 # linux/amd64 only (the nodes' architecture), see docs/forge.md#image-builds.
 
+# Debian's CA certificates, only for the first apt run below: the slim base image has none, and
+# apt reaches the Debian mirrors over https (#116). Mounted for that run, never copied into the
+# image, which installs the ca-certificates package itself.
+FROM gcr.io/distroless/static-debian13:latest@sha256:4c2cd1dee442c9a99924a378c7c126fac8fef14771579ef567c3f2bdd7a5122a AS debian-ca
+
 # Node 26: the semantic-release preset needs it (presets/semantic-release/package.json).
 FROM docker.io/library/node:26.15.1-trixie-slim
 
@@ -28,8 +33,13 @@ ARG CRANE_SHA256=0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends \
+# From the Debian mirrors over https, not the image's http: a network that drops port 80 to the
+# mirror's address must not break the build (#116).
+RUN --mount=type=bind,from=debian-ca,source=/etc/ssl/certs/ca-certificates.crt,target=/tmp/debian-ca.crt \
+  sed -i -E 's#http://(deb|security)\.debian\.org/#https://\1.debian.org/#g' \
+    /etc/apt/sources.list.d/debian.sources \
+  && apt-get -o Acquire::https::CAInfo=/tmp/debian-ca.crt update \
+  && apt-get -o Acquire::https::CAInfo=/tmp/debian-ca.crt install -y --no-install-recommends \
     bash ca-certificates curl git jq openssh-client python3 shellcheck tar xz-utils \
   && rm -rf /var/lib/apt/lists/*
 

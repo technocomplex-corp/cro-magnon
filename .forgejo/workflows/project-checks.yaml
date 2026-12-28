@@ -176,9 +176,15 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # The docker client and buildx, installed by the factory's runner-tools.sh (Debian packages
+      # over https), at the commit the project calls (outside the project's checkout).
       - name: Docker client
+        env:
+          FACTORY_REF: ${{ inputs.factory-ref }}
         run: |
-          apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends docker-cli docker-buildx >/dev/null
+          git init -q "$RUNNER_TEMP/factory"
+          git -C "$RUNNER_TEMP/factory" fetch -q --depth 1 "$FACTORY_URL" "$FACTORY_REF"
+          git -C "$RUNNER_TEMP/factory" checkout -q FETCH_HEAD
+          "$RUNNER_TEMP/factory/scripts/ci/runner-tools.sh" docker
       - name: Build
         run: docker buildx build --progress plain .
