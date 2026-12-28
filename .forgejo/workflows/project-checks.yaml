@@ -64,16 +64,21 @@ jobs:
         shell: bash
         run: |
           # Forgejo marks a pull request as a draft, and blocks its merge, while its title starts
-          # with `WIP:` or `[WIP]` (WORK_IN_PROGRESS_PREFIXES, any case). The prefix goes before
-          # the merge, so it is stripped here and the rest is linted.
+          # with `WIP:` or `[WIP]` (its default `[repository.pull-request]
+          # WORK_IN_PROGRESS_PREFIXES`, any case; keep both lists equal). The prefix goes before
+          # the merge, so it is stripped here, stacked ones too, and the rest is linted.
           title=$PR_TITLE
           shopt -s nocasematch
-          for prefix in 'WIP:' '[WIP]'; do
-            if [[ $title == "$prefix"* ]]; then
-              title=${title:${#prefix}}
-              title=${title#"${title%%[![:space:]]*}"}
-              break
-            fi
+          stripped=1
+          while [ -n "$stripped" ]; do
+            stripped=''
+            for prefix in 'WIP:' '[WIP]'; do
+              if [[ $title == "$prefix"* ]]; then
+                title=${title:${#prefix}}
+                title=${title#"${title%%[![:space:]]*}"}
+                stripped=1
+              fi
+            done
           done
           printf '%s\n' "$title" | factory/presets/commitlint/node_modules/.bin/commitlint \
             --config factory/presets/commitlint/index.js --verbose

@@ -42,8 +42,8 @@ requests are not tied to an issue.
   `main`, so the title must follow Conventional Commits. The `pr-title` workflow checks it
   with the shared commitlint preset in [`presets/commitlint/`](presets/commitlint/).
 - A draft pull request on the forge starts its title with `WIP:` or `[WIP]` (any case): Forgejo
-  blocks its merge until the prefix is removed. The `pr-title` check strips that prefix and lints
-  the rest (`WIP: feat: add the runner` passes).
+  blocks its merge until the prefix is removed. The forge's `pr-title` check strips that prefix
+  and lints the rest (`WIP: feat: add the runner` passes).
 - One pull request per issue. Reference the issue in the description (`Closes #<issue>`).
 - Versions follow [SemVer 2.0.0](https://semver.org/) and are computed by semantic-release:
   `feat` gives a minor version, `fix` and `perf` a patch, `!` a major; `chore`, `docs`,
