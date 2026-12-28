@@ -17,16 +17,20 @@
 #   CACHE  the cache directory (default ~/.cache/factory-ci/npm)
 set -euo pipefail
 
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { echo "usage: $0 DIR [PREBUILT]" >&2; exit 2; }
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then echo "usage: $0 DIR [PREBUILT]" >&2; exit 2; fi
 dir=${1%/}
 prebuilt=${2:-}
 cache=${CACHE:-$HOME/.cache/factory-ci/npm}
 keep=${KEEP:-3}
 
-[ -f "$dir/package.json" ] && [ -f "$dir/package-lock.json" ] \
-  || { echo "$dir has no package.json and package-lock.json" >&2; exit 2; }
-[ ! -e "$dir/node_modules" ] && [ ! -L "$dir/node_modules" ] \
-  || { echo "$dir/node_modules exists already" >&2; exit 2; }
+if [ ! -f "$dir/package.json" ] || [ ! -f "$dir/package-lock.json" ]; then
+  echo "$dir has no package.json and package-lock.json" >&2
+  exit 2
+fi
+if [ -e "$dir/node_modules" ] || [ -L "$dir/node_modules" ]; then
+  echo "$dir/node_modules exists already" >&2
+  exit 2
+fi
 
 if [ -n "$prebuilt" ] && [ -d "$prebuilt/node_modules" ] \
   && cmp -s "$dir/package.json" "$prebuilt/package.json" \
