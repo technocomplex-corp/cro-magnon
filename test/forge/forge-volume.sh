@@ -115,8 +115,10 @@ ok "backup refuses while Forgejo runs or Argo CD syncs"
 
 running
 "$script" stop > /dev/null
-[ -z "$(cat "$work/state/sync-root")" ] && [ -z "$(cat "$work/state/sync-forgejo")" ] \
-  && [ "$(cat "$work/state/replicas")" = 0 ] || fail "stop left Forgejo or Argo CD's sync on"
+if [ -n "$(cat "$work/state/sync-root")" ] || [ -n "$(cat "$work/state/sync-forgejo")" ] \
+  || [ "$(cat "$work/state/replicas")" != 0 ]; then
+  fail "stop left Forgejo or Argo CD's sync on"
+fi
 [ "$(grep -n '^patch' "$work/state/log" | head -1 | grep -c 'root')" = 1 ] \
   || fail "stop must turn off the sync of root before forgejo's"
 [ "$(cat "$work/state/kept-root")" = '{"prune":false,"selfHeal":true}' ] \
@@ -141,7 +143,9 @@ echo '{"items": []}' > "$work/state/pods.json"
 ok "backup refuses while another running pod mounts the volume"
 
 "$script" backup "$work/copy.tar" > /dev/null
-[ -f "$work/copy.tar" ] && [ -f "$work/copy.tar.sha256" ] || fail "backup wrote no file or no checksum"
+if [ ! -f "$work/copy.tar" ] || [ ! -f "$work/copy.tar.sha256" ]; then
+  fail "backup wrote no file or no checksum"
+fi
 ! tar -tf "$work/copy.tar" | grep -q 'lost+found' || fail "the copy holds lost+found"
 if "$script" backup "$work/copy.tar" 2> /dev/null; then fail "backup overwrote an existing file"; fi
 ok "backup writes the copy and its checksum, without lost+found, and never overwrites"
@@ -169,8 +173,9 @@ ok "restore brings the volume back as it was, lost+found kept"
 
 "$script" start > /dev/null
 [ -n "$(cat "$work/state/sync-root")" ] || fail "start left the sync of root off"
-[ "$(cat "$work/state/sync-root")" = '{"prune":false,"selfHeal":true}' ] && [ -z "$(cat "$work/state/kept-root")" ] \
-  || fail "start did not put back root's own policy: $(cat "$work/state/sync-root")"
+if [ "$(cat "$work/state/sync-root")" != '{"prune":false,"selfHeal":true}' ] || [ -n "$(cat "$work/state/kept-root")" ]; then
+  fail "start did not put back root's own policy: $(cat "$work/state/sync-root")"
+fi
 "$script" start > /dev/null
 [ "$(cat "$work/state/sync-root")" = '{"prune":false,"selfHeal":true}' ] || fail "a second start changed root's policy"
 ok "start puts back root's own policy, once"
