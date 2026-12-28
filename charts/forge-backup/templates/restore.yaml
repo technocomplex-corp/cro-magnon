@@ -36,6 +36,9 @@ spec:
           securityContext: {{- include "forge-backup.podSecurityContext" . | nindent 12 }}
           initContainers:
             {{- include "forge-backup.fetchContainer" . | nindent 12 }}
+          # Forgejo writes its Git hooks in one place at each start (since Forgejo 16): nothing to
+          # write again in the repositories after the layout.
+          containers:
             - name: layout
               image: {{ include "forge-backup.image" .Values.images.python }}
               command: [python3, /scripts/restore_layout.py, /work/forgejo-dump.tar, /data, --replace]
@@ -64,19 +67,6 @@ spec:
                   mountPath: /work
                 - name: data
                   mountPath: /data
-          containers:
-            # Git hooks hold the path of the Forgejo binary: written again for this image.
-            - name: hooks
-              image: {{ include "forge-backup.image" .Values.forgejo.image }}
-              command: [/bin/bash, -ec, "mkdir -p /tmp/gitea && gitea admin regenerate hooks"]
-              env: {{- include "forge-backup.forgejoEnv" . | nindent 16 }}
-              securityContext: {{- include "forge-backup.containerSecurityContext" . | nindent 16 }}
-              resources: {{- toYaml .Values.resources | nindent 16 }}
-              volumeMounts:
-                - name: data
-                  mountPath: /data
-                - name: tmp
-                  mountPath: /tmp
           volumes:
             - name: data
               persistentVolumeClaim:
@@ -87,9 +77,6 @@ spec:
             - name: work
               emptyDir:
                 sizeLimit: {{ .Values.backup.sizeLimit }}
-            - name: tmp
-              emptyDir:
-                sizeLimit: 1Gi
 ---
 apiVersion: v1
 kind: ServiceAccount

@@ -17,7 +17,7 @@ Access is on ([single-sign-on.md](single-sign-on.md#forgejo), off by default).
 
 | Application | Chart | Namespace (Pod Security) | Wave | What it runs |
 | --- | --- | --- | --- | --- |
-| `forgejo` | Forgejo's official chart (OCI `code.forgejo.org/forgejo-helm/forgejo`) | `forgejo` (`restricted`) | 0 | Forgejo, rootless image, SQLite on one volume (`forgejo-data`), the container registry, Actions; a sidecar that registers the runner |
+| `forgejo` | Forgejo's official chart (OCI `code.forgejo.org/forgejo-helm/forgejo`), with Forgejo 17 ([upgrade](#upgrade)) | `forgejo` (`restricted`) | 0 | Forgejo, rootless image, SQLite on one volume (`forgejo-data`), the container registry, Actions; a sidecar that registers the runner |
 | `buildkit` | [`charts/buildkit`](../charts/buildkit/) | `buildkit` (`baseline`) | 0 | Rootless BuildKit, an optional image builder behind mutual TLS |
 | `keda` | KEDA's official chart (`kedacore/keda`) | `keda` (`restricted`) | -10 | KEDA, which starts a runner pod for each waiting CI job ([Actions runner](#actions-runner)) |
 | `forgejo-runner` | [`charts/forgejo-runner`](../charts/forgejo-runner/) | `forgejo-runner` (`privileged`) | 5 | The Actions runner, each pod with its own Docker daemon (Docker-in-Docker): warm runners for the checks, a fresh pod per job that reads a secret or publishes |
@@ -265,6 +265,38 @@ it (TriggerAuthentication); no runner pod mounts it, so a CI job cannot reach it
 With the `keda` Application on, `technocomplex forge init` issues it as soon as Forgejo runs,
 before it waits for the runner (`forge-accounts --runner-scaler-only`).
 
+### Job logs through the API
+
+Since Forgejo 16 the API serves the log of an Actions job, so an agent reads why a check failed
+without anyone pasting it. With the agent's token, against `https://<forge host>/api/v1`:
+
+```sh
+api() { curl -fsS -H "Authorization: token $FORGE_TOKEN" "https://forge.example.com/api/v1$1"; }
+repo=example-org/example-repo
+# 1. The runs of a commit (the head of the pull request), newest first; `status=failure` keeps the
+#    failed ones. Also `ref=refs/heads/<branch>`, `event`, `run_number`.
+api "/repos/$repo/actions/runs?head_sha=<sha>&status=failure" | jq '.workflow_runs[] | {id, title, status}'
+# 2. The jobs of a run, with their steps (`number`, `name`, `status`).
+api "/repos/$repo/actions/runs/<run id>/jobs" | jq '.[] | {id, name, status, steps}'
+# 3. The log of a job, plain text (the latest attempt; `attempt=N` for an earlier one).
+api "/repos/$repo/actions/jobs/<job id>/logs"
+#    Narrowed: one step, a substring (`qi=true`: case-insensitive), or one JSON object per line.
+api "/repos/$repo/actions/jobs/<job id>/logs?step=3"
+api "/repos/$repo/actions/jobs/<job id>/logs?q=error&qi=true"
+api "/repos/$repo/actions/jobs/<job id>/logs?format=ndjson"
+```
+
+`GET /repos/{owner}/{repo}/actions/jobs/{job_id}` gives one job and its steps, and
+`GET /repos/{owner}/{repo}/actions/runs/{run_id}/logs` a zip of every job's log. A plain log
+supports `Range:` (the end of a long log); `q` and `format=ndjson` do not.
+
+**What the account needs**: a token with `read:repository` (`write:repository` includes it) and
+read access to the repository's **Actions** unit through its team. Dev, Renovate and `release`
+have both (table above); **Ops has no Actions unit, so it cannot read logs**, nor list runs, on a
+private repository: giving it the unit is a change of its rights in `forge-config`, for the owner
+to decide. Rerunning a job (`POST .../actions/jobs/{job_id}/rerun`) needs write access to the
+Actions unit, which no agent has.
+
 ## Repositories move
 
 Step 9 of the migration, once the accounts and their tokens exist (step 8):
@@ -294,11 +326,12 @@ protections, which the accounts' CronJob applies to every repository, stops the 
    is left untouched; `--resync` imports it again only when the forge copy has nothing of its own (no
    branch head that GitHub lacks, no issue or pull request changed since the import), else keeps it.
 
-   **Forgejo 15's import fails when GitHub lists a multiple of 45 issues and pull requests**
+   **Before Forgejo 16, the import failed when GitHub listed a multiple of 45 issues and pull requests**
    (both count, open or closed): its GitHub migration reads them 45 at a time, reads the first page
    again after a full last one, and fails on a duplicate issue number (`UNIQUE constraint failed:
    issue.repo_id, issue.index`); Forgejo 16 fixes it
-   ([forgejo#13331](https://codeberg.org/forgejo/forgejo/pulls/13331)). The command sees it first
+   ([forgejo#13331](https://codeberg.org/forgejo/forgejo/pulls/13331)). On a forge older than 16
+   (it reads the version), the command sees it first
    and changes nothing on the forge, not even with `--resync`: open one more issue on GitHub
    (closed at once if it is not needed), then run again.
 2. **Replaces its GitHub rulesets**, before any push mirror exists, on a public mirror (on every
@@ -336,7 +369,7 @@ of their own, merged on the forge once the repository is there; Forgejo then ign
 `.github/workflows/`, and GitHub, which reads only `.github/workflows/`, runs nothing on the
 mirrors but what stays there (the installer test of `ai-factory` on macOS). Once a repository's
 checks are green on the forge, the instance adds it to `requiredChecks.repositories`
-(`values/forge-config/values.yaml`). Two limits of Forgejo 15 shape these workflows: a reusable
+(`values/forge-config/values.yaml`). Two limits of Forgejo (15, still in 17) shape these workflows: a reusable
 workflow of another repository is found only when that repository is public, and an Actions secret
 reaches every workflow run of a branch of the same repository.
 
@@ -628,6 +661,84 @@ Only while the optional `buildkit` Application is on. Checked on 2026-12-26 agai
   one of them fails, the fallback is the namespace `buildkit` at Pod Security `privileged` with
   `Unconfined` seccomp, still without a privileged pod, which needs the owner's decision.
 
+## Upgrade
+
+The `forgejo` Application runs **Forgejo 17** (`image.tag` in
+[`values/forgejo/values.yaml`](../values/forgejo/values.yaml)), ahead of the chart, whose
+`appVersion` follows Forgejo's LTS releases (15): the chart's README allows a newer tag, and its
+maintainers keep the chart on the LTS. The owner chose 17 on 2026-12-28 for the
+[job logs of the API](#job-logs-through-the-api), knowing that 17 is supported until 2027-01-28:
+the forge then follows 18, and 19, the next LTS (2027-04-15). The same version is pinned for the
+sidecar `register-runner` and in [`charts/forge-backup`](../charts/forge-backup/values.yaml)
+(`forgejo dump` must match the forge); `test/forge/check.sh` fails when they differ, and Renovate
+updates the latter two together, the first by hand in its pull request.
+
+**A new major cannot be undone**: Forgejo migrates its database at the first start, and refuses to
+start on a database of a newer version. Read the release notes of every major in between
+([Forgejo's upgrade guide](https://forgejo.org/docs/latest/admin/upgrade/)), and take a copy of
+the volume first: while `forge-backup` is off (no off-site bucket yet), nothing else would bring
+the forge back. [`scripts/forge/forge-volume.sh`](../scripts/forge/forge-volume.sh) takes a cold
+copy, Forgejo stopped: the whole volume `forgejo-data` (repositories, SQLite database, LFS,
+packages, `app.ini`) as a tar on the owner's machine, which the old version starts on again as is,
+with no import. It needs `kubectl` and `yq`, for example in the toolbox, which mounts the current
+directory, where the copy goes (it is as large as the volume):
+
+```sh
+cd <a directory with room for the volume>
+tc() { technocomplex shell /run/technocomplex/ai-factory/scripts/forge/forge-volume.sh "$@"; }
+```
+
+Each step can be tried first with `--dry-run`. The order:
+
+1. **Release**: the factory release that holds the new version is published (nothing changes on
+   the cluster yet: the instance pins the previous release).
+2. **Backup**: first, while Forgejo still runs, empty its queues, whose content the new version
+   may not read (Forgejo's upgrade guide; run it again with a longer `--timeout` if it times out):
+   `kubectl -n forgejo exec deploy/forgejo -c forgejo -- forgejo manager flush-queues`.
+   Then `tc stop` turns off the automatic sync of the Applications `root` (first: it would
+   turn the other back on) and `forgejo`, scales Forgejo to 0 and waits until its pod is gone; the
+   forge is down from here. Then `tc backup forgejo-<old version>.tar` copies the volume through a
+   helper pod (Forgejo's image, read-only mount, Pod Security `restricted`), checks that the tar
+   holds every entry of the volume and writes `forgejo-<old version>.tar.sha256`. Keep both off the
+   cluster until the new version has run for a while.
+3. **Instance pin bump**: merge the instance pull request that pins the root application to the
+   new release ([values contract](values-contract.md)). Then `tc start` turns the automatic sync of
+   `root` back on: it renders the new release, turns the sync of `forgejo` back on, and Forgejo
+   starts on the new version, which migrates the database (a few minutes on a small forge).
+4. **Checks**, before anyone uses the forge:
+   - the pod is Running and Ready, and its log ends without error:
+     `kubectl -n forgejo logs deploy/forgejo -c forgejo | grep -iE 'migrat|error|fatal'`;
+   - `kubectl -n forgejo exec deploy/forgejo -c forgejo -- forgejo doctor check --all --log-file /tmp/doctor.log`
+     reports no error (Forgejo's upgrade guide asks for it);
+   - `curl -fsS https://<forge host>/api/v1/version` gives the new version; `technocomplex status`:
+     every Application Synced and Healthy;
+   - in the web UI: sign in through single sign-on, and with the local admin's password; open a
+     repository, an issue, a pull request; the registry's packages are listed;
+   - `kubectl -n forgejo logs deploy/forgejo -c register-runner` says
+     `Runner forge-runner registered.`; a pull request's checks run and go
+     green; the [job log](#job-logs-through-the-api) of one of them reads through the API;
+   - a Job of `forge-config` succeeds (`kubectl -n forgejo create job --from=cronjob/forge-config
+     "forge-config-manual-$(date +%s)"`) and changes nothing;
+   - a push mirror syncs to GitHub (the repository's *Settings > Mirror settings*, or its last
+     update on GitHub).
+
+**If a check fails** and the forge cannot be fixed forward, go back to the copy, which loses
+everything done on the forge since step 2:
+
+1. `tc stop`;
+2. revert the instance pin to the previous release (instance pull request), so that Argo CD
+   deploys the old version again;
+3. `tc restore forgejo-<old version>.tar --confirm`: after checking the file against its
+   `.sha256`, a helper pod **empties the volume** (but `lost+found`), extracts the copy into it and
+   checks the number of entries;
+4. `tc start`, then the checks above, on the old version.
+
+From Forgejo 15 to 17, nothing else is needed: what the release notes of 16.0 and 17.0 change
+for this package is handled in the package itself (the restore Job no longer writes Git hooks,
+which Forgejo 16 keeps in one place). Two optional clean-ups of the upgrade guide are left out:
+the old per-repository Git hooks and `description` files (16), and the `pulls` directories of
+migrated repositories (17), which Forgejo no longer reads.
+
 ## Backup
 
 The CronJob `forge-backup` (namespace `forgejo`), daily at 02:17:
@@ -670,13 +781,15 @@ command drives it:
    `forgejo` Application first (and keep the root application from turning it back on, as
    `forge-rescue` does), then scale the Deployment to 0; on a new cluster, install it with
    replicas 0. Wait until its pod is gone;
-2. create a Job from `forge-restore` with `CONFIRM=restore-forge` in the `layout` init
+2. create a Job from `forge-restore` with `CONFIRM=restore-forge` in the `layout`
    container, and `SNAPSHOT=<id>` in the `fetch` init container to pick a snapshot other than the
    latest. The Job fetches the dump, checks it holds a database export and repositories, rebuilds
    the SQLite database from the export and checks it; only then, and only if no pod of Forgejo is
    live (it lists them with a service account limited to that), it **empties the volume
    `forgejo-data`**, lays the dump out on it, puts the database in place, checks again that
-   Forgejo did not start meanwhile, and writes the Git hooks again. With `DB_SOURCE=raw` it keeps
+   Forgejo did not start meanwhile. Nothing writes the Git hooks: since Forgejo 16 they live in
+   one place, which Forgejo writes at each start, and the repositories' own `hooks/` directories
+   are no longer read. With `DB_SOURCE=raw` it keeps
    the dump's database file instead, a fallback if the export does not import;
 3. start Forgejo with mirroring and Actions off (Helm override), reconcile with the GitHub
    mirrors, then return to the Application's values ([recovery](product-spec.md#recovery)).
@@ -686,7 +799,7 @@ Without the command, step 2 by hand:
 ```sh
 kubectl -n forgejo create job --from=cronjob/forge-restore forge-restore-manual \
   --dry-run=client -o yaml \
-  | yq '(.spec.template.spec.initContainers[] | select(.name == "layout") | .env[] | select(.name == "CONFIRM") | .value) = "restore-forge"' \
+  | yq '(.spec.template.spec.containers[] | select(.name == "layout") | .env[] | select(.name == "CONFIRM") | .value) = "restore-forge"' \
   | kubectl apply -f -
 ```
 
@@ -770,19 +883,25 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   the policies refuse a privileged pod, the runner's pod outside its namespace, a privileged runner
   container, a privileged sidecar of another image and a privileged janitor; checks that the
   namespace `forgejo-runner` is labelled `privileged` and the daemon is a native sidecar in every
-  tier, that pinned versions agree, lints the scripts, tests the restore layout on a synthetic
+  tier, that pinned versions agree (the Deployment, the sidecar and the backup run the same Forgejo
+  image), lints the scripts, tests the restore layout on a synthetic
   dump, the warm runners' janitor against a stub `docker`
   ([`test/forge/runner-janitor.sh`](../test/forge/runner-janitor.sh): old leftovers removed, those
   of a running job kept, a prune above the bound only while no container runs) and the CI's path
-  filter ([`test/ci/changed.sh`](../test/ci/changed.sh)), and generates BuildKit certificates;
+  filter ([`test/ci/changed.sh`](../test/ci/changed.sh)), and generates BuildKit certificates.
+  The helper pods of `forge-volume.sh` ([upgrade](#upgrade)) go through the same API rules and
+  policies, and [`test/forge/forge-volume.sh`](../test/forge/forge-volume.sh) runs the script
+  against a stub of kubectl: its refusals (Forgejo running, Argo CD's sync on, no `--confirm`, a
+  damaged copy), `--dry-run` changing nothing, and a copy that restores the volume as it was;
 - [`test/forge/accounts.sh`](../test/forge/accounts.sh): starts a throwaway Forgejo in a
   container (the package's image and `app.ini` settings), applies the rendered configuration of
   `forge-config`, issues every token with `forge-tokens.py` (the runner scaler's too: it reads the
   organization's CI queue and is refused a repository, a change and the admin API), and runs
   [`test/forge/accounts_test.py`](../test/forge/accounts_test.py): for each account, what it may
   do and what it is refused (Dev pushes its prefixes, opens a pull request, and is refused the
-  default branch, other branches, tags, merges, repositories and forks; Ops reads the code, opens
-  and comments on issues, and is refused every push, tag, pull request and fork; Renovate,
+  default branch, other branches, tags, merges, repositories and forks, and lists the Actions
+  runs; Ops reads the code, opens and comments on issues, and is refused every push, tag, pull
+  request, fork and the Actions runs; Renovate,
   `release`, Argo CD and the owner likewise), that the owner's approval and the required checks
   gate a merge and that a new push dismisses the approval, that a second run changes nothing, that
   a change by hand is undone, and that a new repository is not writable by an agent before it is

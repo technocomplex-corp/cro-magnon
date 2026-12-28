@@ -8,13 +8,14 @@
 #      Pod Security level of each namespace) with the Kyverno CLI, and checks that they refuse a
 #      privileged pod elsewhere and any other privileged container in the runner's namespace;
 #   4. checks that pinned versions agree (tools image, Forgejo image of the backup and sidecar);
-#   5. lints the scripts, tests the restore layout on a synthetic dump, the warm runners' janitor
-#      and the CI's path filter (scripts/ci/changed.sh);
+#   5. lints the scripts, tests the restore layout on a synthetic dump, the warm runners' janitor,
+#      the CI's path filter (scripts/ci/changed.sh) and the copy of Forgejo's volume
+#      (scripts/forge/forge-volume.sh) with a stub of kubectl;
 #   6. generates BuildKit certificates and checks them.
 # The permission tests of the accounts (test/forge/accounts.sh) need Docker and run apart.
 #
-# Requires: helm, yq (v4), kubeconform, kyverno, shellcheck, python3 (>= 3.12), openssl. Needs
-# network access to the chart repositories and to the CRD schema catalog.
+# Requires: helm, yq (v4), kubeconform, kyverno, shellcheck, python3 (>= 3.12), openssl, tar,
+# sha256sum. Needs network access to the chart repositories and to the CRD schema catalog.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -203,6 +204,13 @@ yq -e 'select(.kind == "ConfigMap" and .metadata.name == "forge-config") | .data
 # copies of documents already there).
 yq ea 'select(. != null)' "$out"/*.yaml > "$out/all.txt"
 mv "$out/all.txt" "$out/all.yaml"
+# The helper pods of scripts/forge/forge-volume.sh (the copy of Forgejo's volume before an
+# upgrade) are held to the same rules as the namespace's other pods.
+for mode in backup restore; do
+  printf -- '---\n'
+  # One name per mode: both are in the same set of resources here.
+  "$root/scripts/forge/forge-volume.sh" manifest "$mode" | yq ".metadata.name += \"-$mode\""
+done >> "$out/all.yaml"
 
 echo "==> Kubernetes API rules"
 # shellcheck source=test/lib/kubeconform-args.sh
@@ -265,15 +273,22 @@ echo "==> Pinned versions agree"
 tools_tag="$(yq '.toolsImage.tag' "$root/charts/forgejo-runner/values.yaml")"
 [[ "$tools_tag" == "$(cat "$root/images/forge-runner/VERSION")" ]] \
   || fail "charts/forgejo-runner toolsImage.tag ($tools_tag) differs from images/forge-runner/VERSION"
-forgejo_chart="$(yq '.applications.forgejo.chart.version' "$root/apps/values.yaml")"
-app_version="$(helm show chart oci://code.forgejo.org/forgejo-helm/forgejo --version "$forgejo_chart" 2>/dev/null | yq '.appVersion')"
+# The forgejo Application runs the image tag of its values, ahead of the chart's appVersion (an
+# LTS release): the rendered Deployment, the backup's image and the sidecar must all run it.
+forgejo_tag="$(yq '.image.tag' "$root/values/forgejo/values.yaml")"
+[[ "$forgejo_tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rootless$ ]] \
+  || fail "values/forgejo/values.yaml image.tag ($forgejo_tag) is not a pinned rootless version"
+deployed="$(yq 'select(.kind == "Deployment" and .metadata.name == "forgejo") | .spec.template.spec.containers[] | select(.name == "forgejo") | .image' \
+  "$out/forgejo.yaml")"
+[[ "$deployed" == "code.forgejo.org/forgejo/forgejo:$forgejo_tag" ]] \
+  || fail "the forgejo chart deploys $deployed, not Forgejo $forgejo_tag"
 for image in \
   "$(yq '.forgejo.image.tag' "$root/charts/forge-backup/values.yaml")" \
   "$(yq '.extraContainers[] | select(.name == "register-runner") | .image | sub(".*:", "")' "$root/values/forgejo/values.yaml")"; do
-  [[ "$image" == "$app_version-rootless" ]] \
-    || fail "Forgejo image $image differs from the forgejo chart's version ($app_version-rootless)"
+  [[ "$image" == "$forgejo_tag" ]] \
+    || fail "Forgejo image $image differs from the forgejo Application's ($forgejo_tag)"
 done
-echo "    tools image $tools_tag, Forgejo $app_version"
+echo "    tools image $tools_tag, Forgejo ${forgejo_tag%-rootless}"
 
 echo "==> Scripts"
 shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forge-backup/scripts/*.sh "$root"/charts/forgejo-runner/files/*.sh \
@@ -284,6 +299,7 @@ python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]
 python3 "$root/test/forge/restore_layout_test.py"
 bash "$root/test/forge/runner-janitor.sh"
 bash "$root/test/ci/changed.sh"
+"$root/test/forge/forge-volume.sh"
 
 echo "==> BuildKit certificates"
 "$root/scripts/forge/buildkit-certs.sh" "$out/certs" > /dev/null

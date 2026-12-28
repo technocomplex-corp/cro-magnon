@@ -12,11 +12,11 @@ forgejo:
   # Secret with the admin account (`username`, `password`), the same in the live forge and in
   # a restored copy.
   adminSecret: forgejo-admin
-  # Same version as the chart of the forgejo Application (its appVersion): `forgejo dump` and the
-  # restored copy must match the live forge.
+  # Same version as the Forgejo image of the forgejo Application (values/forgejo/values.yaml):
+  # `forgejo dump` and the restored copy must match the live forge.
   image:
     repository: code.forgejo.org/forgejo/forgejo
-    tag: 15.0.14-rootless
+    tag: 17.0.5-rootless
 
 images:
   restic:
