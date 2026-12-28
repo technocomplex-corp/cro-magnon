@@ -620,7 +620,7 @@ bit less secure, we are not a bank".
   owner, 2026-12-28): KEDA starts one runner pod per waiting job, up to a configurable cap (2 or
   3), and none while the queue is empty; each pod has its own daemon and takes one job, then
   exits (Forgejo's one-job mode), never a shared daemon nor a runner with several jobs at once
-  (a CronJob, one job at a time, stays as the fallback while KEDA is off), and the daemon's data and the runner's
+  (a CronJob, one job at a time, stays as the fallback), and the daemon's data and the runner's
   writable paths are `emptyDir` volumes, so nothing a job writes, pulls or builds (tools,
   credentials left in its home, images, containers) reaches the next job, the release job
   included. A job can take root on the node through the privileged daemon: accepted, since the

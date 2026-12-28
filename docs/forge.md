@@ -90,8 +90,8 @@ Step 7 of the migration. In this order:
 To turn a part of the forge off again, set its `enabled` parameter to `false`. `forge-backup`,
 `forge-config`, `forgejo-runner`, `buildkit` and `renovate` delete their resources when turned off;
 `forgejo` keeps its volume and everything else, and `keda` its CRDs (with them, the runner's
-ScaledJob) ([turn a component off](values-contract.md#turn-a-component-off)). Without `keda`, the
-runner falls back to its CronJob ([Actions runner](#actions-runner)).
+ScaledJob) ([turn a component off](values-contract.md#turn-a-component-off)), and KEDA keeps
+running: the runner goes back to its CronJob with `mode: cronJob` ([Actions runner](#actions-runner)).
 
 ## Secrets
 
@@ -409,18 +409,21 @@ chart never cuts a running job short (rollout `gradual`).
 | `cronJob` (fallback) | A CronJob, a pod every minute unless one runs (`concurrencyPolicy: Forbid`) | 1 | Nothing more |
 | `auto` (default) | `keda` once the cluster serves KEDA's API, `cronJob` before | | |
 
-So turning the `keda` Application on switches the runner, and turning it off switches it back
-(Argo CD gives Helm the cluster's API versions). The ExternalSecret of the scaler's token, too,
+So turning the `keda` Application on switches the runner (Argo CD gives Helm the cluster's API
+versions). Turning it off does not switch it back: KEDA keeps running, unmanaged, with its CRDs
+(no `pruneOnDisable`); the way back is `mode: cronJob`. The ExternalSecret of the scaler's token, too,
 exists only once the cluster serves KEDA's API (`requiresApi` of
 [`component-secrets`](../charts/component-secrets/values.yaml)). The switch deletes the CronJob,
 and with it a job it may be running: switch while CI is idle. In order:
 
 1. the scaler's token in the store, while the runner still runs its CronJob:
-   `technocomplex forge-accounts --runner-scaler-only` (or `technocomplex forge init` after step 3);
+   `technocomplex forge-accounts --runner-scaler-only` (`technocomplex forge init` issues it too,
+   but only once `keda` is on, so CI would stop until it runs);
 2. `keda.organization` in the instance's `forgejo-runner/values.yaml`;
 3. `applications.keda.enabled=true`.
 
-To stay on the CronJob with KEDA on, the instance sets `mode: cronJob` in its
+To stay on the CronJob, or go back to it, with KEDA in the cluster, the instance sets
+`mode: cronJob` in its
 `forgejo-runner/values.yaml` (and `forgejo-runner-scaler: null` in its
 `forgejo-runner/external-secrets.yaml`). The pod is the same in every mode.
 

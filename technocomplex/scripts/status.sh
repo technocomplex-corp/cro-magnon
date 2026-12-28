@@ -70,13 +70,17 @@ echo "Forge:        $line"
 # waiting job (the default), or the fallback CronJob one a minute; either way the pods are Jobs'.
 runner=$(k --namespace forgejo-runner get pods -o json 2>/dev/null \
   | yq -p json -oy '[.items[] | select(.status.phase == "Running")] | length' 2>/dev/null || echo 0)
-last_runner=$(k --namespace forgejo-runner get jobs.batch -o json 2>/dev/null \
-  | yq -p json -oy '[.items[] | select((.status.succeeded // 0) > 0) | .status.completionTime] | sort | .[-1] // ""' \
-    2>/dev/null || true)
+runner_jobs=$(k --namespace forgejo-runner get jobs.batch -o json 2>/dev/null || echo '{"items": []}')
+last_runner=$(yq -p json -oy '[.items[] | select((.status.succeeded // 0) > 0) | .status.completionTime] | sort | .[-1] // ""' \
+  <<<"$runner_jobs" 2>/dev/null || true)
+failed_runner=$(yq -p json -oy '[.items[] | select((.status.failed // 0) > 0)] | length' <<<"$runner_jobs" 2>/dev/null || echo 0)
 if [ "${runner:-0}" -gt 0 ]; then
   echo "Runner:       connected, $runner pod(s) waiting for a job or running one${last_runner:+ (last job ended $(age "$last_runner"))}"
 elif [ -n "$last_runner" ]; then
   echo "Runner:       no pod right now (one starts when a job waits); last job ended $(age "$last_runner")"
+elif [ "${failed_runner:-0}" -gt 0 ]; then
+  echo "Runner:       no pod right now, and $failed_runner runner Job(s) failed: kubectl -n forgejo-runner get jobs,pods"
+  attention=1
 else
   # Finished Jobs are deleted an hour after they end: an idle runner shows none.
   echo "Runner:       no pod right now (one starts when a job waits), no job ended within the last hour"

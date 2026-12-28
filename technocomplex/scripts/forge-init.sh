@@ -145,12 +145,12 @@ refresh_secrets() {
 refresh_secrets
 # With KEDA on, the runner's scaler reads the CI queue with a token of Forgejo's admin, which only a
 # running Forgejo can issue, and the runner's Application is not Healthy without it: Forgejo first,
-# then that token, then the rest. Not without KEDA, nor when the instance keeps the runner in its
-# fallback mode: neither needs the token.
+# then that token, then the rest. Not without KEDA (unless the instance sets `mode: keda`), nor
+# when the instance keeps the runner in its fallback mode: neither needs the token.
 mode=''
 [ ! -f "$instance/values/forgejo-runner/values.yaml" ] || mode=$(yq '.mode // ""' "$instance/values/forgejo-runner/values.yaml")
 keda=$(app_state keda) || { failed "the forge: cannot read the Applications" "check the cluster (technocomplex doctor), then run technocomplex forge init again"; finish; }
-if [ "$keda" != missing ] && [ "$mode" != cronJob ]; then
+if [ "$mode" = keda ] || { [ "$keda" != missing ] && [ "$mode" != cronJob ]; }; then
   wait_apps forgejo
   if ! bash "$scripts/forge-accounts.sh" "$instance" "$factory_clone" --runner-scaler-only; then
     failed "the forge: the runner scaler's token" "fix the error above, then run technocomplex forge init again"

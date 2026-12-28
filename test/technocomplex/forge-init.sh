@@ -161,6 +161,12 @@ set_apps "keda Synced Healthy" "forgejo Synced Healthy" "forgejo-runner Synced H
 : >"$work/calls"
 init || { cat "$out"; fail "forge init failed with the runner in cronJob mode"; }
 ! grep -q forge-accounts "$work/calls" || fail "the scaler's token was issued for the cronJob mode"
+echo "==> the runner in keda mode without the keda Application: its token all the same"
+printf 'mode: keda\n' >"$work/instance/values/forgejo-runner/values.yaml"
+set_apps "forgejo Synced Healthy" "forgejo-runner Synced Healthy"
+: >"$work/calls"
+init || { cat "$out"; fail "forge init failed with the runner in keda mode"; }
+grep -qx "forge-accounts $work/instance $clone --runner-scaler-only" "$work/calls" || fail "no scaler token for mode keda"
 rm -r "$work/instance/values/forgejo-runner"
 
 echo "==> BuildKit is optional: the forge is ready without it"
@@ -213,6 +219,10 @@ if status; then fail "status reported nothing to look at"; fi
 expect "1 not Synced and Healthy: buildkit (OutOfSync, Healthy)"
 expect "Runner:       no pod right now (one starts when a job waits); last job ended 30m ago"
 expect "Accounts:     off (no Application forge-config)"
+printf '{"items": [{"status": {"failed": 1}}]}\n' >"$cluster/runner-jobs.json"
+if status; then fail "status reported nothing to look at with failed runner Jobs"; fi
+expect "Runner:       no pod right now, and 1 runner Job(s) failed"
+rm "$cluster/runner-jobs.json"
 set_apps "argocd Synced Healthy"
 status || { cat "$out"; fail "status without a forge"; }
 expect "Forge:        off (no Application forgejo)"
