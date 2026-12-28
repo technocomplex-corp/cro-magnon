@@ -51,14 +51,15 @@
       "enabled": false
     },
     {
-      "description": "Forgejo's image is pinned in three places that must move together (checked by test/forge/check.sh): the sidecar of values/forgejo/values.yaml and charts/forge-backup, which Renovate updates in one pull request, and the image tag of values/forgejo/values.yaml, which it does not see and is bumped by hand in that pull request. A new major is an upgrade with a backup first (docs/forge.md#upgrade).",
+      "description": "Forgejo's image is pinned in three places that must move together (checked by test/forge/check.sh): the sidecar of values/forgejo/values.yaml and charts/forge-backup, which Renovate updates in one pull request, and the image tag of values/forgejo/values.yaml, which it does not see and is bumped by hand in that pull request. Not pinned by digest: the chart reads its tag as a plain version (it appends `-rootless` to a tag without that suffix), and the check compares the three tags as plain versions. A new major is an upgrade with a backup first (docs/forge.md#upgrade).",
       "matchDatasources": [
         "docker"
       ],
       "matchPackageNames": [
         "code.forgejo.org/forgejo/forgejo"
       ],
-      "groupName": "Forgejo"
+      "groupName": "Forgejo",
+      "pinDigests": false
     }
   ]
 }

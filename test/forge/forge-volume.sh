@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Test of scripts/forge/forge-volume.sh (docs/forge.md#upgrade) with a stub of kubectl: the cluster
 # is a few files, and `kubectl exec` runs the helper pod's command here, on a directory that stands
-# for the volume. Checks the refusals (Forgejo running, Argo CD's sync on, no --confirm, a file
-# that does not match its checksum), that --dry-run changes nothing, and that a backup restores the
-# volume as it was, lost+found left in place.
+# for the volume. Checks the refusals (Forgejo running, Argo CD's sync on, another pod on the
+# volume, no --confirm, a file that does not match its checksum), that --dry-run changes nothing,
+# that a backup restores the volume as it was, lost+found left in place, and that `start` puts back
+# the root application's own sync policy.
 #
 # Requires: bash, tar, sha256sum, yq (v4).
 set -euo pipefail
@@ -18,8 +19,8 @@ ok() { echo "    ok: $*"; }
 mkdir -p "$work/bin" "$work/state" "$work/data"
 cat > "$work/bin/kubectl" <<'STUB'
 #!/usr/bin/env bash
-# Stub of kubectl: state in $STUB_STATE (replicas, pods, sync-root, sync-forgejo), every call
-# logged to $STUB_STATE/log; `exec` runs the command with /data replaced by $STUB_DATA.
+# Stub of kubectl: state in $STUB_STATE (replicas, pods, pods.json, sync-<app>, kept-root), every
+# call logged to $STUB_STATE/log; `exec` runs the command with /data replaced by $STUB_DATA.
 set -euo pipefail
 args=()
 while [ "$#" -gt 0 ]; do
@@ -35,15 +36,23 @@ case $1 in
     case "$2 $3" in
       "deployment forgejo") cat "$STUB_STATE/replicas" ;;
       "pods --selector") cat "$STUB_STATE/pods" ;;
-      "applications.argoproj.io root") cat "$STUB_STATE/sync-root" ;;
-      "applications.argoproj.io forgejo") cat "$STUB_STATE/sync-forgejo" ;;
+      "pods -o") cat "$STUB_STATE/pods.json" ;;
+      "applications.argoproj.io "*)
+        case $5 in
+          json) KEPT="$(cat "$STUB_STATE/kept-$3" 2> /dev/null)" yq -n -o json \
+            '.metadata.annotations."technocomplex.io/forge-volume-automated" = strenv(KEPT) | del(.. | select(. == ""))' ;;
+          *) cat "$STUB_STATE/sync-$3" ;;
+        esac ;;
       *) echo "stub: unexpected get $*" >&2; exit 1 ;;
     esac ;;
   patch)
-    case $7 in
-      *'"automated":null'*) : > "$STUB_STATE/sync-$3" ;;
-      *) echo '{"prune":true,"selfHeal":true}' > "$STUB_STATE/sync-$3" ;;
-    esac ;;
+    patch=$7
+    if [ "$(yq -p json '.spec.syncPolicy | has("automated")' <<< "$patch")" = true ]; then
+      yq -p json -o json -I 0 '.spec.syncPolicy.automated // ""' <<< "$patch" | sed 's/^""$//' > "$STUB_STATE/sync-$3"
+    fi
+    if [ "$(yq -p json '.metadata.annotations // {} | has("technocomplex.io/forge-volume-automated")' <<< "$patch")" = true ]; then
+      yq -p json '.metadata.annotations."technocomplex.io/forge-volume-automated" // ""' <<< "$patch" > "$STUB_STATE/kept-$3"
+    fi ;;
   scale) echo 0 > "$STUB_STATE/replicas"; : > "$STUB_STATE/pods" ;;
   apply) cat > "$STUB_STATE/pod.yaml" ;;
   delete | wait) ;;
@@ -59,11 +68,14 @@ esac
 STUB
 chmod +x "$work/bin/kubectl"
 export PATH="$work/bin:$PATH" STUB_STATE="$work/state" STUB_DATA="$work/data"
+# The instance's root application prunes nothing: `start` must keep that.
 running() {
   echo 1 > "$work/state/replicas"
   echo pod/forgejo-0 > "$work/state/pods"
-  echo '{"prune":true,"selfHeal":true}' > "$work/state/sync-root"
+  echo '{"items": []}' > "$work/state/pods.json"
+  echo '{"prune":false,"selfHeal":true}' > "$work/state/sync-root"
   echo '{"prune":true,"selfHeal":true}' > "$work/state/sync-forgejo"
+  rm -f "$work/state/kept-root"
   : > "$work/state/log"
 }
 changes() { grep -cE '^(patch|scale|apply|delete|exec)' "$work/state/log" || true; }
@@ -75,9 +87,10 @@ echo db > "$work/data/gitea/forgejo.db"
 echo ini > "$work/data/gitea/conf/app.ini"
 echo obj > "$work/data/git/gitea-repositories/org/repo.git/objects/x"
 echo hidden > "$work/data/.ssh-key"
+chmod 0660 "$work/data/.ssh-key"
 ln -s gitea "$work/data/link"
 echo kept > "$work/data/lost+found/inode"
-listing() { (cd "$work/data" && find . | LC_ALL=C sort && cat gitea/forgejo.db .ssh-key && readlink link); }
+listing() { (cd "$work/data" && find . -printf '%p %m\n' | LC_ALL=C sort && cat gitea/forgejo.db .ssh-key && readlink link); }
 before="$(listing)"
 
 echo "==> forge-volume.sh"
@@ -106,7 +119,26 @@ running
   && [ "$(cat "$work/state/replicas")" = 0 ] || fail "stop left Forgejo or Argo CD's sync on"
 [ "$(grep -n '^patch' "$work/state/log" | head -1 | grep -c 'root')" = 1 ] \
   || fail "stop must turn off the sync of root before forgejo's"
-ok "stop: sync of root then forgejo off, Forgejo scaled to 0"
+[ "$(cat "$work/state/kept-root")" = '{"prune":false,"selfHeal":true}' ] \
+  || fail "stop did not keep root's policy: $(cat "$work/state/kept-root")"
+"$script" stop > /dev/null
+[ "$(cat "$work/state/kept-root")" = '{"prune":false,"selfHeal":true}' ] \
+  || fail "a second stop overwrote root's kept policy: $(cat "$work/state/kept-root")"
+ok "stop: sync of root (its policy kept) then forgejo off, Forgejo scaled to 0"
+
+# A backup Job of forge-backup still reads the volume.
+cat > "$work/state/pods.json" <<'JSON'
+{"items": [{"metadata": {"name": "forge-backup-1-x"}, "status": {"phase": "Running"},
+  "spec": {"volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "forgejo-data"}}]}},
+ {"metadata": {"name": "forge-backup-0-y"}, "status": {"phase": "Succeeded"},
+  "spec": {"volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": "forgejo-data"}}]}}]}
+JSON
+if "$script" backup "$work/copy.tar" 2> "$work/err"; then fail "backup ran while another pod mounts the volume"; fi
+if ! grep -q "forge-backup-1-x" "$work/err" || grep -q "forge-backup-0-y" "$work/err"; then
+  fail "backup refused for another reason, or named an ended pod: $(cat "$work/err")"
+fi
+echo '{"items": []}' > "$work/state/pods.json"
+ok "backup refuses while another running pod mounts the volume"
 
 "$script" backup "$work/copy.tar" > /dev/null
 [ -f "$work/copy.tar" ] && [ -f "$work/copy.tar.sha256" ] || fail "backup wrote no file or no checksum"
@@ -137,4 +169,9 @@ ok "restore brings the volume back as it was, lost+found kept"
 
 "$script" start > /dev/null
 [ -n "$(cat "$work/state/sync-root")" ] || fail "start left the sync of root off"
-ok "start turns the sync of root back on"
+[ "$(cat "$work/state/sync-root")" = '{"prune":false,"selfHeal":true}' ] && [ -z "$(cat "$work/state/kept-root")" ] \
+  || fail "start did not put back root's own policy: $(cat "$work/state/sync-root")"
+"$script" start > /dev/null
+[ "$(cat "$work/state/sync-root")" = '{"prune":false,"selfHeal":true}' ] || fail "a second start changed root's policy"
+ok "start puts back root's own policy, once"
+"$script" --help 2> /dev/null || fail "--help must exit 0"

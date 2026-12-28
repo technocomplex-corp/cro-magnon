@@ -700,11 +700,14 @@ Each step can be tried first with `--dry-run`. The order:
    forge is down from here. Then `tc backup forgejo-<old version>.tar` copies the volume through a
    helper pod (Forgejo's image, read-only mount, Pod Security `restricted`), checks that the tar
    holds every entry of the volume and writes `forgejo-<old version>.tar.sha256`. Keep both off the
-   cluster until the new version has run for a while.
+   cluster until the new version has run for a while. Both refuse while another pod mounts the
+   volume (a Job of `forge-backup`, once it is on). To give up here instead, `tc start`.
 3. **Instance pin bump**: merge the instance pull request that pins the root application to the
-   new release ([values contract](values-contract.md)). Then `tc start` turns the automatic sync of
-   `root` back on: it renders the new release, turns the sync of `forgejo` back on, and Forgejo
-   starts on the new version, which migrates the database (a few minutes on a small forge).
+   new release, and apply it as the instance does (`kubectl apply -k <infra>/bootstrap`,
+   [values contract](values-contract.md#root-application-patch)). Applying the root application
+   also turns its automatic sync back on (`tc start` does it otherwise, with the policy `tc stop`
+   kept): it renders the new release, turns the sync of `forgejo` back on, and Forgejo starts on
+   the new version, which migrates the database (a few minutes on a small forge).
 4. **Checks**, before anyone uses the forge:
    - the pod is Running and Ready, and its log ends without error:
      `kubectl -n forgejo logs deploy/forgejo -c forgejo | grep -iE 'migrat|error|fatal'`;
@@ -726,12 +729,14 @@ Each step can be tried first with `--dry-run`. The order:
 everything done on the forge since step 2:
 
 1. `tc stop`;
-2. revert the instance pin to the previous release (instance pull request), so that Argo CD
-   deploys the old version again;
-3. `tc restore forgejo-<old version>.tar --confirm`: after checking the file against its
+2. `tc restore forgejo-<old version>.tar --confirm`: after checking the file against its
    `.sha256`, a helper pod **empties the volume** (but `lost+found`), extracts the copy into it and
    checks the number of entries;
-4. `tc start`, then the checks above, on the old version.
+3. only then, revert the instance pin to the previous release (instance pull request) and apply it
+   (`kubectl apply -k <infra>/bootstrap`): that turns the automatic sync back on, and Argo CD
+   starts the old version on the restored volume. Applying it before the restore would start the
+   old version on the migrated database, and the restore would then refuse to run;
+4. the checks above, on the old version.
 
 From Forgejo 15 to 17, nothing else is needed: what the release notes of 16.0 and 17.0 change
 for this package is handled in the package itself (the restore Job no longer writes Git hooks,

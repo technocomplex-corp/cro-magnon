@@ -2,8 +2,8 @@
 # A cold copy of Forgejo's volume, for an upgrade that cannot be undone (docs/forge.md#upgrade):
 # Forgejo stopped, the whole volume `forgejo-data` (repositories, SQLite database, LFS, packages,
 # app.ini) streamed as a tar to the owner's machine, and put back as it was if the upgrade fails.
-# Unlike `forgejo dump`, it needs no import: the copy is the volume of the old version, byte for
-# byte, and the old version starts on it as before.
+# Unlike `forgejo dump`, it needs no import: the copy is the volume of the old version (contents,
+# modes and links; every file owned by Forgejo's UID), and the old version starts on it as before.
 #
 # Usage: forge-volume.sh stop    [--dry-run]
 #        forge-volume.sh backup  FILE [--dry-run]
@@ -12,16 +12,19 @@
 #        forge-volume.sh manifest (backup | restore)
 #
 #   stop      turns off the automatic sync of Argo CD's `root` and `forgejo` Applications (so that
-#             Argo CD does not start Forgejo again), scales the Deployment `forgejo` to 0 and waits
-#             until its pod is gone;
-#   backup    refuses unless Forgejo is stopped; starts a helper pod that mounts the volume
+#             Argo CD does not start Forgejo again), keeping root's own policy in an annotation,
+#             scales the Deployment `forgejo` to 0 and waits until its pod is gone;
+#   backup    refuses unless Forgejo is stopped and no other pod mounts the volume; starts a helper pod that mounts the volume
 #             read-only, streams it to FILE (a new file), checks that the tar holds as many entries
 #             as the volume, and writes FILE.sha256;
-#   restore   refuses unless Forgejo is stopped, --confirm is given and FILE matches FILE.sha256;
+#   restore   refuses unless Forgejo is stopped, no other pod mounts the volume, --confirm is given
+#             and FILE matches FILE.sha256;
 #             starts a helper pod that mounts the volume, EMPTIES IT, extracts FILE into it and
 #             checks the number of entries;
-#   start     turns the automatic sync of `root` back on: the root application turns the sync of
-#             `forgejo` back on, which starts Forgejo at the version of the instance's pin;
+#   start     puts back the automatic sync policy `stop` kept for `root`: the root application turns
+#             the sync of `forgejo` back on, which starts Forgejo at the version of the instance's
+#             pin. Applying the instance's root application (`kubectl apply -k <infra>/bootstrap`,
+#             as a pin change does) turns it back on as well;
 #   manifest  prints the helper pod (the tests check it against the forge's policies).
 #
 # --dry-run says what would be done and changes nothing (it reads the cluster, except for
@@ -42,9 +45,11 @@ claim=${FORGE_CLAIM:-forgejo-data}
 context=${TECHNOCOMPLEX_CONTEXT:-}
 pod=forge-volume-copy
 selector=app.kubernetes.io/name=forgejo,app.kubernetes.io/instance=forgejo
+# Where `stop` keeps the automatic sync policy of the root application, for `start`.
+kept=technocomplex.io/forge-volume-automated
 
 fail() { echo "error: $*" >&2; exit 1; }
-usage() { sed -n '8,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+usage() { sed -n '8,12p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
 k() { kubectl ${context:+--context "$context"} "$@"; }
 
 helper_image() {
@@ -111,7 +116,7 @@ for arg in "$@"; do
   case $arg in
     --dry-run) dry_run=1 ;;
     --confirm) confirm=1 ;;
-    -h | --help) usage ;;
+    -h | --help) usage 0 ;;
     -*) fail "unknown option $arg" ;;
     *) args+=("$arg") ;;
   esac
@@ -141,9 +146,21 @@ require_stopped() {
   [ -z "$(forgejo_pods)" ] || fail "a pod of Forgejo is still there: wait until it is gone"
   # Argo CD would start Forgejo again while the copy runs.
   for app in root forgejo; do
-    [ -z "$(k --namespace argocd get applications.argoproj.io "$app" -o jsonpath='{.spec.syncPolicy.automated}')" ] \
+    [ -z "$(automated "$app")" ] \
       || fail "the automatic sync of the Application $app is on: run \`$0 stop\` first"
   done
+  # Another pod on the volume (a backup Job of forge-backup, a forgotten helper) would read it
+  # while it is emptied, or write to it during the copy.
+  local others
+  others=$(k --namespace "$namespace" get pods -o json | CLAIM=$claim POD=$pod yq -p json -oy '.items[]
+    | select(.metadata.name != strenv(POD) and (.status.phase == "Pending" or .status.phase == "Running"))
+    | select([.spec.volumes[]? | .persistentVolumeClaim.claimName] | any_c(. == strenv(CLAIM)))
+    | .metadata.name')
+  [ -z "$others" ] || fail "other pods mount the volume $claim: $(echo "$others" | xargs); wait until they end"
+}
+
+automated() {
+  k --namespace argocd get applications.argoproj.io "$1" -o jsonpath='{.spec.syncPolicy.automated}'
 }
 
 start_helper() {
@@ -180,11 +197,15 @@ case $command in
 
   stop)
     [ "$#" = 0 ] || usage
-    # The root application first: with selfHeal, it would turn the sync of forgejo back on.
-    for app in root forgejo; do
-      run k --namespace argocd patch applications.argoproj.io "$app" --type merge \
-        --patch '{"spec":{"syncPolicy":{"automated":null}}}'
-    done
+    # The root application first: with selfHeal, it would turn the sync of forgejo back on. Its
+    # policy is kept for `start` (not overwritten when `stop` runs twice); forgejo's comes back
+    # from root, which renders it.
+    policy=$(automated root)
+    patch=$(POLICY=$policy KEPT=$kept yq -n -o json -I 0 '.spec.syncPolicy.automated = null
+      | with(select(strenv(POLICY) != ""); .metadata.annotations[strenv(KEPT)] = strenv(POLICY))')
+    run k --namespace argocd patch applications.argoproj.io root --type merge --patch "$patch"
+    run k --namespace argocd patch applications.argoproj.io forgejo --type merge \
+      --patch '{"spec":{"syncPolicy":{"automated":null}}}'
     run k --namespace "$namespace" scale deployment forgejo --replicas 0
     if [ "$dry_run" = 0 ]; then
       k --namespace "$namespace" wait --for=delete pod --selector "$selector" --timeout=300s >/dev/null 2>&1 || true
@@ -194,8 +215,23 @@ case $command in
 
   start)
     [ "$#" = 0 ] || usage
-    run k --namespace argocd patch applications.argoproj.io root --type merge \
-      --patch '{"spec":{"syncPolicy":{"automated":{"prune":true,"selfHeal":true}}}}'
+    policy=$(k --namespace argocd get applications.argoproj.io root -o json \
+      | KEPT=$kept yq -p json -oy '.metadata.annotations[strenv(KEPT)] // ""')
+    if [ -n "$(automated root)" ]; then
+      # Turned on already, by applying the instance's root application (a pin change).
+      [ -z "$policy" ] || run k --namespace argocd patch applications.argoproj.io root --type merge \
+        --patch "$(KEPT=$kept yq -n -o json -I 0 '.metadata.annotations[strenv(KEPT)] = null')"
+      echo "The automatic sync of root is already on."
+      exit 0
+    fi
+    if [ -z "$policy" ]; then
+      # bootstrap/root-app.yaml's policy, when `stop` kept none.
+      policy='{"prune":true,"selfHeal":true}'
+      echo "warning: no policy kept by \`$0 stop\` on root; using $policy" >&2
+    fi
+    patch=$(POLICY=$policy KEPT=$kept yq -n -o json -I 0 '.spec.syncPolicy.automated = (strenv(POLICY) | from_json)
+      | .metadata.annotations[strenv(KEPT)] = null')
+    run k --namespace argocd patch applications.argoproj.io root --type merge --patch "$patch"
     if [ "$dry_run" = 0 ]; then
       echo "The root application syncs again: it turns the sync of forgejo back on, which starts Forgejo."
       echo "Follow it with: kubectl -n $namespace get pods --selector $selector --watch"
@@ -241,7 +277,8 @@ case $command in
     start_helper restore
     echo "Emptying the volume $claim and extracting $file ($expected entries)..."
     in_helper sh -c "$top_level"'; [ "$#" = 0 ] || exec rm -rf -- "$@"'
-    k --namespace "$namespace" exec -i "$pod" -- tar -C /data -xf - < "$file"
+    # umask 0: the modes of the copy, not the helper's umask (as UID 1000, tar cannot restore owners).
+    k --namespace "$namespace" exec -i "$pod" -- sh -c 'umask 0 && exec tar -C /data -xf -' < "$file"
     got=$(volume_entries)
     [ "$got" = "$expected" ] || fail "the volume holds $got entries, $file $expected: the restore is incomplete"
     echo "Done: the volume $claim holds $file again. Pin the Forgejo version it was taken with, then \`$0 start\`." ;;
