@@ -3,7 +3,9 @@
 # and API and a stubbed Cloudflare API, outside the toolbox, with a test instance repository: the
 # Infisical stub keeps the project's secrets as files, one per key. Checks that the token is
 # checked with Cloudflare before it is written, that nothing existing is overwritten unless
-# replaced, and that no value is printed. Needs bash and yq.
+# replaced, that Traefik's default certificate is generated with the instance's names and its pin
+# printed, and that no value is printed nor passed on a command line. Needs bash, yq, openssl and
+# python3.
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -23,11 +25,13 @@ EOT
 printf 'cloudflare:\n  dnsZones: [example.com]\n' >"$work/instance/values/cluster-issuers/values.yaml"
 
 # The Infisical CLI: logged in; `export` prints the store as JSON; `secrets set K=@FILE...` writes
-# it after checking the target, and prints a masked table as the real CLI does.
+# it after checking the target, and prints a masked table as the real CLI does. Every call's
+# arguments are logged, to check that no value reaches a command line.
 cat >"$work/bin/infisical" <<EOT
 #!/usr/bin/env bash
 set -euo pipefail
 store=$store
+printf '%s\n' "\$*" >>"$work/infisical.log"
 case "\$1 \${2:-}" in
   'login status') exit 0 ;;
   'user get') echo fake.session.token ;;
@@ -166,6 +170,75 @@ printf '%s\n' forgejo-client-id-0123456789 forgejo-client-secret-2 | run >"$work
   || { cat "$work/out"; fail "half a pair was not completed"; }
 [ "$(cat "$store/FORGEJO_SSO_CLIENT_SECRET")" = forgejo-client-secret-2 ] || fail "half a pair: the secret differs"
 
+# 5d. Traefik's fixed default certificate (transitional). Declined (Enter): nothing generated.
+printf '\n' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "declining Traefik's certificate failed"; }
+grep -q "Nothing to write: .*, but Traefik's" "$work/out" || fail "decline: $(cat "$work/out")"
+if [ -e "$store/TRAEFIK_DEFAULT_TLS_CERT" ] || [ -e "$store/TRAEFIK_DEFAULT_TLS_KEY" ]; then fail "declined, but written"; fi
+# Its names come from the instance's values: Forgejo's address and Ingress, Grafana's, Argo CD's.
+mkdir -p "$work/instance/values/forgejo" "$work/instance/values/monitoring" "$work/instance/values/argocd"
+cat >"$work/instance/values/forgejo/values.yaml" <<'EOT'
+gitea:
+  config:
+    server: {ROOT_URL: "https://forge.example.com:8443/"}
+ingress:
+  hosts:
+    - host: forge.example.com
+    - host: Git.Example.com
+EOT
+printf 'grafana:\n  ingress:\n    hosts: [grafana.example.com]\n' >"$work/instance/values/monitoring/values.yaml"
+printf 'global:\n  domain: argocd.example.com\n' >"$work/instance/values/argocd/values.yaml"
+# A typed name that is neither a host name nor an address: nothing generated.
+printf '%s\n' y 'bad_name!' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "a bad name stopped the run"; }
+grep -q "not generated: 'bad_name!' is not a host name or an IP address" "$work/out" || fail "bad name: $(cat "$work/out")"
+[ ! -e "$store/TRAEFIK_DEFAULT_TLS_CERT" ] || fail "written with a bad name"
+for bad in 10.0.0.256 forge:8443 '::::'; do
+  printf '%s\n' y "$bad" | run >"$work/out" 2>&1 || { cat "$work/out"; fail "a bad address stopped the run"; }
+  grep -qF "not generated: '$bad' is not a host name or an IP address" "$work/out" || fail "bad address $bad: $(cat "$work/out")"
+done
+# Accepted, with a typed address and name: both keys written, the pin printed, the key never.
+: >"$work/infisical.log"
+printf '%s\n' y '10.0.0.5 extra.example.com' | run >"$work/out" 2>&1 || { cat "$work/out"; fail "Traefik's certificate was not generated"; }
+cert=$store/TRAEFIK_DEFAULT_TLS_CERT key=$store/TRAEFIK_DEFAULT_TLS_KEY
+if [ ! -s "$cert" ] || [ ! -s "$key" ]; then fail "Traefik's certificate or key was not written: $(keys)"; fi
+grep -q 'Written to the Infisical project platform-test (prod): TRAEFIK_DEFAULT_TLS_CERT TRAEFIK_DEFAULT_TLS_KEY' "$work/out" \
+  || fail "$(cat "$work/out")"
+sans=$(openssl x509 -in "$cert" -noout -ext subjectAltName | sed -n '2,$p' | xargs)
+[ "$sans" = 'DNS:forge.example.com, DNS:git.example.com, DNS:grafana.example.com, DNS:argocd.example.com, IP Address:10.0.0.5, DNS:extra.example.com' ] \
+  || fail "the certificate's names: $sans"
+openssl x509 -in "$cert" -noout -checkend $((9 * 365 * 86400)) >/dev/null || fail "the certificate expires within 9 years"
+[ "$(openssl x509 -in "$cert" -noout -pubkey)" = "$(openssl pkey -in "$key" -pubout)" ] || fail "the key does not match the certificate"
+pin="sha256//$(openssl x509 -in "$cert" -noout -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | openssl base64 -A)"
+grep -qF "pin $pin" "$work/out" || fail "the pin is not printed: $(cat "$work/out")"
+grep -q 'PRIVATE KEY' "$work/out" && fail "the private key was printed"
+not_printed "$(sed -n 2p "$key")" "$work/out"
+if grep -q -e 'BEGIN' -e "$(sed -n 2p "$key")" "$work/infisical.log"; then fail "a value reached Infisical's command line"; fi
+grep -q 'TRAEFIK_DEFAULT_TLS_KEY=@' "$work/infisical.log" || fail "the key was not written from a file"
+# Stored: nothing asked, the same pin printed again.
+run </dev/null >"$work/out" 2>&1 || { cat "$work/out"; fail "run with the certificate stored failed"; }
+grep -q 'Nothing to write' "$work/out" || fail "certificate stored: $(cat "$work/out")"
+grep -qF "pin $pin" "$work/out" || fail "the stored certificate's pin is not printed: $(cat "$work/out")"
+# --replace TRAEFIK_TLS generates a new one, with no question, from the values' names alone.
+printf '\n' | run --replace TRAEFIK_TLS >"$work/out" 2>&1 || { cat "$work/out"; fail "replace TRAEFIK_TLS failed"; }
+grep -q 'Written to .*TRAEFIK_DEFAULT_TLS_CERT TRAEFIK_DEFAULT_TLS_KEY' "$work/out" || fail "replace TRAEFIK_TLS: $(cat "$work/out")"
+grep -qF "pin $pin" "$work/out" && fail "--replace TRAEFIK_TLS kept the old key"
+openssl x509 -in "$cert" -noout -ext subjectAltName | grep -q 'IP Address' && fail "--replace TRAEFIK_TLS kept a typed name"
+# No name in the values and none typed: nothing generated.
+rm -r "$work/instance/values/forgejo" "$work/instance/values/monitoring" "$work/instance/values/argocd"
+cp "$cert" "$work/cert-before"
+printf '\n' | run --replace TRAEFIK_TLS >"$work/out" 2>&1 || { cat "$work/out"; fail "no name stopped the run"; }
+grep -q 'not generated: no host name or address' "$work/out" || fail "no name: $(cat "$work/out")"
+cmp -s "$cert" "$work/cert-before" || fail "a certificate without names replaced the stored one"
+# Half a pair, declined: a warning, and no pin of a certificate Traefik cannot serve.
+mv "$key" "$work/key-before"
+run </dev/null >"$work/out" 2>&1 || { cat "$work/out"; fail "half a pair stopped the run"; }
+grep -q 'has TRAEFIK_DEFAULT_TLS_CERT but not TRAEFIK_DEFAULT_TLS_KEY' "$work/out" || fail "half a pair: $(cat "$work/out")"
+grep -q 'pin sha256//' "$work/out" && fail "a pin was printed without its key"
+mv "$work/key-before" "$key"
+mv "$cert" "$work/cert-before"
+run </dev/null >"$work/out" 2>&1 || { cat "$work/out"; fail "half a pair stopped the run"; }
+grep -q 'has TRAEFIK_DEFAULT_TLS_KEY but not TRAEFIK_DEFAULT_TLS_CERT' "$work/out" || fail "half a pair: $(cat "$work/out")"
+mv "$work/cert-before" "$cert"
+
 # 6. Again: nothing asked, nothing written, Cloudflare not called.
 : >"$work/curl.log"
 run </dev/null >"$work/out" 2>&1 || { cat "$work/out"; fail "second run failed"; }
@@ -186,7 +259,7 @@ printf '%s\n' forgejo-client-id-new-0123456 forgejo-client-secret-new | run --re
 
 # 8. Arguments and settings.
 if run --replace NOPE </dev/null >"$work/out" 2>&1; then fail "--replace NOPE accepted"; fi
-grep -q -- '--replace takes CLOUDFLARE or FORGEJO_SSO' "$work/out" || fail "$(cat "$work/out")"
+grep -q -- '--replace takes CLOUDFLARE, FORGEJO_SSO or TRAEFIK_TLS' "$work/out" || fail "$(cat "$work/out")"
 if run --bogus </dev/null >"$work/out" 2>&1; then fail "--bogus accepted"; fi
 grep -q 'usage: technocomplex secrets' "$work/out" || fail "$(cat "$work/out")"
 printf 'cloudflare:\n  dnsZones: ["bad zone"]\n' >"$work/instance/values/cluster-issuers/values.yaml"

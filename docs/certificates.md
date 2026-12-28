@@ -16,6 +16,10 @@ node's address.
 Both are **off by default**: the instance turns them on once the token is in its secret store
 ([below](#turn-it-on-in-an-instance)).
 
+Until then, a transitional measure gives Traefik a [fixed default
+certificate](#fixed-default-certificate-transitional), kept in the secret store, for the clients
+that pin it.
+
 ## How a host gets its certificate
 
 ```mermaid
@@ -43,7 +47,9 @@ flowchart LR
    or be reached only through a tunnel.
 4. The certificate lands in the Secret named by the Ingress. Traefik serves it on its single
    HTTPS port (the node port of the instance, for example), chosen by the name the client asks
-   (SNI). A client that asks no name, or an unknown one, gets Traefik's self-signed default.
+   (SNI). A client that asks no name, or an unknown one, gets Traefik's default certificate:
+   self-signed, new at each start, unless the instance sets a [fixed
+   one](#fixed-default-certificate-transitional).
 5. cert-manager renews it 30 days before it expires (Let's Encrypt certificates last 90 days or
    less).
 
@@ -138,6 +144,66 @@ To turn it off again, set the two parameters to `false`. Neither has Argo CD's r
 finalizer: the CRDs, the issued certificates and their Secrets stay, and Traefik keeps serving the
 certificates until they expire ([turn a component off](values-contract.md#turn-a-component-off)).
 
+## Fixed default certificate (transitional)
+
+**Transitional** (**Decided**, owner, 2026-12-28): while Let's Encrypt stays off (the Cloudflare
+token it needs gives too much power for a transition period), Traefik serves a **fixed default
+certificate**, created once and kept in the secret store, instead of the self-signed one it
+generates at each start. A client that reaches the forge on its internal address can only trust it
+by pinning its key, and a new certificate at each Traefik restart would break the pin. It goes away
+when the clients that pin it are retired ([remove it](#remove-it)).
+
+| Application | Chart | Namespace | Wave | What it runs |
+| --- | --- | --- | --- | --- |
+| `traefik-default-certificate` | [`charts/traefik-default-certificate`](../charts/traefik-default-certificate/) | `traefik` | 5 | Traefik's TLSStore `default`, whose default certificate is the Secret `traefik-default-certificate`, and the ExternalSecret of that Secret |
+
+- **The certificate**: self-signed, ECDSA P-256, valid 10 years, for the instance's host names and
+  addresses. `technocomplex secrets` generates it on request and stores it in the platform store,
+  under `TRAEFIK_DEFAULT_TLS_CERT` and `TRAEFIK_DEFAULT_TLS_KEY`, with the owner's own Infisical
+  login ([factory command](factory-command.md#technocomplex-secrets)); the key goes from openssl to
+  the store through a file on the toolbox's tmpfs, never on a command line. It prints the pin of
+  the key, `sha256//<base64>`, the form curl's `--pinnedpubkey` takes; any later run prints it
+  again.
+- **In the cluster**: External Secrets copies both keys into the Secret
+  `traefik-default-certificate` (`tls.crt`, `tls.key`) in Traefik's namespace
+  ([`values/traefik-default-certificate/external-secrets.yaml`](../values/traefik-default-certificate/external-secrets.yaml)),
+  and the TLSStore `default` names it as Traefik's default certificate. Traefik serves it on every
+  route without a certificate of its own, and to a client that asks no name or an unknown one. A
+  restart of Traefik reads the same Secret: the pin holds. A route with its own certificate (from
+  cert-manager, later) is not changed.
+- **Off by default**: without the Application, nothing changes. The Traefik chart's own `tlsStore`
+  value must stay empty in the instance: Traefik reads only one TLSStore named `default`.
+
+### Turn it on
+
+1. **Generate and store it**: `technocomplex secrets`, answer `y` to Traefik's fixed default
+   certificate, check the names it takes from the instance's values, and type the other names or
+   IP addresses its clients use (the node's address, for example). Note the pin it prints.
+2. **The platform store**: its `conditions` (instance values of `secret-stores`) must list the
+   namespace `traefik`, or the ExternalSecret cannot read it. External Secrets must be on
+   (`externalSecrets.enabled=true`); without it, the instance provides the Secret
+   `traefik-default-certificate` (keys `tls.crt` and `tls.key`) itself.
+3. **Turn it on**: the Helm parameter `applications.traefik-default-certificate.enabled=true` on
+   the root application (see [values-contract.md](values-contract.md#root-application-patch)).
+4. **Check**: `kubectl -n traefik get externalsecret traefik-default-certificate` is ready, then
+   `curl --insecure --pinnedpubkey 'sha256//<pin>' --resolve <host>:<port>:<node address> https://<host>:<port>/`
+   answers; it still does after `kubectl -n traefik rollout restart deployment traefik`.
+5. **The clients**: each one pins the printed pin, instead of the previous one.
+
+A new certificate (lost key, new names, or near its expiry): `technocomplex secrets --replace
+TRAEFIK_TLS`. External Secrets reads it within the hour (or at once, see
+[secrets](secrets.md#failure-mode)), Traefik serves it as soon as the Secret changes, and every
+client must pin the new pin.
+
+### Remove it
+
+When no client pins it any more: set `applications.traefik-default-certificate.enabled=false`. The
+Application has Argo CD's resources finalizer: the TLSStore and the Secret are deleted, and Traefik
+goes back to its self-signed default, new at each start. Then delete the two keys
+`TRAEFIK_DEFAULT_TLS_CERT` and `TRAEFIK_DEFAULT_TLS_KEY` from the platform store, and, in a pull
+request of the factory, this section, the chart, its Application, its values, its step in
+`technocomplex secrets` and its tests.
+
 ## Failure modes
 
 - **The token is revoked or wrong**: existing certificates keep working until they expire;
@@ -151,6 +217,13 @@ certificates until they expire ([turn a component off](values-contract.md#turn-a
   a week per registered domain. Try a new host with `letsencrypt-staging` first.
 - **Let's Encrypt or Cloudflare is down**: nothing changes for the certificates already issued;
   renewal starts 30 days before expiry, which leaves time for retries.
+- **The fixed default certificate is missing from the store**: the ExternalSecret is not ready, so
+  the `traefik-default-certificate` Application is Degraded; Traefik serves its self-signed default
+  meanwhile, and a pinned client fails. The later sync waves of the root application (the agents,
+  wave 10) wait; it is in wave 5 so that the factory's tools do not. Store it (`technocomplex
+  secrets`).
+- **The fixed default certificate expires** (10 years): a client that only checks the pin keeps
+  working; one that also checks the dates fails. Generate a new one and give the clients its pin.
 
 ## Tests
 
@@ -166,11 +239,16 @@ Encrypt or Cloudflare):
   of the factory for its host; validates everything with kubeconform (strict) and
   [`test/lib/pod_rules.py`](../test/lib/pod_rules.py); applies Pod Security `restricted`
   ([`test/certificates/policies.yaml`](../test/certificates/policies.yaml)) to cert-manager's pods
-  with the Kyverno CLI, and checks that it refuses a privileged one.
-- [`test/bootstrap/render.sh`](../test/bootstrap/render.sh) renders the two Applications with every
-  other, and the ExternalSecret of `cluster-issuers`.
+  with the Kyverno CLI, and checks that it refuses a privileged one. For the [fixed default
+  certificate](#fixed-default-certificate-transitional): off by default, no Application and no
+  TLSStore from Traefik's own chart; on, its Application with its ExternalSecret source, the
+  TLSStore `default` in Traefik's namespace reading the Secret that the ExternalSecret creates from
+  `TRAEFIK_DEFAULT_TLS_CERT` and `TRAEFIK_DEFAULT_TLS_KEY`.
+- [`test/bootstrap/render.sh`](../test/bootstrap/render.sh) renders these Applications with every
+  other, and the ExternalSecrets of `cluster-issuers` and `traefik-default-certificate`.
 - [`test/technocomplex/secrets.sh`](../test/technocomplex/secrets.sh) tests `technocomplex secrets`
-  ([factory command](factory-command.md#test)).
+  ([factory command](factory-command.md#test)), with the generation of the fixed default
+  certificate: its names, its validity, its pin, and no key printed or on a command line.
 
 ```sh
 test/certificates/check.sh

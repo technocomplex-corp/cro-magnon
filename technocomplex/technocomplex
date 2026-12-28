@@ -92,8 +92,11 @@ Commands:
                        API token of cert-manager (CLOUDFLARE_DNS_API_TOKEN), checked with
                        Cloudflare's API, and the client of Forgejo's Cloudflare Access application
                        (FORGEJO_SSO_CLIENT_ID and _SECRET). Prints where and how to create each,
-                       asks it (not shown, Enter skips it), then writes it. Asks only what is
-                       missing: --replace CLOUDFLARE or FORGEJO_SSO asks one again. Never prints a
+                       asks it (not shown, Enter skips it), then writes it. Transitional: on
+                       request, generates Traefik's fixed default certificate
+                       (TRAEFIK_DEFAULT_TLS_CERT and _KEY) and prints the pin of its key. Asks
+                       only what is missing: --replace CLOUDFLARE or FORGEJO_SSO asks one again,
+                       --replace TRAEFIK_TLS generates a new certificate. Never prints a secret
                        value.
   forge-accounts [--github-only | --runner-scaler-only] [--replace NAME]...
                        Issue the forge tokens of Dev, Ops and Renovate (accounts created by the

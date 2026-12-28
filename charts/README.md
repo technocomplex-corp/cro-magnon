@@ -6,7 +6,8 @@ dashboards and scrape targets of [`factory-monitoring`](factory-monitoring/), se
 [docs/dashboards.md](../docs/dashboards.md), and the External Secrets configuration of
 [`secret-stores`](secret-stores/) and [`component-secrets`](component-secrets/), see
 [docs/secrets.md](../docs/secrets.md), the ClusterIssuers of cert-manager in
-[`cluster-issuers`](cluster-issuers/), see [docs/certificates.md](../docs/certificates.md), and the forge's [`buildkit`](buildkit/),
+[`cluster-issuers`](cluster-issuers/) and Traefik's transitional fixed default certificate in
+[`traefik-default-certificate`](traefik-default-certificate/), see [docs/certificates.md](../docs/certificates.md), and the forge's [`buildkit`](buildkit/),
 [`forgejo-runner`](forgejo-runner/), [`forge-backup`](forge-backup/) and
 [`forge-config`](forge-config/), see
 [docs/forge.md](../docs/forge.md), and the single sign-on Secret of a tool, [`sso`](sso/), see

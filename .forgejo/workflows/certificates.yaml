@@ -2,8 +2,8 @@ name: certificates
 
 # Checks of the certificates package (docs/certificates.md#tests): cert-manager and its
 # ClusterIssuers rendered and validated, the factory's Ingresses asking them for a certificate,
-# Pod Security `restricted` on cert-manager's pods. Nothing runs on a cluster, and nothing reaches
-# Let's Encrypt or Cloudflare.
+# Pod Security `restricted` on cert-manager's pods, and Traefik's fixed default certificate
+# (transitional). Nothing runs on a cluster, and nothing reaches Let's Encrypt or Cloudflare.
 
 on:
   pull_request:
@@ -11,8 +11,11 @@ on:
       - apps/**
       - charts/cluster-issuers/**
       - charts/component-secrets/**
+      - charts/traefik-default-certificate/**
       - values/cert-manager/**
       - values/cluster-issuers/**
+      - values/traefik/**
+      - values/traefik-default-certificate/**
       - values/argocd/**
       - values/forgejo/**
       - values/monitoring/**
@@ -26,8 +29,11 @@ on:
       - apps/**
       - charts/cluster-issuers/**
       - charts/component-secrets/**
+      - charts/traefik-default-certificate/**
       - values/cert-manager/**
       - values/cluster-issuers/**
+      - values/traefik/**
+      - values/traefik-default-certificate/**
       - values/argocd/**
       - values/forgejo/**
       - values/monitoring/**

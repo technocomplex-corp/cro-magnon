@@ -10,8 +10,9 @@
 #
 #   INSTANCE_DIR    the instance repository
 #   FACTORY_CLONE   the ai-factory clone of the command (unused today; same interface as forge-secrets)
-#   --replace NAME  ask NAME again even though it exists (CLOUDFLARE, FORGEJO_SSO). Without it, an
-#                   existing key is never overwritten and nothing is asked for it.
+#   --replace NAME  ask NAME again even though it exists (CLOUDFLARE, FORGEJO_SSO), or generate it
+#                   again (TRAEFIK_TLS). Without it, an existing key is never overwritten and
+#                   nothing is asked for it.
 #
 # What it writes, each key only when missing (or replaced):
 #   CLOUDFLARE_DNS_API_TOKEN  the Cloudflare API token of cert-manager's DNS-01 solver
@@ -21,12 +22,21 @@
 #   FORGEJO_SSO_CLIENT_ID,    the client of Forgejo's Cloudflare Access application of type SaaS
 #   FORGEJO_SSO_CLIENT_SECRET (OIDC), for its single sign-on (ai-factory docs/single-sign-on.md);
 #                             asked together, written together.
-# No value is ever printed.
+#   TRAEFIK_DEFAULT_TLS_CERT, transitional: Traefik's fixed default certificate and its private key
+#   TRAEFIK_DEFAULT_TLS_KEY   (ai-factory docs/certificates.md), generated here when the owner says
+#                             so: self-signed, ECDSA P-256, valid 10 years, for the host names of
+#                             the instance's values and the names or addresses typed. The key goes
+#                             from openssl to the store through a file on the tmpfs only. The pin of
+#                             its public key (sha256//..., not a secret) is printed, also on a
+#                             later run, for the clients that pin it.
+# No secret value is ever printed.
 #
 # The Infisical instance, project and environment come from the instance repository's
 # values/secret-stores/values.yaml (store platform); the DNS zone from its
 # values/cluster-issuers/values.yaml (cloudflare.dnsZones), when it lists one; Forgejo's address,
-# for its redirect URL, from its values/forgejo/values.yaml (gitea.config.server.ROOT_URL).
+# for its redirect URL, from its values/forgejo/values.yaml (gitea.config.server.ROOT_URL); the
+# names of Traefik's default certificate from the host names of its values/forgejo,
+# values/monitoring (Grafana) and values/argocd values.yaml.
 set -euo pipefail
 shopt -s inherit_errexit
 umask 077
@@ -53,7 +63,8 @@ $usage"; fi
       case $2 in
         CLOUDFLARE) replace+=(CLOUDFLARE_DNS_API_TOKEN) ;;
         FORGEJO_SSO) replace+=(FORGEJO_SSO_CLIENT_ID FORGEJO_SSO_CLIENT_SECRET) ;;
-        *) fail "--replace takes CLOUDFLARE or FORGEJO_SSO" ;;
+        TRAEFIK_TLS) replace+=(TRAEFIK_DEFAULT_TLS_CERT TRAEFIK_DEFAULT_TLS_KEY) ;;
+        *) fail "--replace takes CLOUDFLARE, FORGEJO_SSO or TRAEFIK_TLS" ;;
       esac
       shift 2 ;;
     *) fail "$usage" ;;
@@ -123,7 +134,8 @@ project_id=$(yq -p json -oy '.id // ""' "$work/project.json")
 [[ $project_id =~ ^[A-Za-z0-9-]+$ ]] || fail "no project ID for the slug $slug"
 target=(--domain "$domain" --projectId "$project_id" --env "$environment" --path /)
 
-# The keys of the project: only their names are used.
+# The keys of the project: only their names are used, and the value of TRAEFIK_DEFAULT_TLS_CERT
+# (a certificate, not a secret) to print its pin.
 read_project() {
   infisical export "${target[@]}" --silent --expand=false --include-imports=false --format json \
     >"$work/export.json" || fail "cannot read the Infisical project $slug (environment $environment)"
@@ -260,6 +272,97 @@ if in_list "$id_key" "${replace[@]}" || ! exists "$id_key" || ! exists "$secret_
   fi
 fi
 
+# Traefik's fixed default certificate (transitional, ai-factory docs/certificates.md): generated
+# here, when either key is missing and the owner says so, or when it is replaced.
+cert_key=TRAEFIK_DEFAULT_TLS_CERT tls_key=TRAEFIK_DEFAULT_TLS_KEY traefik_note='' traefik_names=()
+pin_of() { # CERT_FILE: the pin of its public key, as curl's --pinnedpubkey takes it
+  local hash
+  openssl x509 -in "$1" -noout -pubkey >"$work/pubkey.pem" 2>/dev/null || return 1
+  hash=$(openssl pkey -pubin -in "$work/pubkey.pem" -outform DER | openssl dgst -sha256 -binary | openssl base64 -A) \
+    || return 1
+  printf 'sha256//%s' "$hash"
+}
+add_name() { # NAME: a host name or an IP address, once; returns 1 when it is neither
+  local name=$1 entry
+  if [[ $name =~ ^[0-9.]+$ ]] || [[ $name == *:* ]]; then
+    # An address, checked as one (not a secret: on python3's command line).
+    python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1])' "$name" 2>/dev/null || return 1
+    entry="IP:$name"
+  elif [[ $name =~ ^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*$ ]]; then
+    entry="DNS:$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+  else
+    return 1
+  fi
+  in_list "$entry" ${traefik_names[@]+"${traefik_names[@]}"} || traefik_names+=("$entry")
+}
+traefik_generate='' traefik_declined=''
+if in_list "$cert_key" "${replace[@]}"; then
+  traefik_generate=1
+elif ! exists "$cert_key" || ! exists "$tls_key"; then
+  if [ -n "$tty" ]; then
+    printf '%s\n' '' "Transitional: Traefik's fixed default certificate. Traefik serves it on the routes without a" \
+      "certificate of their own, instead of a new self-signed one at each start, so that a client that pins" \
+      "its key (sha256//...) keeps working across restarts. Only for an instance whose clients pin it; it is" \
+      "turned on with applications.traefik-default-certificate.enabled=true once stored." >&2
+  fi
+  answer=''
+  [ -z "$tty" ] || printf '%s' "Generate it and store it now? [y/N] " >&2
+  IFS= read -r answer || true
+  case $answer in
+    y | Y | yes | YES) traefik_generate=1 ;;
+    *) traefik_declined=1 ;; # The question comes back on the next run.
+  esac
+fi
+if [ -n "$traefik_generate" ]; then
+  # Half a pair is generated again whole.
+  if exists "$cert_key" || exists "$tls_key"; then replace+=("$cert_key" "$tls_key"); fi
+  # Its names: the host names of the instance's values, then those typed.
+  values=$instance/values
+  if [ -f "$values/forgejo/values.yaml" ]; then
+    url=$(yq '.gitea.config.server.ROOT_URL // ""' "$values/forgejo/values.yaml")
+    if [[ $url =~ ^https?://([^/:]+) ]]; then add_name "${BASH_REMATCH[1]}" || true; fi
+    yq '(.ingress.hosts // [])[] | .host // ""' "$values/forgejo/values.yaml" >"$work/names"
+  fi
+  [ ! -f "$values/monitoring/values.yaml" ] \
+    || yq '(.grafana.ingress.hosts // [])[]' "$values/monitoring/values.yaml" >>"$work/names"
+  [ ! -f "$values/argocd/values.yaml" ] || yq '.global.domain // ""' "$values/argocd/values.yaml" >>"$work/names"
+  if [ -f "$work/names" ]; then
+    # A name of the values that is not one (a template, for example) is left out.
+    while IFS= read -r name; do [ -z "$name" ] || add_name "$name" || true; done <"$work/names"
+    rm -f "$work/names"
+  fi
+  if [ -n "$tty" ]; then
+    printf '%s\n' '' "Names of Traefik's default certificate, from the instance's values: ${traefik_names[*]:-none}" >&2
+    printf '%s' "Other host names or IP addresses its clients use (the node's address, for example), separated by spaces (Enter: none): " >&2
+  fi
+  line=''
+  IFS= read -r line || true
+  read -r -a typed <<<"$line"
+  for name in ${typed[@]+"${typed[@]}"}; do
+    if ! add_name "$name"; then
+      traefik_note="Traefik's fixed default certificate: not generated: '$name' is not a host name or an IP address."
+      break
+    fi
+  done
+  if [ -z "$traefik_note" ] && [ "${#traefik_names[@]}" -eq 0 ]; then
+    traefik_note="Traefik's fixed default certificate: not generated: no host name or address for it (none in the instance's values, none typed)."
+  fi
+  if [ -z "$traefik_note" ]; then
+    # The private key goes from openssl to a file on the tmpfs, never to a command line.
+    san=$(IFS=,; printf '%s' "${traefik_names[*]}")
+    if openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/values/$tls_key" 2>/dev/null \
+      && openssl req -x509 -new -key "$work/values/$tls_key" -out "$work/values/$cert_key" -days 3650 \
+      -subj /CN=traefik-default-certificate -addext "subjectAltName=$san" \
+      -addext basicConstraints=critical,CA:FALSE -addext keyUsage=critical,digitalSignature \
+      -addext extendedKeyUsage=serverAuth 2>/dev/null; then
+      new+=("$cert_key" "$tls_key")
+    else
+      rm -f "$work/values/$tls_key" "$work/values/$cert_key"
+      traefik_note="Traefik's fixed default certificate: not generated: openssl fails, with the names ${traefik_names[*]}."
+    fi
+  fi
+fi
+
 # --- Write ------------------------------------------------------------------------------------------
 
 if [ "${#new[@]}" -gt 0 ]; then
@@ -276,13 +379,45 @@ if [ "${#new[@]}" -gt 0 ]; then
   infisical secrets set "${args[@]}" "${target[@]}" --type shared --silent >/dev/null \
     || fail "writing to Infisical failed; run technocomplex secrets again (it asks only what is missing)"
   echo "Written to the Infisical project $slug ($environment): ${new[*]}"
-  echo "No copy in the password manager: the provider issues a new one. External Secrets reads it within the hour."
-elif [ "${#skipped[@]}" -eq 0 ] && [ -z "$forgejo_note" ]; then
+  if in_list "$cert_key" "${new[@]}"; then
+    echo "No copy in the password manager: a provider issues a new token, and technocomplex secrets --replace TRAEFIK_TLS"
+    echo "a new certificate (with a new pin). External Secrets reads it within the hour."
+  else
+    echo "No copy in the password manager: the provider issues a new one. External Secrets reads it within the hour."
+  fi
+elif [ "${#skipped[@]}" -eq 0 ] && [ -z "$forgejo_note" ] && [ -z "$traefik_note" ] && [ -n "$traefik_declined" ]; then
+  echo "Nothing to write: every key is already in the Infisical project $slug ($environment), but Traefik's"
+  echo "transitional default certificate, not asked for (only for an instance whose clients pin it)."
+  echo "To type one again: technocomplex secrets --replace CLOUDFLARE (or FORGEJO_SSO, TRAEFIK_TLS)"
+elif [ "${#skipped[@]}" -eq 0 ] && [ -z "$forgejo_note" ] && [ -z "$traefik_note" ]; then
   echo "Nothing to write: every key is already in the Infisical project $slug ($environment)."
-  echo "To type one again: technocomplex secrets --replace CLOUDFLARE (or FORGEJO_SSO)"
+  echo "To type one again: technocomplex secrets --replace CLOUDFLARE (or FORGEJO_SSO, TRAEFIK_TLS)"
+fi
+# The pin of Traefik's default certificate: the one just written, or the one in the store.
+traefik_cert=''
+if in_list "$cert_key" ${new[@]+"${new[@]}"}; then
+  traefik_cert=$work/values/$cert_key
+elif exists "$cert_key" && ! exists "$tls_key"; then
+  echo "warning: the store has $cert_key but not $tls_key: generate the pair again with technocomplex secrets --replace TRAEFIK_TLS" >&2
+elif exists "$tls_key" && ! exists "$cert_key"; then
+  echo "warning: the store has $tls_key but not $cert_key: generate the pair again with technocomplex secrets --replace TRAEFIK_TLS" >&2
+elif exists "$cert_key"; then
+  traefik_cert=$work/traefik-cert.pem
+  NAME=$cert_key yq -p json -oy '.[] | select(.key == strenv(NAME)) | .value' "$work/export.json" >"$traefik_cert"
+fi
+if [ -n "$traefik_cert" ]; then
+  if pin=$(pin_of "$traefik_cert"); then
+    echo "Traefik's default certificate (transitional): pin $pin"
+    echo "  names: $(openssl x509 -in "$traefik_cert" -noout -ext subjectAltName 2>/dev/null | sed -n '2,$p' | xargs)"
+    echo "  $(openssl x509 -in "$traefik_cert" -noout -enddate)"
+    echo "  A client pins it with, for example: curl --pinnedpubkey '$pin' ..."
+  else
+    echo "warning: $cert_key in the store is not a certificate: technocomplex secrets --replace TRAEFIK_TLS" >&2
+  fi
 fi
 rm -rf "$work/values"
 if [ "${#skipped[@]}" -gt 0 ]; then
   echo "Skipped: ${skipped[*]}. Run technocomplex secrets again once it exists."
 fi
 [ -z "$forgejo_note" ] || echo "$forgejo_note"
+[ -z "$traefik_note" ] || echo "$traefik_note"
