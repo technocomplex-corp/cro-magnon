@@ -875,10 +875,11 @@ The IDs: `backup-now.sh` prints one, `kubectl -n forgejo get snapshots.k8up.io` 
    - lays it out with [`restore_layout.py`](../scripts/forge/restore_layout.py): checks the dump is
      a whole tar with a database export, rebuilds the SQLite database from that export (the SQLite
      file the dump copied live may be torn), maps the dump onto the volume's layout. It also deletes
-     the Actions task rows whose task the dump lacks, and keeps `action_task`'s next id above every
-     task id the database names. `forgejo dump` reads each table on its own and leaves SQLite's
-     `sqlite_sequence` out, so a dump taken while CI creates a task may hold that task's steps
-     without the task. Kept, they would make every next task fail (`UNIQUE constraint failed:
+     the Actions rows whose run, task or step the dump lacks (a run's jobs; a task's steps, outputs
+     and step summaries), and keeps the next id of runs, jobs, tasks and steps above every id the
+     database names. `forgejo dump` reads each table on its own and leaves SQLite's
+     `sqlite_sequence` out, so a dump taken while CI creates a run or a task may hold its jobs or
+     steps without it. Kept, they would make every next task fail (`UNIQUE constraint failed:
      action_task_step.task_id, action_task_step.index`) and no runner could take a job. The log
      says `Deleted <n> rows of ...` when it removed some;
    - only then replaces the volume's content (`lost+found` kept) and checks the number of entries.

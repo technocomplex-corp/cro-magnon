@@ -245,7 +245,7 @@ echo "    the package's file: the same"
 echo "==> 4. A dump taken while CI creates a task"
 # The steps and output (and, from Forgejo 17, a step summary) of a task the export lacks, added to
 # the real export as a dump that read action_task before the task was created holds them.
-python3 - "$work/forgejo-forgejo.tar" "$work/busy.tar" "$root/scripts/forge" <<'PY'
+python3 -B - "$work/forgejo-forgejo.tar" "$work/busy.tar" "$root/scripts/forge" <<'PY'
 import io, sqlite3, sys, tarfile
 source, target, scripts = sys.argv[1:]
 sys.path.insert(0, scripts)
