@@ -82,6 +82,10 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [create]
+  # What K8up would back up: the service's pods and volumes, before the copy.
+  - apiGroups: [""]
+    resources: [pods, persistentvolumeclaims]
+    verbs: [list]
   - apiGroups: [k8up.io]
     resources: [schedules]
     resourceNames: [{{ $service }}]

@@ -8,4 +8,4 @@ description: >-
   app of apps adds it to an Application with `backup: true`, from the service's declaration
   values/<name>/backup.yaml (docs/backup.md).
 type: application
-version: 0.2.0
+version: 0.2.1
