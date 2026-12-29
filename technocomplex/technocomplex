@@ -110,6 +110,16 @@ Commands:
                        asks only these). Writes only what is missing: --replace NAME issues or asks
                        one again (dev, ops, renovate, runner-scaler, MIRROR, READ, RENOVATE_GITHUB).
                        Never prints a value.
+  rollback SERVICE [--dry-run | --confirm] [--without-copy] [--timeout SECONDS]
+                       Roll a stateful service (forgejo) back to the copy taken before its last
+                       upgrade, then to the version it ran: a copy of what it holds now first, Argo
+                       CD's automatic sync held (the instance's Application, root, the service's),
+                       the data put back, then the previous version synced. Refuses without a
+                       pre-upgrade copy, and says what is lost (everything stored since the copy).
+                       --dry-run shows it all and changes nothing. Run it in a directory with room
+                       for the snapshot. Then revert the version in Git, and:
+  rollback SERVICE --finish
+                       Give Argo CD's automatic sync back, once Git no longer holds the new version.
   shell [CMD...]       Open a shell in the toolbox, or run CMD in it (debugging). The current
                        directory is mounted read-write (at its own path, or at
                        /run/technocomplex/work when it is under /tmp), the kubeconfig read-only
@@ -539,6 +549,27 @@ cmd_status() {
   run_toolbox "${tb_opts[@]}" -- "$tb_env" "$run/ai-factory/technocomplex/scripts/status.sh"
 }
 
+# Roll a stateful service back to its copy taken before its last upgrade
+# (scripts/backup/rollback.sh, docs/backup.md#rollback). The current directory is mounted
+# read-write, as by shell: the service's restore writes the snapshot there.
+cmd_rollback() {
+  case ${1:-} in
+    -h | --help) usage; return 0 ;;
+  esac
+  [ "$#" -ge 1 ] || usage_error "rollback takes a service: technocomplex rollback SERVICE [--dry-run | --confirm]"
+  load_config
+  require_docker
+  kube_available || fail "cannot read the kubeconfig $kubeconfig"
+  toolbox_opts kube
+  local dir=$PWD
+  case $PWD in
+    /tmp | /tmp/*) dir=$run/work ;;
+  esac
+  run_toolbox --interactive "${tb_opts[@]}" \
+    --mount "type=bind,src=$PWD,dst=$dir" --workdir "$dir" \
+    -- "$tb_env" "$run/ai-factory/scripts/backup/rollback.sh" "$@"
+}
+
 # End the owner's Infisical session kept on this machine: revoked on the server when it can be
 # (the toolbox and Infisical reachable), its directory removed in any case.
 cmd_logout() {
@@ -575,7 +606,7 @@ report() {
 
 cmd_doctor() {
   [ "$#" -eq 0 ] || usage_error "doctor takes no arguments"
-  local docker_cmds="install, status, forge init, forge migrate, forge-secrets, forge-accounts, secrets, doctor (config and cluster checks), shell, logout"
+  local docker_cmds="install, status, forge init, forge migrate, forge-secrets, forge-accounts, secrets, rollback, doctor (config and cluster checks), shell, logout"
   local docker_ok=0 image_ok=0 out config_ok=0 repo found
   echo "Command: $cmd_dir/technocomplex"
 
@@ -807,6 +838,7 @@ case ${command:-help} in
       *) usage_error "forge takes init, migrate, secrets or accounts" ;;
     esac ;;
   status) cmd_status "$@" ;;
+  rollback) cmd_rollback "$@" ;;
   vm | cluster | check)
     echo "error: technocomplex manages the factory only: the cluster is created outside the factory
 (for the owner's installation, by the justfile of its cluster repository). Nothing was done." >&2

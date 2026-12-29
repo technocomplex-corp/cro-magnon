@@ -73,4 +73,17 @@ spec:
             summary: {{ `The last K8up {{ $labels.jobType }} of {{ $labels.namespace }}/{{ $labels.schedule }} failed` | quote }}
             description: >-
               {{ `The last {{ $labels.jobType }} job of the Schedule {{ $labels.schedule }} in namespace {{ $labels.namespace }} failed after its retries: read the logs of its pods (kubectl -n {{ $labels.namespace }} get jobs -l k8up.io/type={{ $labels.jobType }}). It clears once the next {{ $labels.jobType }} succeeds (docs/backup.md#alerts).` }}
+        # The copy before an upgrade failed (docs/backup.md#the-copy-before-an-upgrade): the PreSync
+        # hook of a service's Application, whose failure fails the sync, so that the new version is
+        # not applied and the running one keeps running. From kube-state-metrics' Job metrics: the
+        # failed Job stays until the next sync of the Application replaces it.
+        - alert: PreUpgradeCopyFailed
+          expr: max by (namespace, job_name) (kube_job_status_failed{job_name=~".+-pre-upgrade-copy"}) > 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: {{ `The copy before an upgrade in {{ $labels.namespace }} failed: the upgrade is not applied` | quote }}
+            description: >-
+              {{ `The pre-upgrade copy {{ $labels.job_name }} in namespace {{ $labels.namespace }} failed, so Argo CD did not apply the new version, and the running one keeps running. Read its log (kubectl -n {{ $labels.namespace }} logs job/{{ $labels.job_name }}), fix the cause (often the backup itself: K8upJobFailed), then sync the Application again (docs/backup.md#the-copy-before-an-upgrade).` }}
 {{- end }}

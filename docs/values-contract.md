@@ -38,7 +38,7 @@ Every Application rendered by [`apps/`](../apps/) is a multi-source Application:
 | The component's chart | Official chart (`chart`) or in-house chart of this repository (`path`) |
 | [`charts/component-secrets`](../charts/component-secrets/) | The component's ExternalSecrets, from `values/<name>/external-secrets.yaml` then `<infra.valuesDir>/<name>/external-secrets.yaml` (only when `externalSecrets.enabled` and the component is marked `externalSecrets: true`, see [secrets.md](secrets.md#for-a-factory-component)) |
 | [`charts/sso`](../charts/sso/) | The tool's single sign-on Secret (only with `applications.<name>.sso`, see [single-sign-on.md](single-sign-on.md)) |
-| [`charts/backup`](../charts/backup/) | The service's K8up backup: Schedule, PodConfig, repository ExternalSecret, from `values/<name>/backup.yaml` then `<infra.valuesDir>/<name>/backup.yaml` (only with `applications.<name>.backup`, see [backup.md](backup.md)) |
+| [`charts/backup`](../charts/backup/) | The service's K8up backup: Schedule, PodConfig, repository ExternalSecret, and its copy before an upgrade, from the service's own value files (as its chart reads them, for its version), then `values/<name>/backup.yaml` then `<infra.valuesDir>/<name>/backup.yaml` (only with `applications.<name>.backup`, see [backup.md](backup.md)) |
 | This repository, ref `$factory` | Default values: `values/<name>/values.yaml`, then `values/<name>/sso.yaml` with `applications.<name>.sso`, then `values/<name>/backup.yaml` with `applications.<name>.backup` |
 | The infra repository, ref `$infra` | Instance values: `<infra.valuesDir>/<name>/values.yaml` (only when `infra.enabled`) |
 

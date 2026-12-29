@@ -396,6 +396,7 @@ Subcommands (**Proposed**; the scope, the factory only, is **Decided**, owner, 2
 | `technocomplex status` | Health of the factory: Argo CD Applications, forge, mirrors, age of the last backup of each service, pinned and latest `ai-factory` versions |
 | `technocomplex upgrade` | Runs the steps of a new `ai-factory` version that Argo CD cannot do alone (a migration named in the release notes), after the pull request that moves the pin is merged; does nothing when the version has none. The version itself changes only through that pull request: a merged pull request is the deployment |
 | `technocomplex backup` | Starts a forge backup now and lists the last snapshots |
+| `technocomplex rollback <service>` | Puts back a stateful service's copy taken before its last upgrade, then its previous version, Argo CD's automatic sync held; `--dry-run`; refuses without that copy ([an upgrade that goes wrong](#recovery); **Decided**, owner, 2026-12-28, and implemented) |
 | `technocomplex restore-forge` | Restores the forge from a snapshot of its dump (the latest by default), then reconciles it with the GitHub mirror ([recovery](#recovery)); `--from-mirror` recreates the repositories from the GitHub mirror instead |
 | `technocomplex restore-test` | Runs the full restore drill on a throwaway cluster (`--full`, [restore test](#restore-test)) |
 | `technocomplex forge-rescue` | Brings a broken forge back from the GitHub mirrors while the cluster runs ([recovery](#recovery)) |
@@ -494,6 +495,19 @@ GitHub mirrors, read with a read-only GitHub token kept in the secret store for 
 and syncs it at the last revision under which the forge was healthy. Once the forge answers, the
 revert goes through a pull request as usual, and the Application returns to the forge and to
 automatic sync.
+
+**An upgrade that goes wrong** (**Decided**, owner, 2026-12-28, transformation 002; issues #112
+and #113): for every stateful factory service, the forge being only the first, an upgrade stays a
+merge. Before Argo CD applies a new version of the service, and only then (not at every sync), a
+copy of its data is taken automatically; if the copy fails, the upgrade is not applied, an alert
+fires and the running version keeps running. Going back is **not automatic**, since a restore
+erases what was written since the copy: the owner runs one command, `technocomplex rollback
+<service>`, which puts back the copy taken before the upgrade, then the previous version, with
+Argo CD's automatic sync held meanwhile (the instance's own Application included), with a dry run;
+it refuses without a pre-upgrade copy and says what is lost; the owner then reverts the version in
+Git. No end-to-end test in CI: render and unit tests, the command's tests with stubs, and a
+documented manual end-to-end test ([backup.md](backup.md#the-copy-before-an-upgrade),
+[rollback](backup.md#rollback)).
 
 What a recovery needs from outside the cluster (**Decided**, owner, 2026-12-23, following the
 [secret rule](#secrets)): Infisical reachable, and the cluster's Infisical machine identity

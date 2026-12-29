@@ -12,6 +12,7 @@ on:
       - technocomplex/**
       - test/technocomplex/**
       - scripts/forge/**
+      - scripts/backup/rollback.sh
       - apps/**
       - bootstrap/root-app.yaml
       - .forgejo/workflows/technocomplex.yaml
@@ -22,6 +23,7 @@ on:
       - technocomplex/**
       - test/technocomplex/**
       - scripts/forge/**
+      - scripts/backup/rollback.sh
       - apps/**
       - bootstrap/root-app.yaml
       - .forgejo/workflows/technocomplex.yaml

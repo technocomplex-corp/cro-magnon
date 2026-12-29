@@ -191,3 +191,34 @@ tests:
                 The last prune job of the Schedule forge in namespace forgejo failed after its retries:
                 read the logs of its pods (kubectl -n forgejo get jobs -l k8up.io/type=prune). It clears
                 once the next prune succeeds (docs/backup.md#alerts).
+
+  # The copy before an upgrade fails: the failed hook Job fires the alert (after `for`, 1 m) until
+  # the next sync replaces it with one that succeeds; another Job's failure, or a successful copy,
+  # fires nothing.
+  - name: pre-upgrade copy failed
+    interval: 5m
+    input_series:
+      - series: 'kube_job_status_failed{namespace="forgejo",job_name="forgejo-pre-upgrade-copy"}'
+        values: '0x2 1x6 _x2 0x6'
+      - series: 'kube_job_status_failed{namespace="forgejo",job_name="forge-config-29000000"}'
+        values: '1x20'
+      - series: 'kube_job_status_failed{namespace="grafana",job_name="grafana-pre-upgrade-copy"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PreUpgradeCopyFailed
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: PreUpgradeCopyFailed
+        exp_alerts:
+          - exp_labels: {alertname: PreUpgradeCopyFailed, namespace: forgejo, job_name: forgejo-pre-upgrade-copy, severity: critical}
+            exp_annotations:
+              summary: "The copy before an upgrade in forgejo failed: the upgrade is not applied"
+              description: >-
+                The pre-upgrade copy forgejo-pre-upgrade-copy in namespace forgejo failed, so Argo CD did
+                not apply the new version, and the running one keeps running. Read its log (kubectl -n
+                forgejo logs job/forgejo-pre-upgrade-copy), fix the cause (often the backup itself:
+                K8upJobFailed), then sync the Application again (docs/backup.md#the-copy-before-an-upgrade).
+      - eval_time: 75m
+        alertname: PreUpgradeCopyFailed
+        exp_alerts: []

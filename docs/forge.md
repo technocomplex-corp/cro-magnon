@@ -686,47 +686,29 @@ container, whatever its version.
 
 **A new major cannot be undone**: Forgejo migrates its database at the first start, and refuses to
 start on a database of a newer version. Read the release notes of every major in between
-([Forgejo's upgrade guide](https://forgejo.org/docs/latest/admin/upgrade/)), and take a copy of
-the volume first, even with the nightly backup on: a cold copy restores the old version as it
-was, with no import. [`scripts/forge/forge-volume.sh`](../scripts/forge/forge-volume.sh) takes a cold
-copy, Forgejo stopped: the whole volume `forgejo-data` (repositories, SQLite database, LFS,
-packages, `app.ini`) as a tar on the owner's machine, which the old version starts on again as is,
-with no import. It needs `kubectl` and `yq`, for example in the toolbox, which mounts the current
-directory, where the copy goes (it is as large as the volume):
+([Forgejo's upgrade guide](https://forgejo.org/docs/latest/admin/upgrade/)). With its backup on,
+an upgrade of the forge is **a merge**: the factory's [copy before an
+upgrade](backup.md#the-copy-before-an-upgrade) takes a backup of the forge right before Argo CD
+applies a new Forgejo, and a [rollback](backup.md#rollback) puts it back with the previous version,
+in one command. The forge declares only its version (`backup.preUpgrade.versionKeys: [image.tag]`)
+and its restore (`backup.restore.script`), in [`values/forgejo/backup.yaml`](../values/forgejo/backup.yaml):
+nothing else of the mechanism is the forge's own.
 
-```sh
-cd <a directory with room for the volume>
-tc() { technocomplex shell /run/technocomplex/ai-factory/scripts/forge/forge-volume.sh "$@"; }
-```
-
-Each step can be tried first with `--dry-run`. The order:
-
-1. **Release**: the factory release that holds the new version is published (nothing changes on
-   the cluster yet: the instance pins the previous release).
-2. **Backup**: first, wait until CI is idle: no job running or waiting (*Site administration >
-   Actions > Runners* shows no busy runner, or the organization's queue,
-   `GET /api/v1/orgs/<org>/actions/runners/jobs` with the runner scaler's token, is empty). A job
-   still running when Forgejo stops fails and has to be rerun. The runners themselves stay as they
-   are: they do not mount Forgejo's volume, so they cannot change the copy; while Forgejo is down
-   the warm runners and the fresh pod retry to reach it, and KEDA, whose scaler gets errors, keeps
-   their number as it was; they take jobs again once Forgejo is back. Their registration is in
-   Forgejo's database, so the copy, and a rollback to it, keep it. Then, while Forgejo still runs,
-   empty its queues, whose content the new version may not read (Forgejo's upgrade guide; run it
-   again with a longer `--timeout` if it times out):
-   `kubectl -n forgejo exec deploy/forgejo -c forgejo -- forgejo manager flush-queues`.
-   Then `tc stop` turns off the automatic sync of the Applications `root` (first: it would
-   turn the other back on) and `forgejo`, scales Forgejo to 0 and waits until its pod is gone; the
-   forge is down from here. Then `tc backup forgejo-<old version>.tar` copies the volume through a
-   helper pod (Forgejo's image, read-only mount, Pod Security `restricted`), checks that the tar
-   holds every entry of the volume and writes `forgejo-<old version>.tar.sha256`. Keep both off the
-   cluster until the new version has run for a while. Both refuse while another pod mounts the
-   volume (a forgotten helper pod, for example). To give up here instead, `tc start`.
-3. **Instance pin bump**: merge the instance pull request that pins the root application to the
-   new release, and apply it as the instance does (`kubectl apply -k <infra>/bootstrap`,
-   [values contract](values-contract.md#root-application-patch)). Applying the root application
-   also turns its automatic sync back on (`tc start` does it otherwise, with the policy `tc stop`
-   kept): it renders the new release, turns the sync of `forgejo` back on, and Forgejo starts on
-   the new version, which migrates the database (a few minutes on a small forge).
+1. **The merge**: the instance's pull request that changes Forgejo's version (its pin of a factory
+   release with a new `image.tag`, or its own `image.tag` in `forgejo/values.yaml`). Merge it at a
+   quiet moment: a CI job running when Forgejo restarts loses its connection, and is run again (the
+   runners do not mount Forgejo's volume, retry until Forgejo answers, and keep their registration,
+   which is in the database). Optional, as Forgejo's guide advises, empty Forgejo's queues just
+   before: `kubectl -n forgejo exec deploy/forgejo -c forgejo -- forgejo manager flush-queues`.
+2. **The copy, by itself**: Argo CD's sync of `forgejo` runs the hook `forgejo-pre-upgrade-copy`
+   first. It sees the image tag change against the version of the forge's data
+   (`forgejo-data-version`), and takes a K8up backup of the running forge, `forgejo dump` (tags
+   `pre-upgrade`, `forgejo-<old tag>`, `upgrade-to-<new tag>`), recorded in the ConfigMap
+   `forgejo-pre-upgrade`. Its log: `kubectl -n forgejo logs job/forgejo-pre-upgrade-copy`. **If the
+   copy fails**, Argo CD applies nothing: the old Forgejo keeps running, `PreUpgradeCopyFailed`
+   fires; fix the backup, then sync `forgejo` again ([backup.md](backup.md#the-copy-before-an-upgrade)).
+3. **The new version**: then the sync applies it, and Forgejo starts on the new version, which
+   migrates the database (a few minutes on a small forge).
 4. **Checks**, before anyone uses the forge:
    - the pod is Running and Ready, and its log ends without error:
      `kubectl -n forgejo logs deploy/forgejo -c forgejo | grep -iE 'migrat|error|fatal'`;
@@ -746,23 +728,58 @@ Each step can be tried first with `--dry-run`. The order:
      update on GitHub).
 
 **If a check fails** and the forge cannot be fixed forward, go back to the copy, which loses
-everything done on the forge since step 2:
+everything done on the forge since it was taken (`--dry-run` says since when, and a copy of what
+the forge holds then is taken first, tagged `pre-rollback`):
 
-1. `tc stop`;
-2. `tc restore forgejo-<old version>.tar --confirm`: after checking the file against its
-   `.sha256`, a helper pod **empties the volume** (but `lost+found`), extracts the copy into it and
-   checks the number of entries;
-3. only then, revert the instance pin to the previous release (instance pull request) and apply it
-   (`kubectl apply -k <infra>/bootstrap`): that turns the automatic sync back on, and Argo CD
-   starts the old version on the restored volume. Applying it before the restore would start the
-   old version on the migrated database, and the restore would then refuse to run;
-4. the checks above, on the old version.
+```sh
+cd <a directory with room for the forge's data, twice>
+technocomplex rollback forgejo --dry-run
+technocomplex rollback forgejo --confirm
+```
 
-From Forgejo 15 to 17, nothing else is needed: what the release notes of 16.0 and 17.0 change
-for this package is handled in the package itself (the restore Job no longer writes Git hooks,
-which Forgejo 16 keeps in one place). Two optional clean-ups of the upgrade guide are left out:
-the old per-repository Git hooks and `description` files (16), and the `pulls` directories of
-migrated repositories (17), which Forgejo no longer reads.
+It holds Argo CD's automatic sync (the instance's own Application, `root`, `forgejo`), fetches the
+pre-upgrade snapshot and puts it on Forgejo's volume ([`restore-snapshot.sh`](../scripts/forge/restore-snapshot.sh):
+the [restore](#restore)'s steps 1 to 4), then syncs `forgejo` to its deployment before the upgrade,
+which starts the old Forgejo on the restored data. Then the checks above, on the old version; then
+the revert of the instance's pull request, merged on the forge and pushed to its GitHub mirror,
+and `technocomplex rollback forgejo --finish` ([backup.md](backup.md#the-instances-pin-after-a-rollback)).
+
+**From Forgejo 15 to 17**, the instance's path (main holds Forgejo 17; the instance still runs
+15):
+
+1. **A release** of the factory with Forgejo 17, the K8up backups and this mechanism. The instance
+   moves its pin to it **and stays on 15** in the same pull request, with its own
+   `forgejo/values.yaml`: `image.tag: 15.0.<patch>-rootless` (its running version), and the
+   sidecar `register-runner` on the same image (a Helm list is replaced as a whole: the instance
+   copies `extraContainers` from [`values/forgejo/values.yaml`](../values/forgejo/values.yaml) with
+   the 15 image; the sidecar's `forgejo-cli` reads Forgejo's database, so it must not run a newer
+   version than Forgejo). Nothing migrates; `forgejo` is synced with Forgejo 15.
+2. **The backups on**, still on 15 ([turn it on](#turn-it-on-in-an-instance)): K8up and
+   `applications.forgejo.backup: true`. The first sync with the backup on takes no copy (no record
+   yet) and writes `forgejo-data-version: 15.0.<patch>-rootless`. Then [try the restore
+   once](#try-it-once).
+3. **The upgrade, a merge**: the instance's pull request that removes its two 15 overrides
+   (`image.tag` and `extraContainers`). Once Argo CD reads it (through the GitHub mirror, when the
+   instance reads GitHub), the sync of `forgejo` runs the hook: `15.0.<patch>-rootless` against
+   `17.0.5-rootless`, so a copy of the running 15 (tags `pre-upgrade`, `forgejo-15.0.<patch>-rootless`,
+   `upgrade-to-17.0.5-rootless`), then Forgejo 17, which migrates the database; then the checks
+   above. If the copy fails: still 15, `PreUpgradeCopyFailed`. If a check fails: `technocomplex
+   rollback forgejo`, then the revert of that pull request (the overrides back), then `--finish`.
+
+What the release notes of 16.0 and 17.0 change for this package is handled in the package itself
+(Forgejo 16 keeps the Git hooks in one place, which the restore leaves to Forgejo). Two optional
+clean-ups of the upgrade guide are left out: the old per-repository Git hooks and `description`
+files (16), and the `pulls` directories of migrated repositories (17), which Forgejo no longer
+reads.
+
+**A cold copy by hand**, without the backup (Forgejo stopped, the whole volume as a tar on the
+owner's machine, which the old version starts on again as is), stays possible with
+[`scripts/forge/forge-volume.sh`](../scripts/forge/forge-volume.sh), each step with `--dry-run`:
+`stop` (Argo CD's automatic sync held, Forgejo scaled to 0), `backup FILE` (a helper pod, Forgejo's
+image, read-only mount, `restricted`; checks the tar holds every entry of the volume, writes
+`FILE.sha256`), `restore FILE --confirm` (empties the volume, but `lost+found`, extracts the copy),
+`start` (the automatic sync back). Both `backup` and `restore` refuse while another pod mounts the
+volume.
 
 ## Backup
 
@@ -804,9 +821,9 @@ What `technocomplex backup` will do ([backup.md](backup.md#a-backup-now)):
 technocomplex shell /run/technocomplex/ai-factory/scripts/backup/backup-now.sh forgejo forgejo
 ```
 
-It prints the snapshot's ID last. Before a Forgejo upgrade, `--tag pre-upgrade --tag
-forgejo-<version>`: the weekly prune never forgets that snapshot, and the rollback restores its ID
-([restore](#restore)). To list the snapshots: `kubectl -n forgejo get snapshots.k8up.io`.
+It prints the snapshot's ID last. Before a Forgejo upgrade, nothing to do by hand: the [copy
+before an upgrade](backup.md#the-copy-before-an-upgrade) takes one, which the weekly prune never
+forgets ([upgrade](#upgrade)). To list the snapshots: `kubectl -n forgejo get snapshots.k8up.io`.
 
 ### Size
 
@@ -850,13 +867,20 @@ tc() { technocomplex shell /run/technocomplex/ai-factory/scripts/forge/forge-vol
    SQLite file the dump copied live may be torn; `DB_SOURCE=raw` keeps it instead, if the export
    does not import), maps the dump onto the volume's layout, and the volume's content is written
    as `forgejo-volume.tar` with its `.sha256`;
-3. **Stop Forgejo**: wait until CI is idle, then `tc stop` (Argo CD's automatic sync of `root` and
-   `forgejo` off, Forgejo scaled to 0);
+3. **Stop Forgejo**: wait until CI is idle, then `tc stop` (Argo CD's automatic sync of `forgejo`
+   and of the Applications above it held, [`root` and the instance's own](backup.md#automatic-sync-held),
+   Forgejo scaled to 0);
 4. **Put it on the volume**: `tc restore forgejo-volume.tar --confirm` empties the volume and
    extracts the tar into it, as Forgejo's user, and checks the number of entries;
 5. **Start Forgejo**: `tc start`, on the version the dump was taken with (the version of the
    snapshot's day; a newer one migrates it), then the checks below. Before a mirror pushes the
    restored, older state to GitHub, compare with the mirrors ([recovery](product-spec.md#recovery)).
+
+Steps 1 to 4 in one script, which keeps the files of a run cut short and starts again where it
+stopped: `technocomplex shell /run/technocomplex/ai-factory/scripts/forge/restore-snapshot.sh
+<snapshot ID or latest> --confirm` ([`restore-snapshot.sh`](../scripts/forge/restore-snapshot.sh),
+`--dry-run` first; with `latest`, it fetches again every time). It is the restore the forge declares for [`technocomplex
+rollback`](backup.md#rollback).
 
 What comes back: the repositories, issues, pull requests, accounts and organizations, packages, LFS
 objects, attachments, Actions history, and the runners' registrations (in the database, with their
@@ -942,7 +966,9 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   The helper pods of `forge-volume.sh` ([upgrade](#upgrade)) go through the same API rules and
   policies, and [`test/forge/forge-volume.sh`](../test/forge/forge-volume.sh) runs the script
   against a stub of kubectl: its refusals (Forgejo running, Argo CD's sync on, no `--confirm`, a
-  damaged copy), `--dry-run` changing nothing, and a copy that restores the volume as it was;
+  damaged copy), `--dry-run` changing nothing, a copy that restores the volume as it was, and
+  `stop` and `start` holding and giving back the automatic sync of `root` and `forgejo`
+  ([`sync-hold.sh`](../scripts/backup/sync-hold.sh), tested with the [rollback](backup.md#tests));
 - [`test/forge/accounts.sh`](../test/forge/accounts.sh): starts a throwaway Forgejo in a
   container (the package's image and `app.ini` settings), applies the rendered configuration of
   `forge-config`, issues every token with `forge-tokens.py` (the runner scaler's too: it reads the

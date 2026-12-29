@@ -22,6 +22,7 @@ on:
       - presets/commitlint/**
       - presets/semantic-release/**
       - scripts/forge/**
+      - scripts/backup/sync-hold.sh
       - template/**
       - test/forge/**
       - test/lib/**
@@ -43,6 +44,7 @@ on:
       - presets/commitlint/**
       - presets/semantic-release/**
       - scripts/forge/**
+      - scripts/backup/sync-hold.sh
       - template/**
       - test/forge/**
       - test/lib/**

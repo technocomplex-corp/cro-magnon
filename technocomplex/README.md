@@ -16,6 +16,7 @@ commands, and the [product specification](../docs/product-spec.md#the-factory-co
 | [`scripts/forge-accounts.sh`](scripts/forge-accounts.sh) | `technocomplex forge-accounts`, run in the toolbox |
 | [`scripts/secrets.sh`](scripts/secrets.sh) | `technocomplex secrets`, run in the toolbox |
 | [`scripts/forge-migrate.sh`](scripts/forge-migrate.sh) | `technocomplex forge migrate`, run in the toolbox; the repositories move with ai-factory's [`scripts/forge/forge-migrate.py`](../scripts/forge/forge-migrate.py) |
+| [`../scripts/backup/rollback.sh`](../scripts/backup/rollback.sh) | `technocomplex rollback`, run in the toolbox in the current directory (a script of the backups, [docs/backup.md](../docs/backup.md#rollback)) |
 | [`toolbox/Dockerfile`](toolbox/Dockerfile) | The toolbox image, built locally, tagged with a hash of `toolbox/` |
 
 It is generic: nothing in it names an installation. Tested by

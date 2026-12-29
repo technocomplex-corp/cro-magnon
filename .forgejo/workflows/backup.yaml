@@ -2,9 +2,10 @@ name: backup
 
 # Checks of the factory's backups with K8up (docs/backup.md#tests): the k8up Application, the
 # services' backup switch and charts/backup, the forge's declaration, Pod Security, the common
-# alerts' unit tests and the scripts; then the forge's backup command and its restore against
-# Forgejo's own binary, for the Forgejo of the forgejo Application and for the LTS release an
-# instance may still run. Nothing runs on a cluster.
+# alerts' unit tests, the copy before an upgrade and the rollback (against fakes), and the
+# scripts; then the forge's backup command and its restore against Forgejo's own binary, for the
+# Forgejo of the forgejo Application and for the LTS release an instance may still run. Nothing
+# runs on a cluster.
 
 on:
   pull_request:
@@ -14,6 +15,7 @@ on:
       - charts/backup/**
       - values/k8up/**
       - scripts/forge/forge-volume.sh
+      - scripts/forge/restore-snapshot.sh
       - scripts/forge/restore_layout.py
       - technocomplex/scripts/forge-secrets.sh
       - scripts/ci/runner-tools.sh
@@ -30,6 +32,7 @@ on:
       - charts/backup/**
       - values/k8up/**
       - scripts/forge/forge-volume.sh
+      - scripts/forge/restore-snapshot.sh
       - scripts/forge/restore_layout.py
       - technocomplex/scripts/forge-secrets.sh
       - scripts/ci/runner-tools.sh

@@ -20,7 +20,9 @@ charts/sso, as one more source.
 An application with `backup: true` gets its K8up backup (docs/backup.md): `values/<name>/backup.yaml`
 after its defaults (its consistent copy), and charts/backup as one more source, which renders its
 Schedule, its PodConfig and, with External Secrets, its repository's ExternalSecret from the same
-file, then the instance's `<name>/backup.yaml`.
+file, then the instance's `<name>/backup.yaml`; and, when the declaration names the service's
+version, its copy before an upgrade, from the service's own values read in the same order as its
+chart reads them (docs/backup.md#the-copy-before-an-upgrade).
 
 An application marked `pruneOnDisable: true` gets Argo CD's resources finalizer, so that turning
 it off deletes its resources; the others keep them. A cascading delete of the root application
@@ -134,14 +136,25 @@ spec:
       helm:
         releaseName: {{ $app.releaseName | default $name }}-backup
         ignoreMissingValueFiles: true
+        # The service's own values first, as its chart reads them, for the keys that hold its
+        # version (the copy before an upgrade); then its declaration and the instance's.
         valueFiles:
+          - $factory/values/{{ $name }}/values.yaml
+          {{- if $sso }}
+          - $factory/values/{{ $name }}/sso.yaml
+          {{- end }}
           - $factory/values/{{ $name }}/backup.yaml
           {{- if $.Values.infra.enabled }}
+          - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/values.yaml
           - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/backup.yaml
           {{- end }}
         parameters:
           - name: service
             value: {{ $name | quote }}
+          {{- if $app.chart }}
+          - name: chartVersion
+            value: {{ $app.chart.version | quote }}
+          {{- end }}
           - name: externalSecret
             value: {{ $.Values.externalSecrets.enabled | toString | quote }}
           - name: store

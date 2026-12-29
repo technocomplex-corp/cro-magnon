@@ -43,3 +43,27 @@ backup:
       memory: 256Mi
     limits:
       memory: 1Gi
+  # The copy before an upgrade (docs/backup.md#the-copy-before-an-upgrade): before Argo CD applies a
+  # new version of the service, a PreSync hook takes a backup now, tagged `pre-upgrade`, and records
+  # it for `technocomplex rollback`; if it fails, nothing of the sync is applied. A service opts in
+  # by naming, in its declaration, the keys of its values that hold its version.
+  preUpgrade:
+    # Keys of the service's values (its values.yaml, the instance's, its declaration; dotted paths)
+    # whose values make its version: a change of one is an upgrade. Empty: no copy before an upgrade.
+    # `chartVersion` is the version of the service's chart (the app of apps sets it).
+    versionKeys: []
+    # The hook's image: a Python with the standard library only (the same as charts/forge-config).
+    image:
+      repository: docker.io/library/python
+      tag: 3.13.18-alpine3.25
+    # How long the copy may take (empty: backup.activeDeadlineSeconds).
+    timeoutSeconds: null
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
+
+# The version of the service's chart, when it is an official chart (the app of apps sets it).
+chartVersion: ""
