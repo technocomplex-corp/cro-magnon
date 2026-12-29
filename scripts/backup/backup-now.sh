@@ -57,7 +57,7 @@ while [ "$#" -gt 0 ]; do
           tags+=("$2") ;;
         --name) [[ $2 =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || fail "--name: a Kubernetes name"; name=$2 ;;
         --timeout) [[ $2 =~ ^[1-9][0-9]*$ ]] || fail "--timeout: seconds"; timeout=$2 ;;
-        --pod-wait) [[ $2 =~ ^[0-9]+$ ]] || fail "--pod-wait: seconds"; pod_wait=$2 ;;
+        --pod-wait) [[ $2 =~ ^(0|[1-9][0-9]*)$ ]] || fail "--pod-wait: seconds"; pod_wait=$2 ;;
       esac
       shift 2 ;;
     --dry-run) dry_run=1; shift ;;
@@ -111,23 +111,29 @@ selectors=$(yq -r '.spec.labelSelectors // [{}] | .[] | [
       (if .operator == "In" then .key + " in (" + (.values | join(",")) + ")"
        elif .operator == "NotIn" then .key + " notin (" + (.values | join(",")) + ")"
        elif .operator == "Exists" then .key
-       else "!" + .key end))
-  ] | join(",")' <<<"$backup")
+       elif .operator == "DoesNotExist" then "!" + .key
+       else error("unknown operator " + .operator + " of " + .key) end))
+  ] | join(",")' <<<"$backup") || fail "the Schedule's labelSelectors cannot be read as K8up reads them"
 # What K8up would back up now: a Running pod (not being deleted) with a backup command, or a Bound
-# volume annotated for backup, among those the selectors select. Prints their names.
+# volume annotated for backup, among those the selectors select. Prints their names; fails when
+# kubectl does (no access is not "nothing to back up").
 backup_targets() {
-  local selector
+  local selector pods pvcs
   while IFS= read -r selector; do
-    k -n "$namespace" get pods ${selector:+-l "$selector"} -o json | yq -p json -r '.items[]
+    pods=$(k -n "$namespace" get pods ${selector:+-l "$selector"} -o json) || return 1
+    pvcs=$(k -n "$namespace" get persistentvolumeclaims ${selector:+-l "$selector"} -o json) || return 1
+    yq -p json -r '.items[]
       | select(.status.phase == "Running" and .metadata.deletionTimestamp == null
-        and .metadata.annotations["k8up.io/backupcommand"] != null) | "pod/" + .metadata.name'
-    k -n "$namespace" get persistentvolumeclaims ${selector:+-l "$selector"} -o json | yq -p json -r '.items[]
+        and .metadata.annotations["k8up.io/backupcommand"] != null) | "pod/" + .metadata.name' <<<"$pods"
+    yq -p json -r '.items[]
       | select(.status.phase == "Bound" and .metadata.annotations["k8up.io/backup"] == "true")
-      | "persistentvolumeclaim/" + .metadata.name'
+      | "persistentvolumeclaim/" + .metadata.name' <<<"$pvcs"
   done <<<"$selectors"
 }
 pod_deadline=$((SECONDS + pod_wait))
-until targets=$(backup_targets) && [ -n "$targets" ]; do
+while :; do
+  targets=$(backup_targets) || fail "cannot list the pods and volumes of $namespace (kubectl's error above): no Backup was created"
+  [ -z "$targets" ] || break
   [ "$SECONDS" -lt "$pod_deadline" ] || fail "nothing for K8up to back up in $namespace: no Running pod with the annotation
 k8up.io/backupcommand (and no Bound volume annotated k8up.io/backup) matches the Schedule's labelSelectors ($(tr '\n' ' ' <<<"$selectors"| sed 's/ $//')),
 after ${pod_wait}s. Is the service's pod running? kubectl -n $namespace get pods. No Backup was created."
@@ -145,12 +151,16 @@ deadline=$((SECONDS + timeout))
 jobs_of() { k -n "$namespace" get jobs -l "k8up.io/owned-by=backup_$name" -o name 2>/dev/null || true; }
 # The logs of the Backup's job pods, kept as they run: K8up's jobs restart their container on a
 # failure and Kubernetes deletes the pod once the Job gives up, with its logs (restic's errors: a
-# repository it cannot reach or open, a backup command that fails). Kept only when not empty.
+# repository it cannot reach or open, a backup command that fails). Read only from a pod whose
+# container has restarted or ended (a healthy backup costs two calls a poll), kept when not empty.
 save_logs() {
   local job pod file
   for job in $(jobs_of); do
-    for pod in $(k -n "$namespace" get pods -l "job-name=${job#job/}" -o name 2>/dev/null || true); do
-      file="$logs_dir/${pod#pod/}"
+    for pod in $(k -n "$namespace" get pods -l "job-name=${job#job/}" -o json 2>/dev/null | yq -p json -r '.items[]
+        | select(.status.phase == "Failed" or ([.status.containerStatuses[]? | select(.restartCount > 0 or .state.terminated)] | length > 0))
+        | .metadata.name' 2>/dev/null || true); do
+      file="$logs_dir/$pod"
+      pod="pod/$pod"
       if k -n "$namespace" logs "$pod" --all-containers --tail=100 > "$file.new" 2>/dev/null && [ -s "$file.new" ]; then
         mv "$file.new" "$file.log"
       fi
@@ -163,8 +173,14 @@ save_logs() {
 }
 print_logs() {
   local file
-  for file in "$logs_dir"/*.log; do
+  # The earlier attempts first, then the last ones.
+  for file in "$logs_dir"/*.previous.log; do
     [ -e "$file" ] || continue
+    echo "--- $(basename "$file" .previous.log), an earlier attempt, last lines:" >&2
+    cat "$file" >&2
+  done
+  for file in "$logs_dir"/*.log; do
+    [ -e "$file" ] && [[ $file != *.previous.log ]] || continue
     echo "--- $(basename "$file" .log), last lines:" >&2
     cat "$file" >&2
   done
@@ -175,14 +191,15 @@ while [ "$SECONDS" -lt "$deadline" ]; do
     -o jsonpath='{.status.conditions[?(@.type=="Completed")].reason}' 2>/dev/null || true)
   case $reason in Succeeded | Failed) break ;; esac
   save_logs
-  sleep 5
+  sleep 10
 done
 case $reason in
   Succeeded)
     # K8up's Backup with no job (nothing selected when it started): restic never ran.
     message=$(k -n "$namespace" get backups.k8up.io "$name" \
       -o jsonpath='{.status.conditions[?(@.type=="Completed")].message}' 2>/dev/null || true)
-    [ "$message" != 'nothing to backup' ] \
+    # K8up 2.16 says `nothing to backup`; matched loosely, in case a later version words it otherwise.
+    [[ ${message,,} != *'nothing to back'* ]] \
       || fail "the Backup $namespace/$name ended 'nothing to backup': K8up found no pod or volume to back up when it
 started (the service's pod restarting?), and wrote no snapshot. Run it again once the pod is Running." ;;
   Failed)

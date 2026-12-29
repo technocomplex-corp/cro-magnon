@@ -33,6 +33,7 @@ succeeds.
 {{- $labels := dict "app.kubernetes.io/name" "pre-upgrade-copy" "app.kubernetes.io/instance" .Release.Name "app.kubernetes.io/part-of" $service "app.kubernetes.io/managed-by" .Release.Service "helm.sh/chart" (printf "%s-%s" .Chart.Name .Chart.Version) }}
 {{- $hook := dict "argocd.argoproj.io/hook" "PreSync" "argocd.argoproj.io/hook-delete-policy" "BeforeHookCreation" }}
 {{- $timeout := $p.timeoutSeconds | default .Values.backup.activeDeadlineSeconds | int }}
+{{- $podWait := $p.podWaitSeconds | default 300 | int }}
 # The version of the service's data: what the pre-upgrade hook compares the version being applied with.
 apiVersion: v1
 kind: ConfigMap
@@ -140,8 +141,8 @@ metadata:
     argocd.argoproj.io/hook-weight: "-100"
 spec:
   backoffLimit: 0
-  # The copy's own limit, and time to start and record it.
-  activeDeadlineSeconds: {{ add $timeout 900 }}
+  # The copy's own limit, the wait for something to back up, and time to start and record it.
+  activeDeadlineSeconds: {{ add $timeout $podWait 900 }}
   template:
     metadata:
       labels: {{- toYaml $labels | nindent 8 }}
@@ -168,6 +169,8 @@ spec:
               value: {{ $version | quote }}
             - name: TIMEOUT_SECONDS
               value: {{ $timeout | quote }}
+            - name: POD_WAIT_SECONDS
+              value: {{ $podWait | quote }}
             - name: PYTHONDONTWRITEBYTECODE
               value: "1"
           securityContext:

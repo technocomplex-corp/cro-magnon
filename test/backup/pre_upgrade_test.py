@@ -75,7 +75,7 @@ class FakeApi:
             obj = dict(body)
             if self.outcome:
                 obj["status"] = {"conditions": [{"type": "Completed", "reason": self.outcome, "message": self.message}]}
-                if self.outcome == "Succeeded" and self.message != "nothing to backup":
+                if self.outcome == "Succeeded" and not pre_upgrade.copied_nothing(self.message):
                     for i in range(self.snapshots_after):
                         self.snaps.append({"spec": {"id": f"{i + 1}" * 64, "date": "2026-12-28T10:00:05Z", "paths": self.paths}})
             self.objects[f"{path}/{name}"] = obj
@@ -273,6 +273,16 @@ class PreUpgrade(unittest.TestCase):
         self.assertEqual(status, 1, log)
         self.assertIn("copied nothing", log)
         self.assertNotIn(f"{CM}/forgejo-pre-upgrade", api.objects, "a copy of nothing is never recorded")
+
+    def test_a_backup_that_copied_nothing_is_matched_loosely(self):
+        api = FakeApi(recorded("15.0.14-rootless"), message="Nothing to back up.")
+        status, log = run(api)
+        self.assertEqual(status, 1, log)
+        self.assertIn("copied nothing", log)
+
+    def test_an_unknown_selector_operator_is_refused(self):
+        with self.assertRaises(ValueError):
+            pre_upgrade.selectors({"spec": {"labelSelectors": [{"matchExpressions": [{"key": "a", "operator": "in", "values": ["b"]}]}]}})
 
     def test_selectors_follow_k8up(self):
         b = {"spec": {"labelSelectors": [

@@ -125,8 +125,14 @@ def completed(backup):
     return None
 
 
-# K8up's message on a Backup it ended without any job: it found nothing to back up, restic never ran.
+# K8up's message on a Backup it ended without any job (2.16: "nothing to backup",
+# operator/backupcontroller/executor.go): it found nothing to back up, restic never ran. Matched
+# loosely, in case a later K8up words it a little differently.
 NOTHING = "nothing to backup"
+
+
+def copied_nothing(message):
+    return "nothing to back" in (message or "").lower()
 
 
 def completed_message(backup):
@@ -144,8 +150,10 @@ def selectors(backup):
         parts = [f"{k}={v}" for k, v in (sel.get("matchLabels") or {}).items()]
         for e in sel.get("matchExpressions") or []:
             op, key, values = e.get("operator"), e.get("key"), ",".join(e.get("values") or [])
-            parts.append({"In": f"{key} in ({values})", "NotIn": f"{key} notin ({values})",
-                          "Exists": key}.get(op, f"!{key}"))
+            forms = {"In": f"{key} in ({values})", "NotIn": f"{key} notin ({values})", "Exists": key, "DoesNotExist": f"!{key}"}
+            if op not in forms:
+                raise ValueError(f"the Schedule's labelSelectors: unknown operator {op!r} of {key!r}")
+            parts.append(forms[op])
         out.append(",".join(parts))
     return out
 
@@ -214,7 +222,7 @@ def run(api, env, now=utc_now, sleep=time.sleep, out=print):
     # strategy has no Running pod for a while), and K8up would then copy nothing.
     targets = backup_targets(api, ns, backup)
     waited = 0
-    while not targets and waited < pod_wait and time.monotonic() < deadline:
+    while not targets and waited < pod_wait:
         out(f"Waiting for a pod of {ns}/{service} to back up (its pod may be restarting).")
         sleep(5)
         waited += 5
@@ -240,7 +248,7 @@ def run(api, env, now=utc_now, sleep=time.sleep, out=print):
             message = completed_message(got)
             break
         sleep(10)
-    if reason == "Succeeded" and message == NOTHING:
+    if reason == "Succeeded" and copied_nothing(message):
         out(
             f"error: the copy before the upgrade copied nothing: K8up ended the Backup {name} '{NOTHING}' (no pod or "
             f"volume to back up when it started) and wrote no snapshot. The upgrade is not applied, {data_version} "

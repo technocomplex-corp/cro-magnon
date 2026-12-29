@@ -205,7 +205,7 @@ charts/backup then renders, in the service's Application:
     `backup.activeDeadlineSeconds`), and records it in the ConfigMap **`<name>-pre-upgrade`**:
     the old and new versions, the snapshot's ID and date, the Backup and when it was taken,
     which the [rollback](#rollback) reads. Then the sync goes on and applies the new version;
-  - **the copy fails** (nothing to back up within `POD_WAIT_SECONDS`, 5 minutes, the Backup
+  - **the copy fails** (nothing to back up within `backup.preUpgrade.podWaitSeconds`, 5 minutes, the Backup
     fails, does not end or ends `nothing to backup`, no Schedule, no new snapshot, or one without a
     path): the hook fails, so **the sync fails before anything is applied**: the
     running version keeps running on its data, and `PreUpgradeCopyFailed` fires (critical, until

@@ -58,6 +58,9 @@ backup:
       tag: 3.13.18-alpine3.25
     # How long the copy may take (empty: backup.activeDeadlineSeconds).
     timeoutSeconds: null
+    # How long the hook waits, before the copy, for something K8up can back up: the service's pod
+    # Running with its backup command, or an annotated volume (docs/backup.md#nothing-to-back-up).
+    podWaitSeconds: 300
     resources:
       requests:
         cpu: 10m

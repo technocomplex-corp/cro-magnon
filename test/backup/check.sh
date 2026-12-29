@@ -236,7 +236,8 @@ done
 [[ "$(record '.metadata.annotations."argocd.argoproj.io/hook" // ""' "$out/backup-all.yaml")" == "" ]] || fail "the record must be a resource of the sync, not a hook"
 [[ "$(job .spec.backoffLimit)" == 0 ]] || fail "a failed copy must fail the hook at once"
 [[ "$(job '.spec.template.spec.serviceAccountName')" == forgejo-pre-upgrade-copy ]] || fail "the hook does not run as its service account"
-# Its rights: the service's namespace only, no wildcard, no Secret, no pod.
+# Its rights: the service's namespace only, no wildcard, no Secret; pods and volumes listed only
+# (what K8up would back up), never read through exec nor changed.
 [[ "$(yq 'select(.kind == "Role") | [.rules[] | .resources[]] | unique | sort | join(" ")' "$out/backup-all.yaml" | sed '/^$/d')" == "backups configmaps persistentvolumeclaims pods schedules snapshots" ]] \
   || fail "the hook's Role reaches more than its ConfigMaps, K8up's resources, and the pods and volumes it checks"
 [[ "$(yq 'select(.kind == "Role") | .rules[] | select(.resources | contains(["pods"])) | .verbs | join(",")' "$out/backup-all.yaml" | sed '/^$/d')" == list ]] \
@@ -339,6 +340,7 @@ case "\$*" in
   *"get schedules.k8up.io forgejo -o yaml") cat "$out/schedule.yaml" ;;
   *"get schedules.k8up.io"*) exit 1 ;;
   *"get pods -l app.kubernetes.io/instance=forgejo,app.kubernetes.io/name=forgejo -o json")
+    if [ -e "$out/no-access" ]; then echo 'Error from server (Forbidden): pods is forbidden' >&2; exit 1; fi
     if [ -e "$out/no-pod" ]; then echo '{"items": []}'; else
       echo '{"items": [{"metadata": {"name": "forgejo-1", "annotations": {"k8up.io/backupcommand": "forgejo dump"}}, "status": {"phase": "Running"}},
         {"metadata": {"name": "forgejo-0", "deletionTimestamp": "x", "annotations": {"k8up.io/backupcommand": "forgejo dump"}}, "status": {"phase": "Running"}}]}'
@@ -354,9 +356,11 @@ case "\$*" in
       if [ "\$(wc -l < "$out/polls")" -ge 2 ]; then printf Failed; fi
     else printf Succeeded; fi ;;
   *"get jobs -l k8up.io/owned-by=backup_"*) if [ -e "$out/fail" ]; then echo job/backup-x-prebackup; fi ;;
-  *"get pods -l job-name=backup-x-prebackup -o name")
-    # The pod is gone once the Job has failed: its logs only as it ran.
-    if [ "\$(wc -l < "$out/polls")" -lt 2 ]; then echo pod/backup-x-prebackup-abc; fi ;;
+  *"get pods -l job-name=backup-x-prebackup -o json")
+    # The pod, its container restarted once; gone once the Job has failed: its logs only as it ran.
+    if [ "\$(wc -l < "$out/polls")" -lt 2 ]; then
+      echo '{"items": [{"metadata": {"name": "backup-x-prebackup-abc"}, "status": {"phase": "Running", "containerStatuses": [{"restartCount": 1, "state": {"running": {}}}]}}]}'
+    else echo '{"items": []}'; fi ;;
   *"logs pod/backup-x-prebackup-abc --all-containers --previous --tail=100") echo 'first try: Unauthorized' ;;
   *"logs pod/backup-x-prebackup-abc --all-containers --tail=100") echo 'restic init: client.BucketExists: Unauthorized' ;;
   *"get snapshots.k8up.io -o yaml")
@@ -395,6 +399,12 @@ if now "$ns" forgejo --pod-wait 0 > "$out/now-nopod.txt" 2>&1; then fail "backup
 grep -q 'nothing for K8up to back up' "$out/now-nopod.txt" || { cat "$out/now-nopod.txt" >&2; fail "backup-now.sh does not say why"; }
 [[ ! -e "$out/created.yaml" ]] || fail "backup-now.sh created a Backup with nothing to back up"
 rm -f "$out/no-pod"
+# No access to the pods is not "nothing to back up": it fails at once, saying so.
+touch "$out/no-access"
+if now "$ns" forgejo > "$out/now-noaccess.txt" 2>&1; then fail "backup-now.sh backs up without listing the pods"; fi
+grep -q 'cannot list the pods and volumes' "$out/now-noaccess.txt" || { cat "$out/now-noaccess.txt" >&2; fail "backup-now.sh hides kubectl's error"; }
+[[ ! -e "$out/created.yaml" ]] || fail "backup-now.sh created a Backup without listing the pods"
+rm -f "$out/no-access"
 # A Backup K8up ends 'nothing to backup' (the pod went in between) fails too.
 touch "$out/nothing"
 if now "$ns" forgejo > "$out/now-nothing.txt" 2>&1; then fail "backup-now.sh accepts a Backup that copied nothing"; fi
@@ -407,6 +417,9 @@ if now "$ns" forgejo > "$out/now-fail.txt" 2>&1; then fail "backup-now.sh accept
 for want in 'restic init: client.BucketExists: Unauthorized' 'first try: Unauthorized' 'failed (the last lines of its job pods above'; do
   grep -qF "$want" "$out/now-fail.txt" || { cat "$out/now-fail.txt" >&2; fail "backup-now.sh does not show its job pod's log: $want"; }
 done
+[[ "$(grep -c Unauthorized "$out/now-fail.txt")" == 2 ]] || { cat "$out/now-fail.txt" >&2; fail "backup-now.sh shows a log twice"; }
+[[ "$(grep -n 'first try' "$out/now-fail.txt" | cut -d: -f1)" -lt "$(grep -n 'restic init' "$out/now-fail.txt" | cut -d: -f1)" ]] \
+  || fail "backup-now.sh shows the last attempt before the earlier one"
 rm -f "$out/fail" "$out/polls" "$out/created.yaml"
 for bad in '--tag scheduled' '--tag a,b' '--name Bad_Name' '--timeout 0'; do
   # shellcheck disable=SC2086 # the options are split on purpose
