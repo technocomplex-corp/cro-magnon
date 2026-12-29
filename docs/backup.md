@@ -265,7 +265,9 @@ declaration and tried once when its backups are turned on:
    `technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh <namespace> <name> <snapshot ID or latest> <file>`
    starts a helper pod in the service's namespace (restic's image, `restricted`, the Secret
    `k8up-repo` in its environment, nothing mounted), streams `restic dump` of the snapshot to the
-   file, writes its `.sha256` and deletes the pod. What a backup command printed comes back as that
+   file, checks it has the size restic stored (a `kubectl exec` stream may end early without an
+   error: it fetches again, three tries, then refuses), writes its `.sha256` and deletes the pod.
+   What a backup command printed comes back as that
    file (the forge's dump); a backed-up volume, as a tar (`--path` picks one of several);
 2. **The service's own steps**: stop it, put the data back, start it, check. The forge's:
    [forge.md](forge.md#restore).
@@ -426,7 +428,7 @@ On pull requests, the `backup` workflow (nothing runs on a cluster: the owner's 
   new Schedule, backups that stop, an operator that goes silent or restarts, deleted Schedules,
   failed jobs, a failed pre-upgrade copy), which fail on a broken rule; `backup-now.sh` (its Backup, nothing to
   back up refused, a Backup that ends `nothing to backup` refused, a failed job's log shown) and
-  `snapshot-fetch.sh` against a stub of kubectl, and `snapshot-fetch.sh`'s pod at `restricted`. K8up's
+  `snapshot-fetch.sh` (a cut stream fetched again, then refused) against a stub of kubectl, and `snapshot-fetch.sh`'s pod at `restricted`. K8up's
   resources are validated against the CRDs of the pinned chart, the schema catalog lagging behind.
   The copy before an upgrade: charts/backup reads the service's values as its chart does; the
   forge's version (its image tag, the instance's winning) in the hook and in the record; the hook

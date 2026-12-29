@@ -15,6 +15,9 @@
 #   --path PATH         the path inside the snapshot (default: its only path)
 #   --dry-run           prints the helper pod and changes nothing
 #
+# The file is kept only with the size restic stored: a stream cut short is fetched again (three
+# tries), then refused.
+#
 # Run it from the owner's machine, with kubectl and yq, for example in the toolbox:
 #   technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh forgejo forgejo latest forgejo-dump.tar
 # (`technocomplex shell` mounts the current directory, where FILE goes.) Environment:
@@ -131,8 +134,18 @@ if [ -z "$path" ]; then
     || fail "snapshot $id holds several paths ($(yq -p json '.[0].paths | join(" ")' <<<"$listed")): give --path"
   path=$(yq -p json '.[0].paths[0]' <<<"$listed")
 fi
-echo "Fetching $path of snapshot $id ($(yq -p json '.[0].time' <<<"$listed"), tags $(yq -p json '.[0].tags // [] | join(",")' <<<"$listed")) to $file..."
-restic dump "$id" "$path" > "$file.partial"
+# The size restic stored: the stream through kubectl exec may end early without an error (long
+# exec streams do), so the file is only kept when it has every byte.
+size=$(restic ls --json "$id" "$path" | P="$path" yq -p json -r 'select(.path == strenv(P) and .type == "file") | .size')
+[[ $size =~ ^[0-9]+$ ]] || fail "snapshot $id: no file $path in it (restic ls)"
+echo "Fetching $path of snapshot $id ($(yq -p json '.[0].time' <<<"$listed"), tags $(yq -p json '.[0].tags // [] | join(",")' <<<"$listed"), $size bytes) to $file..."
+for attempt in 1 2 3; do
+  restic dump "$id" "$path" > "$file.partial"
+  got=$(wc -c < "$file.partial" | tr -d ' ')
+  [ "$got" != "$size" ] || break
+  echo "Received $got of $size bytes (attempt $attempt): the stream was cut." >&2
+  [ "$attempt" -lt 3 ] || fail "snapshot $id: received $got of $size bytes three times: $file not written"
+done
 mv "$file.partial" "$file"
 (cd "$(dirname "$file")" && sha256sum "$(basename "$file")") > "$file.sha256"
 echo "Done: $file ($(du -h "$file" | cut -f1)) and $file.sha256."
