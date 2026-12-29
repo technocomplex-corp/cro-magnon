@@ -434,7 +434,8 @@ now "$ns" forgejo --dry-run > "$out/dry.txt" 2>&1 || { cat "$out/dry.txt" >&2; f
 echo "    backup-now.sh: a Backup from the Schedule, its tags, its snapshot; nothing to back up refused; a failed job's log shown; refusals; --dry-run"
 
 # snapshot-fetch.sh against a stub of kubectl: the latest snapshot of the service, streamed to a file
-# (cut short as many times as $out/cuts has lines, then whole).
+# (cut short as many times as $out/cuts has lines, kubectl exiting with the line's status, then
+# whole); the helper pod gives the SHA-256 of what restic stored.
 dump_id="$(printf dump | sha256sum | cut -c1-64)"
 printf 'a dump\n' > "$out/dump-content"
 cat > "$out/bin/kubectl" <<STUB
@@ -447,11 +448,11 @@ case "\$*" in
   *"wait --for=condition=Ready pod/snapshot-fetch"*) ;;
   *"exec snapshot-fetch -- sh -c"*" snapshots --json --host $ns --tag forgejo latest")
     printf '[{"time":"2026-12-28T02:17:00Z","paths":["/forgejo-forgejo.tar"],"tags":["forgejo","scheduled"],"id":"%s"}]\n' "$dump_id" ;;
-  *"exec snapshot-fetch -- sh -c"*" ls --json $dump_id /forgejo-forgejo.tar")
-    printf '{"struct_type":"snapshot","id":"%s"}\n{"name":"forgejo-forgejo.tar","type":"file","path":"/forgejo-forgejo.tar","size":%s,"struct_type":"node"}\n' \
-      "$dump_id" "\$(wc -c < "$out/dump-content" | tr -d ' ')" ;;
+  *"exec snapshot-fetch -- sh -c"*"dump-failed"*"restic $dump_id /forgejo-forgejo.tar") sha256sum < "$out/dump-content" ;;
   *"exec snapshot-fetch -- sh -c"*" dump $dump_id /forgejo-forgejo.tar")
-    if [ -s "$out/cuts" ]; then sed -i 1d "$out/cuts"; head -c 3 "$out/dump-content"; else cat "$out/dump-content"; fi ;;
+    if [ -s "$out/cuts" ]; then
+      code=\$(head -1 "$out/cuts"); sed -i 1d "$out/cuts"; head -c 3 "$out/dump-content"; exit "\$code"
+    else cat "$out/dump-content"; fi ;;
   *) echo "unexpected: \$*" >&2; exit 2 ;;
 esac
 STUB
@@ -464,13 +465,14 @@ grep -q "delete pod snapshot-fetch" <(tail -1 "$out/kubectl.log") || fail "snaps
 if fetch "$ns" forgejo latest "$out/fetched.tar" > /dev/null 2>&1; then fail "snapshot-fetch.sh overwrites a file"; fi
 if fetch "$ns" forgejo not-an-id "$out/other.tar" > /dev/null 2>&1; then fail "snapshot-fetch.sh accepts a bad snapshot"; fi
 # A stream cut short (kubectl exec may end early without an error): fetched again, then refused.
-printf 'x\nx\n' > "$out/cuts"
+printf '0\n1\n' > "$out/cuts"
 fetch "$ns" forgejo latest "$out/retried.tar" > "$out/fetch-cut.txt" 2>&1 || { cat "$out/fetch-cut.txt" >&2; fail "snapshot-fetch.sh does not fetch a cut stream again"; }
 cmp -s "$out/retried.tar" "$out/dump-content" || fail "snapshot-fetch.sh keeps a cut stream"
-[[ "$(grep -c 'the stream was cut' "$out/fetch-cut.txt")" == 2 ]] || fail "snapshot-fetch.sh does not say the stream was cut"
-printf 'x\nx\nx\n' > "$out/cuts"
+[[ "$(grep -c 'the stream was cut or changed' "$out/fetch-cut.txt")" == 2 ]] || fail "snapshot-fetch.sh does not say the stream was cut"
+grep -q 'kubectl exit 1' "$out/fetch-cut.txt" || fail "snapshot-fetch.sh does not fetch again after kubectl fails"
+printf '0\n0\n1\n' > "$out/cuts"
 if fetch "$ns" forgejo latest "$out/cut.tar" > "$out/fetch-cut.txt" 2>&1; then fail "snapshot-fetch.sh accepts a stream cut three times"; fi
-grep -q 'three times' "$out/fetch-cut.txt" || { cat "$out/fetch-cut.txt" >&2; fail "snapshot-fetch.sh does not say why"; }
+grep -q 'three fetches differ' "$out/fetch-cut.txt" || { cat "$out/fetch-cut.txt" >&2; fail "snapshot-fetch.sh does not say why"; }
 [[ ! -e "$out/cut.tar" && ! -e "$out/cut.tar.partial" ]] || fail "snapshot-fetch.sh leaves a cut file"
 rm -f "$out/cuts"
 echo "    snapshot-fetch.sh: the latest snapshot streamed to a file with its checksum, the pod deleted; a cut stream fetched again, then refused; refusals"

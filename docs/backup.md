@@ -265,9 +265,9 @@ declaration and tried once when its backups are turned on:
    `technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh <namespace> <name> <snapshot ID or latest> <file>`
    starts a helper pod in the service's namespace (restic's image, `restricted`, the Secret
    `k8up-repo` in its environment, nothing mounted), streams `restic dump` of the snapshot to the
-   file, checks it has the size restic stored (a `kubectl exec` stream may end early without an
-   error: it fetches again, three tries, then refuses), writes its `.sha256` and deletes the pod.
-   What a backup command printed comes back as that
+   file, checks it against the SHA-256 of `restic dump` computed in the pod (a `kubectl exec`
+   stream may end early, with or without an error: it fetches again, three tries, then refuses),
+   writes its `.sha256` and deletes the pod. What a backup command printed comes back as that
    file (the forge's dump); a backed-up volume, as a tar (`--path` picks one of several);
 2. **The service's own steps**: stop it, put the data back, start it, check. The forge's:
    [forge.md](forge.md#restore).
