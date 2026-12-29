@@ -180,7 +180,7 @@ print_logs() {
     cat "$file" >&2
   done
   for file in "$logs_dir"/*.log; do
-    [ -e "$file" ] && [[ $file != *.previous.log ]] || continue
+    if [ ! -e "$file" ] || [[ $file == *.previous.log ]]; then continue; fi
     echo "--- $(basename "$file" .log), last lines:" >&2
     cat "$file" >&2
   done
