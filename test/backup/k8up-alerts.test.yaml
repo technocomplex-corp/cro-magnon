@@ -46,7 +46,7 @@ tests:
             exp_annotations:
               summary: No backup of grafana for 36 hours
               description: >-
-                No K8up backup succeeded in namespace grafana for 36 hours, or K8up's operator stopped
+                No K8up backup succeeded in namespace grafana for 36 hours (a Backup that ends 'nothing to backup' copied nothing and does not count), or K8up's operator stopped
                 reporting. Check the last Backups (kubectl -n grafana get backups.k8up.io) and their Jobs'
                 logs, and the operator's pod in namespace k8up (docs/backup.md#alerts).
       - eval_time: 5h
@@ -54,7 +54,8 @@ tests:
         exp_alerts: []
 
   # Backups stop: one at 1 h, none after. The alert fires once the last success is older than
-  # 36 h, plus `for`.
+  # 36 h, plus `for`. Nightly Backups that end `nothing to backup` look the same: K8up marks them
+  # Succeeded without a job, and does not count them in k8up_jobs_successful_counter.
   - name: backups stop
     interval: 5m
     input_series:
@@ -75,7 +76,7 @@ tests:
             exp_annotations:
               summary: No backup of forgejo for 36 hours
               description: >-
-                No K8up backup succeeded in namespace forgejo for 36 hours, or K8up's operator stopped
+                No K8up backup succeeded in namespace forgejo for 36 hours (a Backup that ends 'nothing to backup' copied nothing and does not count), or K8up's operator stopped
                 reporting. Check the last Backups (kubectl -n forgejo get backups.k8up.io) and their Jobs'
                 logs, and the operator's pod in namespace k8up (docs/backup.md#alerts).
 
@@ -101,7 +102,7 @@ tests:
             exp_annotations:
               summary: No backup of forgejo for 36 hours
               description: >-
-                No K8up backup succeeded in namespace forgejo for 36 hours, or K8up's operator stopped
+                No K8up backup succeeded in namespace forgejo for 36 hours (a Backup that ends 'nothing to backup' copied nothing and does not count), or K8up's operator stopped
                 reporting. Check the last Backups (kubectl -n forgejo get backups.k8up.io) and their Jobs'
                 logs, and the operator's pod in namespace k8up (docs/backup.md#alerts).
 

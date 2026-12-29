@@ -133,7 +133,7 @@ every declared service; the rules are unit-tested ([tests](#tests)):
 
 | Alert | Fires when | Severity |
 | --- | --- | --- |
-| `K8upBackupMissing` | A namespace with a backup Schedule has had no successful backup for 36 hours (`k8up.backupMaxAgeHours` of factory-monitoring), for an hour; also when the operator stops reporting (its last known Schedules count for 7 days). A new Schedule fires it until its first backup, on purpose | critical |
+| `K8upBackupMissing` | A namespace with a backup Schedule has had no successful backup for 36 hours (`k8up.backupMaxAgeHours` of factory-monitoring), for an hour; also when the operator stops reporting (its last known Schedules count for 7 days). A new Schedule fires it until its first backup, on purpose. A Backup that K8up ends `nothing to backup` ([below](#nothing-to-back-up)) does not count as a success | critical |
 | `K8upJobFailed` | The last backup, check or prune of a Schedule failed after its retries (two, `BACKUP_GLOBAL_BACKOFF_LIMIT`), until the next one of the same type succeeds | warning |
 | `PreUpgradeCopyFailed` | The [copy before an upgrade](#the-copy-before-an-upgrade) of a service failed (its hook Job, from kube-state-metrics), so its upgrade was not applied; until a sync of the service replaces the failed Job | critical |
 
@@ -148,7 +148,8 @@ VictoriaMetrics.
 technocomplex shell /run/technocomplex/ai-factory/scripts/backup/backup-now.sh <namespace> <name> [--tag TAG]...
 ```
 
-It creates a K8up `Backup` from the service's Schedule (its repository, PodConfig and settings,
+It first waits (`--pod-wait`, 5 minutes by default) for something to back up, and fails without
+creating anything if there is none ([nothing to back up](#nothing-to-back-up)). It creates a K8up `Backup` from the service's Schedule (its repository, PodConfig and settings,
 not its timing), tagged with the service's name, `manual` or the `--tag`s given, and the Backup's
 own name; waits until it ends; and prints, last, `snapshot <id> <date> <path>`: the ID a restore
 takes (the one snapshot K8up lists after the Backup and not before; if another backup of the
@@ -163,6 +164,11 @@ kubectl -n forgejo get schedules.k8up.io forgejo -o yaml | yq '{"apiVersion": "k
   | kubectl -n forgejo create -f -
 kubectl -n forgejo get backups.k8up.io forgejo-manual-1 -w
 ```
+
+If the Backup fails, it prints the last lines of its job pods, caught while they ran: K8up's job
+retries in the same pod, and Kubernetes deletes the pod, with its logs, once the Job gives up (for
+example restic refused by the bucket: `client.BucketExists: Unauthorized`, a token the bucket does
+not accept).
 
 The snapshots: `kubectl -n <namespace> get snapshots.k8up.io` (K8up lists them after each backup
 and prune), or `restic snapshots` with the values of the Secret `k8up-repo`.
@@ -199,8 +205,9 @@ charts/backup then renders, in the service's Application:
     `backup.activeDeadlineSeconds`), and records it in the ConfigMap **`<name>-pre-upgrade`**:
     the old and new versions, the snapshot's ID and date, the Backup and when it was taken,
     which the [rollback](#rollback) reads. Then the sync goes on and applies the new version;
-  - **the copy fails** (the Backup fails or does not end, no Schedule, no new snapshot, or one
-    without a path): the hook fails, so **the sync fails before anything is applied**: the
+  - **the copy fails** (nothing to back up within `backup.preUpgrade.podWaitSeconds`, 5 minutes, the Backup
+    fails, does not end or ends `nothing to backup`, no Schedule, no new snapshot, or one without a
+    path): the hook fails, so **the sync fails before anything is applied**: the
     running version keeps running on its data, and `PreUpgradeCopyFailed` fires (critical, until
     a sync of the service succeeds). Argo CD does not try the same revision again by itself: once
     the cause is fixed (often the backup itself, which `K8upJobFailed` names), sync the
@@ -235,6 +242,20 @@ Git. Comparing with the data's version, rather than with the last sync, is what 
 change" the trigger: the record moves with the data, in the same sync. Only the service's own
 values are read, so a release that changes something else takes no copy.
 
+### Nothing to back up
+
+K8up (2.16) marks a Backup **Succeeded** with the message `nothing to backup` when it starts no job:
+no pod among those the Schedule's `labelSelectors` select is Running with a backup command
+(`k8up.io/backupcommand`), and no volume among them is annotated `k8up.io/backup: "true"`. Restic
+then never runs and nothing is written, though the Backup says Succeeded. It happens while the
+service's pod is being replaced: a Deployment with the `Recreate` strategy (Forgejo's) has no
+Running pod for a while. So `backup-now.sh` and the [copy before an
+upgrade](#the-copy-before-an-upgrade) wait for such a pod (Running, not being deleted) or volume
+(Bound) before they create their Backup, fail if none comes, and fail on a Backup that ends
+`nothing to backup` all the same. A nightly Backup that ends that way does not count as a success:
+`K8upBackupMissing` fires once the last real one is older than 36 hours. To see it:
+`kubectl -n <namespace> get backups.k8up.io -o yaml | yq '.items[] | .metadata.name + ": " + (.status.conditions[] | select(.type == "Completed") | .message)'`.
+
 ## Restore
 
 Every restore starts the same way, then follows the service's own procedure, documented with its
@@ -244,7 +265,9 @@ declaration and tried once when its backups are turned on:
    `technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh <namespace> <name> <snapshot ID or latest> <file>`
    starts a helper pod in the service's namespace (restic's image, `restricted`, the Secret
    `k8up-repo` in its environment, nothing mounted), streams `restic dump` of the snapshot to the
-   file, writes its `.sha256` and deletes the pod. What a backup command printed comes back as that
+   file, checks it against the SHA-256 of `restic dump` computed in the pod (a `kubectl exec`
+   stream may end early, with or without an error: it fetches again, three tries, then refuses),
+   writes its `.sha256` and deletes the pod. What a backup command printed comes back as that
    file (the forge's dump); a backed-up volume, as a tar (`--path` picks one of several);
 2. **The service's own steps**: stop it, put the data back, start it, check. The forge's:
    [forge.md](forge.md#restore).
@@ -403,8 +426,9 @@ On pull requests, the `backup` workflow (nothing runs on a cluster: the owner's 
   PodConfig's settings; the alerts' unit tests with vmalert-tool
   ([`test/backup/k8up-alerts.test.yaml`](../test/backup/k8up-alerts.test.yaml): daily backups, a
   new Schedule, backups that stop, an operator that goes silent or restarts, deleted Schedules,
-  failed jobs, a failed pre-upgrade copy), which fail on a broken rule; `backup-now.sh` and
-  `snapshot-fetch.sh` against a stub of kubectl, and `snapshot-fetch.sh`'s pod at `restricted`. K8up's
+  failed jobs, a failed pre-upgrade copy), which fail on a broken rule; `backup-now.sh` (its Backup, nothing to
+  back up refused, a Backup that ends `nothing to backup` refused, a failed job's log shown) and
+  `snapshot-fetch.sh` (a cut stream fetched again, then refused) against a stub of kubectl, and `snapshot-fetch.sh`'s pod at `restricted`. K8up's
   resources are validated against the CRDs of the pinned chart, the schema catalog lagging behind.
   The copy before an upgrade: charts/backup reads the service's values as its chart does; the
   forge's version (its image tag, the instance's winning) in the hook and in the record; the hook
@@ -414,7 +438,10 @@ On pull requests, the `backup` workflow (nothing runs on a cluster: the owner's 
   Kubernetes API that answers for K8up: no copy without a version change or without a record, a
   copy and its record on a version change (its tags, the Schedule's settings), a running backup
   waited for and a late older snapshot ignored, a failed copy, one that never ends or leaves no
-  snapshot, a missing Schedule, the version a rollback came back from, names that fit K8up's;
+  snapshot, nothing to back up (no pod, one not Running, being deleted, unannotated or not
+  selected; the pod being replaced waited for, the wait bounded; an annotated volume), a Backup that
+  ends `nothing to backup`, a missing Schedule, the version a rollback came back from, names that
+  fit K8up's;
 - [`test/backup/rollback.sh`](../test/backup/rollback.sh): the rollback on a simulated upgrade of
   the forge, against a fake kubectl that plays the cluster, K8up and Argo CD, with the instance's
   own Application above the root application: its refusals (no pre-upgrade copy, no `--confirm`,

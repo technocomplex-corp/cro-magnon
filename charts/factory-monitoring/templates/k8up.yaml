@@ -46,6 +46,10 @@ spec:
         # operator stops reporting (down, or its metrics no longer scraped), and keep it quiet
         # once the namespace's Schedules are deleted (the count drops to 0). A new Schedule fires
         # it until its first backup, on purpose: run one (docs/backup.md#a-backup-now).
+        # A Backup that K8up ends `nothing to backup` (no pod or volume to back up when it started,
+        # restic never ran) is marked Succeeded without a job, so it does not move
+        # k8up_jobs_successful_counter (K8up 2.16, operator/backupcontroller/executor.go): it does not
+        # clear the alert.
         - alert: K8upBackupMissing
           expr: >-
             (
@@ -61,7 +65,7 @@ spec:
           annotations:
             summary: {{ printf "No backup of {{ $labels.namespace }} for %v hours" $k.backupMaxAgeHours | quote }}
             description: >-
-              {{ printf "No K8up backup succeeded in namespace {{ $labels.namespace }} for %v hours, or K8up's operator stopped reporting. Check the last Backups (kubectl -n {{ $labels.namespace }} get backups.k8up.io) and their Jobs' logs, and the operator's pod in namespace %s (docs/backup.md#alerts)." $k.backupMaxAgeHours $k.namespace }}
+              {{ printf "No K8up backup succeeded in namespace {{ $labels.namespace }} for %v hours (a Backup that ends 'nothing to backup' copied nothing and does not count), or K8up's operator stopped reporting. Check the last Backups (kubectl -n {{ $labels.namespace }} get backups.k8up.io) and their Jobs' logs, and the operator's pod in namespace %s (docs/backup.md#alerts)." $k.backupMaxAgeHours $k.namespace }}
         # The last job of a Schedule (backup, check or prune) failed after its retries. It clears
         # when the next job of the same type succeeds (the operator forgets it when it restarts).
         - alert: K8upJobFailed

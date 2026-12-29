@@ -15,6 +15,9 @@
 #   --path PATH         the path inside the snapshot (default: its only path)
 #   --dry-run           prints the helper pod and changes nothing
 #
+# The file is kept only with the SHA-256 of what restic stored (computed in the helper pod first):
+# a stream cut short or changed is fetched again (three tries), then refused.
+#
 # Run it from the owner's machine, with kubectl and yq, for example in the toolbox:
 #   technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh forgejo forgejo latest forgejo-dump.tar
 # (`technocomplex shell` mounts the current directory, where FILE goes.) Environment:
@@ -131,8 +134,26 @@ if [ -z "$path" ]; then
     || fail "snapshot $id holds several paths ($(yq -p json '.[0].paths | join(" ")' <<<"$listed")): give --path"
   path=$(yq -p json '.[0].paths[0]' <<<"$listed")
 fi
+# The SHA-256 of what `restic dump` gives, computed in the helper pod: the stream through
+# kubectl exec may end early, without an error or with one, so the file is kept only when it has
+# the same checksum (a file of a backup command, or the tar of a backed-up directory, which
+# restic dump writes the same every time).
+# shellcheck disable=SC2016 # expanded by the helper pod's shell
+# (The image's busybox sh may lack pipefail: a failed restic is told by a mark in /tmp.)
+want=$(k -n "$namespace" exec "$pod" -- sh -c 'rm -f /tmp/dump-failed
+  { RESTIC_REPOSITORY="s3:${S3_ENDPOINT%/}/${S3_BUCKET}" restic dump "$@" || touch /tmp/dump-failed; } | sha256sum
+  [ ! -e /tmp/dump-failed ]' restic "$id" "$path") || fail "restic dump of $path in snapshot $id failed in the helper pod (its error above)"
+want=${want%% *}
+[[ $want =~ ^[0-9a-f]{64}$ ]] || fail "no checksum of $path in snapshot $id from the helper pod"
 echo "Fetching $path of snapshot $id ($(yq -p json '.[0].time' <<<"$listed"), tags $(yq -p json '.[0].tags // [] | join(",")' <<<"$listed")) to $file..."
-restic dump "$id" "$path" > "$file.partial"
+for attempt in 1 2 3; do
+  status=0
+  restic dump "$id" "$path" > "$file.partial" || status=$?
+  got=$(sha256sum < "$file.partial")
+  [ "${got%% *}" != "$want" ] || break
+  echo "Attempt $attempt: $(wc -c < "$file.partial" | tr -d ' ') bytes received (kubectl exit $status), not what restic stored: the stream was cut or changed." >&2
+  [ "$attempt" -lt 3 ] || fail "snapshot $id: three fetches differ from what restic stored (SHA-256 $want): $file not written"
+done
 mv "$file.partial" "$file"
 (cd "$(dirname "$file")" && sha256sum "$(basename "$file")") > "$file.sha256"
 echo "Done: $file ($(du -h "$file" | cut -f1)) and $file.sha256."

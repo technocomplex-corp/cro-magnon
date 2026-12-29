@@ -2,7 +2,9 @@
 """A fake kubectl for test/backup/rollback.sh: the cluster is one JSON file ($FAKE_STATE), objects
 keyed `<kind>/<namespace>/<name>`; every call is logged to $FAKE_LOG. It plays K8up's part (a Backup
 succeeds, or fails with $FAKE_STATE's `backupFails`, and adds a snapshot) and Argo CD's (an
-`operation` patched on an Application ends Succeeded, and is recorded in `synced`)."""
+`operation` patched on an Application ends Succeeded, and is recorded in `synced`). The namespace
+holds the service's pod, Running with its backup command, unless $FAKE_STATE's `noPod`; label
+selectors are not evaluated."""
 
 import json
 import os
@@ -18,6 +20,8 @@ KINDS = {
     "schedules.k8up.io": "schedule",
     "backups.k8up.io": "backup",
     "jobs": "job",
+    "pods": "pod",
+    "persistentvolumeclaims": "persistentvolumeclaim",
 }
 
 
@@ -67,7 +71,13 @@ def main(argv):
         output = opt("-o") or ""
         if name is None:
             items = [o for k, o in objects.items() if k.startswith(f"{kind}/{ns}/")]
-            print(json.dumps({"items": items}))
+            if kind == "pod" and not items and not state.get("noPod"):
+                items = [{"metadata": {"name": "service-1", "annotations": {"k8up.io/backupcommand": "dump"}},
+                          "status": {"phase": "Running"}}]
+            if output == "name":
+                print("\n".join(f"{kind}/{(o.get('metadata') or {}).get('name')}" for o in items))
+            else:
+                print(json.dumps({"items": items}))
             return 0
         obj = objects.get(f"{kind}/{ns}/{name}")
         if obj is None:
@@ -78,6 +88,8 @@ def main(argv):
             if path == "{.spec.syncPolicy.automated}":
                 auto = (obj.get("spec") or {}).get("syncPolicy", {}).get("automated")
                 print(json.dumps(auto, separators=(",", ":")) if auto else "", end="")
+            elif "Completed" in path and path.endswith(".message}"):
+                print(state.get("backupMessage", ""), end="")
             elif "Completed" in path:
                 print("Failed" if state.get("backupFails") else "Succeeded", end="")
             return 0
