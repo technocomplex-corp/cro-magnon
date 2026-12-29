@@ -463,7 +463,10 @@ On pull requests, the `backup` workflow (nothing runs on a cluster: the owner's 
   short, the Job's script leaving the volume as it was; it replaces a volume's old content
   (`lost+found` kept) with the dump laid out, as `from-dump` lays it out, and a second Forgejo
   starts on it and holds the same repositories, branches, pull requests, issues,
-  accounts, runners and package (its file included).
+  accounts, runners and package (its file included). Then a dump taken while CI creates a task
+  (its steps and output in the real export, the task not): imported as is, the next task fails on
+  its steps; laid out by `restore_layout.py`, the orphaned rows are gone and a new task takes an id
+  above the lost one.
 
 On the cluster, each service's restore, tried once when its backups are turned on (the forge's:
 [forge.md](forge.md#try-it-once)), and the [end-to-end test](#try-it-once-the-end-to-end-test) of

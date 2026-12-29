@@ -156,6 +156,97 @@ def main():
         check(result.returncode == 0, f"an export with unistr() was refused: {result.stderr}")
         check(names_in(data) == [("caf\u00e9\nd\\x\U0001F600",)], f"unistr() gave {names_in(data)}")
 
+        # A dump taken while CI runs (docs/forge.md#restore): forgejo dump reads each table on its
+        # own and leaves sqlite_sequence out, so the steps and output of task 3, created between the
+        # read of action_task and theirs, are in the export without their task. Imported as is, the
+        # next task takes id 3 again and its steps fail, as on a live forge after such a restore.
+        busy = ("CREATE TABLE `action_task` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `job_id` INTEGER NULL);\n"
+                "CREATE TABLE `action_run_job` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `task_id` INTEGER NULL);\n"
+                "CREATE TABLE `action_task_step` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `task_id` INTEGER NULL,"
+                " `index` INTEGER NULL);\n"
+                "CREATE UNIQUE INDEX `UQE_action_task_step_task_index` ON `action_task_step` (`task_id`,`index`);\n"
+                "CREATE TABLE `action_task_output` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `task_id` INTEGER NULL,"
+                " `output_key` TEXT NULL);\n"
+                "CREATE UNIQUE INDEX `UQE_action_task_output_task_id_output_key` ON `action_task_output` (`task_id`,`output_key`);\n"
+                "INSERT INTO `action_task` (`id`, `job_id`) VALUES (1, 1);\n"
+                "INSERT INTO `action_task` (`id`, `job_id`) VALUES (2, 2);\n"
+                "INSERT INTO `action_run_job` (`id`, `task_id`) VALUES (1, 1);\n"
+                "INSERT INTO `action_run_job` (`id`, `task_id`) VALUES (2, 2);\n"
+                "INSERT INTO `action_run_job` (`id`, `task_id`) VALUES (3, 0);\n"
+                "INSERT INTO `action_task_step` (`id`, `task_id`, `index`) VALUES (1, 1, 0);\n"
+                "INSERT INTO `action_task_step` (`id`, `task_id`, `index`) VALUES (2, 2, 0);\n"
+                "INSERT INTO `action_task_step` (`id`, `task_id`, `index`) VALUES (3, 3, 0);\n"
+                "INSERT INTO `action_task_step` (`id`, `task_id`, `index`) VALUES (4, 3, 1);\n"
+                "INSERT INTO `action_task_output` (`id`, `task_id`, `output_key`) VALUES (1, 3, 'digest');\n")
+
+        def new_task(db):
+            """What CreateTaskForRunner does: a task, then its steps, in one transaction."""
+            con = sqlite3.connect(db)
+            try:
+                with con:
+                    task = con.execute("INSERT INTO action_task (job_id) VALUES (3)").lastrowid
+                    con.executemany("INSERT INTO action_task_step (task_id, `index`) VALUES (?, ?)",
+                                    [(task, 0), (task, 1)])
+                return task
+            finally:
+                con.close()
+
+        as_is = os.path.join(tmp, "as-is.db")
+        con = sqlite3.connect(as_is)
+        con.executescript(busy)
+        con.close()
+        try:
+            new_task(as_is)
+            check(False, "the busy export does not reproduce the failure")
+        except sqlite3.IntegrityError as error:
+            check("action_task_step.task_id" in str(error), f"unexpected failure: {error}")
+        make_dump(dump, {"forgejo-db.sql": busy})
+        data = empty_dir()
+        result = run(dump, data)
+        check(result.returncode == 0, f"a dump taken while CI runs was refused: {result.stderr}")
+        check("Deleted 2 rows of action_task_step whose action_task" in result.stdout
+              and "Deleted 1 rows of action_task_output whose action_task" in result.stdout, f"unexpected output: {result.stdout}")
+        db = os.path.join(data, "forgejo.db")
+        con = sqlite3.connect(db)
+        left = [con.execute(f"SELECT count(*) FROM {t} WHERE task_id NOT IN (SELECT id FROM action_task)").fetchone()[0]
+                for t in ("action_task_step", "action_task_output")]
+        steps = con.execute("SELECT task_id, `index` FROM action_task_step ORDER BY id").fetchall()
+        jobs = con.execute("SELECT id, task_id FROM action_run_job ORDER BY id").fetchall()
+        con.close()
+        check(left == [0, 0], f"orphaned task rows left: {left}")
+        check(steps == [(1, 0), (2, 0)] and jobs == [(1, 1), (2, 2), (3, 0)], f"other rows changed: {steps} {jobs}")
+        try:
+            task = new_task(db)
+        except sqlite3.IntegrityError as error:
+            check(False, f"a new task still fails after the restore: {error}")
+        check(task == 4, f"the new task took id {task}, not one above the lost task 3")
+
+        # The same export without a missing task: nothing deleted, the ids go on as before.
+        make_dump(dump, {"forgejo-db.sql": busy.split("INSERT INTO `action_task_step` (`id`, `task_id`, `index`) VALUES (3")[0]})
+        data = empty_dir()
+        result = run(dump, data)
+        check(result.returncode == 0 and "Deleted" not in result.stdout and "next id" not in result.stdout,
+              f"a consistent export was changed: {result.stdout} {result.stderr}")
+        check(new_task(os.path.join(data, "forgejo.db")) == 3, "a consistent export's next task id moved")
+
+        # DB_SOURCE=raw: the dump's own database file is cleaned the same way.
+        raw = os.path.join(tmp, "busy-raw.db")
+        con = sqlite3.connect(raw)
+        con.executescript(busy)
+        con.close()
+        with open(raw, "rb") as f:
+            make_dump(dump, {"data/forgejo.db": None})
+            with tarfile.open(dump, "a") as tar:
+                content = f.read()
+                info = tarfile.TarInfo("data/forgejo.db")
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+        data = empty_dir()
+        result = run(dump, data, env={"DB_SOURCE": "raw"})
+        check(result.returncode == 0 and "Deleted 2 rows of action_task_step whose action_task" in result.stdout,
+              f"DB_SOURCE=raw kept the orphaned rows: {result.stdout} {result.stderr}")
+        check(new_task(os.path.join(data, "forgejo.db")) == 4, "DB_SOURCE=raw: the next task id is not above 3")
+
         # A member escaping the directory is refused.
         evil = empty_dir()
         make_dump(dump, {"data/../../escaped": "x"})

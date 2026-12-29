@@ -874,7 +874,13 @@ The IDs: `backup-now.sh` prints one, `kubectl -n forgejo get snapshots.k8up.io` 
    - finds the snapshot (one, with one path: the dump) and `restic dump`s it to the scratch;
    - lays it out with [`restore_layout.py`](../scripts/forge/restore_layout.py): checks the dump is
      a whole tar with a database export, rebuilds the SQLite database from that export (the SQLite
-     file the dump copied live may be torn), maps the dump onto the volume's layout;
+     file the dump copied live may be torn), maps the dump onto the volume's layout. It also deletes
+     the Actions task rows whose task the dump lacks, and keeps `action_task`'s next id above every
+     task id the database names. `forgejo dump` reads each table on its own and leaves SQLite's
+     `sqlite_sequence` out, so a dump taken while CI creates a task may hold that task's steps
+     without the task. Kept, they would make every next task fail (`UNIQUE constraint failed:
+     action_task_step.task_id, action_task_step.index`) and no runner could take a job. The log
+     says `Deleted <n> rows of ...` when it removed some;
    - only then replaces the volume's content (`lost+found` kept) and checks the number of entries.
      A failure before that leaves the volume as it was; its log says `Replacing the volume's
      content` when it started.
@@ -901,8 +907,10 @@ Secret `forgejo-oidc` at each start.
 
 When the backups are turned on (owner, 2026-12-28: no monthly restore test), the owner tries the
 restore once, on the live forge, at a quiet moment, right after a backup, so that nothing is lost:
-CI idle, [a backup now](#a-backup-now), then the restore above with its snapshot ID, and
-`forge-volume.sh start`. Then
+CI idle (no run *Running* or *Waiting*, every runner *Idle* in *Site administration > Actions >
+Runners*), [a backup now](#a-backup-now), then the restore above with its snapshot ID, and
+`forge-volume.sh start`. A backup taken while a job starts loses that job, and can hold its task's
+steps without the task, which the restore deletes (step 2). Then
 check, and note the result in an issue of the instance repository:
 
 - the web UI: sign in through single sign-on and with the local admin; the repositories, a few

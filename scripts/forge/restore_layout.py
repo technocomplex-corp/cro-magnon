@@ -14,7 +14,18 @@ in /data/gitea/conf/app.ini). The dump's members are mapped onto it in one pass:
 
 The SQLite file copied as is by the dump (data/forgejo.db) may have been read during a write, so
 the database is rebuilt from the SQL export instead; DB_SOURCE=raw keeps the copied file, as a
-fallback when the export does not import. Everything that can fail on a bad dump (a dump cut
+fallback when the export does not import.
+
+`forgejo dump` reads each table on its own, outside any transaction, and leaves out SQLite's
+sqlite_sequence (xorm's DumpTables). A dump taken while CI runs may then hold the steps or outputs
+of an Actions task created between the read of action_task and theirs, without the task. The
+import would set action_task's AUTOINCREMENT to the highest task it holds, Forgejo would give the
+lost task's id to its next task, and inserting that task's steps would fail on the leftover ones
+(UNIQUE action_task_step.task_id, index): no runner could take a job again. So the layout deletes
+the task rows whose task is missing (docs/forge.md#restore), and keeps action_task's
+AUTOINCREMENT above every task id the database names, so that no new task takes a lost id.
+
+Everything that can fail on a bad dump (a dump cut
 short, without a database export, an export that does not import) fails before the directory
 changes. scripts/forge/restore_in_cluster.py (the restore Job) runs it next to the volume, then
 replaces the volume's content with the directory; scripts/forge/forge-volume.sh `from-dump` runs
@@ -135,7 +146,53 @@ def import_sql(dump, work_dir):
     con.close()
     os.remove(sql)
     check_database(db)
+    drop_orphan_task_rows(db)
     return db
+
+
+# Rows that belong to one Actions task or step, with a unique key on it, in the order they are
+# cleaned: (table, column, parent table). Left without their parent by a dump taken while a task
+# was created, they make the next task (or step) that takes the lost id fail.
+ORPHAN_ROWS = (
+    ("action_task_step_summary", "task_id", "action_task"),  # Forgejo 17 and later
+    ("action_task_step", "task_id", "action_task"),
+    ("action_task_output", "task_id", "action_task"),
+    ("action_task_step_summary", "step_id", "action_task_step"),
+)
+# Tables that name a task: no new task may take a task id one of them names, even one that is
+# gone (its log file in storage is named after it too).
+TASK_REFERENCES = ("action_task_step", "action_task_output", "action_task_step_summary", "action_run_job")
+
+
+def drop_orphan_task_rows(db):
+    """Deletes the Actions task rows whose task (or step) the database does not hold, and raises
+    action_task's AUTOINCREMENT above every task id it names; returns the rows deleted."""
+    con = sqlite3.connect(db)
+    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if "action_task" not in tables:
+        con.close()
+        return 0
+    deleted = 0
+    with con:
+        named = [con.execute(f"SELECT max(task_id) FROM {t}").fetchone()[0] for t in TASK_REFERENCES if t in tables]
+        highest = max([n for n in named if n] + [con.execute("SELECT max(id) FROM action_task").fetchone()[0] or 0])
+        for table, column, parent in ORPHAN_ROWS:
+            if table in tables and parent in tables:
+                rows = con.execute(f"DELETE FROM {table} WHERE {column} NOT IN (SELECT id FROM {parent})").rowcount
+                if rows:
+                    print(f"Deleted {rows} rows of {table} whose {parent} is not in the dump")
+                deleted += rows
+        sql = con.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'action_task'").fetchone()[0]
+        if highest and "AUTOINCREMENT" in (sql or "").upper() and "sqlite_sequence" in tables:
+            seq = con.execute("SELECT max(seq) FROM sqlite_sequence WHERE name = 'action_task'").fetchone()[0]
+            if seq is None:
+                con.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('action_task', ?)", (highest,))
+            elif seq < highest:
+                con.execute("UPDATE sqlite_sequence SET seq = ? WHERE name = 'action_task'", (highest,))
+            if seq is None or seq < highest:
+                print(f"action_task's next id set above {highest}, the highest task id the database names")
+    con.close()
+    return deleted
 
 
 def check_database(db):
@@ -188,6 +245,7 @@ def main():
             print(f"DB_SOURCE={db_source}: keeping the database file of the dump")
             if not os.path.isfile(db):
                 sys.exit(f"error: the dump has no database file at {db}")
+            drop_orphan_task_rows(db)
         tables = check_database(db)
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
