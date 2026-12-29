@@ -203,6 +203,21 @@ for mode in backup restore; do
   # One name per mode: both are in the same set of resources here.
   "$root/scripts/forge/forge-volume.sh" manifest "$mode" | yq ".metadata.name += \"-$mode\""
 done >> "$out/all.yaml"
+# The Job of scripts/forge/restore-snapshot.sh (the restore in the cluster) too: it mounts the
+# volume, a scratch emptyDir, its scripts and restic's binary, and reads only the repository's Secret.
+"$root/scripts/forge/restore-snapshot.sh" --manifest latest > "$out/restore-job.txt"
+[[ "$(yq '[.spec.template.spec.volumes[] | (.persistentVolumeClaim.claimName // .configMap.name // (select(has("emptyDir")) | "emptyDir:" + .name))] | join(" ")' "$out/restore-job.txt")" \
+  == "forgejo-data emptyDir:scratch forge-restore-scripts emptyDir:tools emptyDir:tmp" ]] \
+  || fail "the restore Job mounts more than the volume, its scratch, its scripts, restic and /tmp"
+[[ "$(yq '[.. | select(has("secretRef") or has("secretKeyRef") or has("secret")) ] | length' "$out/restore-job.txt")" == 1 \
+  && "$(yq '.spec.template.spec.containers[0].envFrom[0].secretRef.name' "$out/restore-job.txt")" == k8up-repo ]] \
+  || fail "the restore Job reads another Secret than k8up-repo"
+[[ "$(yq '.spec.backoffLimit' "$out/restore-job.txt")" == 0 ]] || fail "Kubernetes must not run the restore again by itself"
+# shellcheck disable=SC2016 # sed's pattern, not a shell expansion
+fetch_restic="$(sed -n 's/^image=\${RESTIC_IMAGE:-\(.*\)}$/\1/p' "$root/scripts/backup/snapshot-fetch.sh")"
+[[ -n "$fetch_restic" && "$(yq '.spec.template.spec.initContainers[0].image' "$out/restore-job.txt")" == "$fetch_restic" ]] \
+  || fail "the restore Job and snapshot-fetch.sh run different restic images"
+{ printf -- '---\n'; cat "$out/restore-job.txt"; } >> "$out/all.yaml"
 
 echo "==> Kubernetes API rules"
 # shellcheck source=test/lib/kubeconform-args.sh
@@ -285,6 +300,7 @@ shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forgejo-runner/files/*.sh \
 python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' \
   "$root"/charts/forge-config/scripts/*.py "$root"/scripts/forge/*.py "$root"/test/forge/*.py
 python3 "$root/test/forge/restore_layout_test.py"
+python3 "$root/test/forge/restore_in_cluster_test.py"
 bash "$root/test/forge/runner-janitor.sh"
 bash "$root/test/ci/changed.sh"
 "$root/test/forge/forge-volume.sh"

@@ -16,8 +16,9 @@ The SQLite file copied as is by the dump (data/forgejo.db) may have been read du
 the database is rebuilt from the SQL export instead; DB_SOURCE=raw keeps the copied file, as a
 fallback when the export does not import. Everything that can fail on a bad dump (a dump cut
 short, without a database export, an export that does not import) fails before the directory
-changes. scripts/forge/forge-volume.sh `from-dump` runs it on the owner's machine, then puts the
-directory on the volume with its `restore`. FORGEJO_DATA_ROOT (default /data) is for the tests.
+changes. scripts/forge/restore_in_cluster.py (the restore Job) runs it next to the volume, then
+replaces the volume's content with the directory; scripts/forge/forge-volume.sh `from-dump` runs
+it on the owner's machine. FORGEJO_DATA_ROOT (default /data) is for the tests.
 """
 
 import os

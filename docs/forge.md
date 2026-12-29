@@ -732,14 +732,13 @@ everything done on the forge since it was taken (`--dry-run` says since when, an
 the forge holds then is taken first, tagged `pre-rollback`):
 
 ```sh
-cd <a directory with room for the forge's data, twice>
 technocomplex rollback forgejo --dry-run
 technocomplex rollback forgejo --confirm
 ```
 
-It holds Argo CD's automatic sync (the instance's own Application, `root`, `forgejo`), fetches the
-pre-upgrade snapshot and puts it on Forgejo's volume ([`restore-snapshot.sh`](../scripts/forge/restore-snapshot.sh):
-the [restore](#restore)'s steps 1 to 4), then syncs `forgejo` to its deployment before the upgrade,
+It holds Argo CD's automatic sync (the instance's own Application, `root`, `forgejo`), puts the
+pre-upgrade snapshot on Forgejo's volume inside the cluster ([`restore-snapshot.sh`](../scripts/forge/restore-snapshot.sh):
+the [restore](#restore), nothing large through the owner's link), then syncs `forgejo` to its deployment before the upgrade,
 which starts the old Forgejo on the restored data. Then the checks above, on the old version; then
 the revert of the instance's pull request, merged on the forge and pushed to its GitHub mirror,
 and `technocomplex rollback forgejo --finish` ([backup.md](backup.md#the-instances-pin-after-a-rollback)).
@@ -846,41 +845,50 @@ Secret `k8up-repo`, or the bucket's size in Cloudflare.
 
 ## Restore
 
-The forge's restore, from a snapshot of its K8up backup, with tools of the owner's machine (in the
-toolbox) and the cold-copy script of the [upgrade](#upgrade); it replaces the whole volume
-`forgejo-data` and loses what the forge did since the snapshot. `technocomplex restore-forge` will
-drive the same steps ([recovery](product-spec.md#recovery)).
+The forge's restore, from a snapshot of its K8up backup, **inside the cluster**: it replaces the
+whole volume `forgejo-data` and loses what the forge did since the snapshot. Nothing large crosses
+the owner's link to the cluster: a long `kubectl exec` stream through a VPN may be cut (as seen on an
+instance: a dump of about 96 MB cut after about 50 s, every try), so the dump is fetched and laid
+out by a Job next to the volume. `technocomplex restore-forge` will drive the same steps
+([recovery](product-spec.md#recovery)).
 
 ```sh
-cd <a directory with room for the dump, twice>
-fetch() { technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh "$@"; }
-tc() { technocomplex shell /run/technocomplex/ai-factory/scripts/forge/forge-volume.sh "$@"; }
+technocomplex shell /run/technocomplex/ai-factory/scripts/forge/restore-snapshot.sh <snapshot ID or latest> --dry-run
+technocomplex shell /run/technocomplex/ai-factory/scripts/forge/restore-snapshot.sh <snapshot ID or latest> --confirm
+technocomplex shell /run/technocomplex/ai-factory/scripts/forge/forge-volume.sh start
 ```
 
-1. **Fetch the snapshot**: `fetch forgejo forgejo <snapshot ID or latest> forgejo-dump.tar` (a
-   helper pod in `forgejo`, restic's image, `restricted`, streams `restic dump` to the file, then
-   `forgejo-dump.tar.sha256`). The IDs: `backup-now.sh` prints one, `kubectl -n forgejo get
-   snapshots.k8up.io` lists them;
-2. **Lay it out**: `tc from-dump forgejo-dump.tar forgejo-volume.tar`, on this machine, changes
-   nothing on the cluster: [`restore_layout.py`](../scripts/forge/restore_layout.py) checks the dump
-   is a whole tar with a database export, rebuilds the SQLite database from that export (the
-   SQLite file the dump copied live may be torn; `DB_SOURCE=raw` keeps it instead, if the export
-   does not import), maps the dump onto the volume's layout, and the volume's content is written
-   as `forgejo-volume.tar` with its `.sha256`;
-3. **Stop Forgejo**: wait until CI is idle, then `tc stop` (Argo CD's automatic sync of `forgejo`
-   and of the Applications above it held, [`root` and the instance's own](backup.md#automatic-sync-held),
-   Forgejo scaled to 0);
-4. **Put it on the volume**: `tc restore forgejo-volume.tar --confirm` empties the volume and
-   extracts the tar into it, as Forgejo's user, and checks the number of entries;
-5. **Start Forgejo**: `tc start`, on the version the dump was taken with (the version of the
-   snapshot's day; a newer one migrates it), then the checks below. Before a mirror pushes the
-   restored, older state to GitHub, compare with the mirrors ([recovery](product-spec.md#recovery)).
+The IDs: `backup-now.sh` prints one, `kubectl -n forgejo get snapshots.k8up.io` lists them.
+[`restore-snapshot.sh`](../scripts/forge/restore-snapshot.sh), in order:
 
-Steps 1 to 4 in one script, which keeps the files of a run cut short and starts again where it
-stopped: `technocomplex shell /run/technocomplex/ai-factory/scripts/forge/restore-snapshot.sh
-<snapshot ID or latest> --confirm` ([`restore-snapshot.sh`](../scripts/forge/restore-snapshot.sh),
-`--dry-run` first; with `latest`, it fetches again every time). It is the restore the forge declares for [`technocomplex
-rollback`](backup.md#rollback).
+1. **Stops Forgejo**: wait until CI is idle first. `forge-volume.sh stop` holds Argo CD's automatic
+   sync of `forgejo` and of the Applications above it ([`root` and the instance's
+   own](backup.md#automatic-sync-held)) and scales Forgejo to 0; `forge-volume.sh check` then makes
+   sure no other pod mounts the volume;
+2. **Runs the Job `forge-restore`** in `forgejo`, at Pod Security `restricted`, as Forgejo's user,
+   with the scripts of the owner's clone in the ConfigMap `forge-restore-scripts`, restic's binary
+   (its image, as `snapshot-fetch.sh`) and Python (the pre-upgrade hook's image). It mounts the
+   volume, a scratch `emptyDir` (20 GiB at most, `FORGE_RESTORE_SCRATCH`: the dump and its layout,
+   about twice the forge's data, on the node's disk) and reads the Secret `k8up-repo` only.
+   [`restore_in_cluster.py`](../scripts/forge/restore_in_cluster.py):
+   - finds the snapshot (one, with one path: the dump) and `restic dump`s it to the scratch;
+   - lays it out with [`restore_layout.py`](../scripts/forge/restore_layout.py): checks the dump is
+     a whole tar with a database export, rebuilds the SQLite database from that export (the SQLite
+     file the dump copied live may be torn), maps the dump onto the volume's layout;
+   - only then replaces the volume's content (`lost+found` kept) and checks the number of entries.
+     A failure before that leaves the volume as it was; its log says `Replacing the volume's
+     content` when it started.
+3. **Prints the Job's log**, and deletes the Job and its ConfigMap. On a failure it keeps them, for
+   their log, and Forgejo stays stopped: fix the cause, run it again (it starts over);
+4. leaves **Forgejo stopped**: `forge-volume.sh start` starts it, on the version Git holds, which
+   must be the version the dump was taken with (the version of the snapshot's day; a newer one
+   migrates it). Then the checks below. Before a mirror pushes the restored, older state to
+   GitHub, compare with the mirrors ([recovery](product-spec.md#recovery)).
+
+It is the restore the forge declares for [`technocomplex rollback`](backup.md#rollback), which
+starts the previous version itself. A copy of the dump on the owner's machine is no longer needed;
+`snapshot-fetch.sh` still fetches one (checked against restic's own checksum), and
+`forge-volume.sh from-dump` still lays one out locally, for a look at it.
 
 What comes back: the repositories, issues, pull requests, accounts and organizations, packages, LFS
 objects, attachments, Actions history, and the runners' registrations (in the database, with their
@@ -893,7 +901,8 @@ Secret `forgejo-oidc` at each start.
 
 When the backups are turned on (owner, 2026-12-28: no monthly restore test), the owner tries the
 restore once, on the live forge, at a quiet moment, right after a backup, so that nothing is lost:
-CI idle, [a backup now](#a-backup-now), then the five steps above with its snapshot ID. Then
+CI idle, [a backup now](#a-backup-now), then the restore above with its snapshot ID, and
+`forge-volume.sh start`. Then
 check, and note the result in an issue of the instance repository:
 
 - the web UI: sign in through single sign-on and with the local admin; the repositories, a few
@@ -903,8 +912,9 @@ check, and note the result in an issue of the instance repository:
 - a push mirror syncs to GitHub, a Job of `forge-config` succeeds and changes nothing.
 
 The same steps, without a cluster, run on every pull request with Forgejo's own binary
-([tests](#tests)): the dump of a forge with content, laid out by `from-dump`, gives back the same
-repositories, branches, pull requests, issues, accounts, runners and packages.
+([tests](#tests)): the dump of a forge with content, put on a volume by the restore Job's script
+(with a stub of restic), gives back the same repositories, branches, pull requests, issues,
+accounts, runners and packages.
 
 ## Rescue
 
@@ -968,7 +978,15 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   against a stub of kubectl: its refusals (Forgejo running, Argo CD's sync on, no `--confirm`, a
   damaged copy), `--dry-run` changing nothing, a copy that restores the volume as it was, and
   `stop` and `start` holding and giving back the automatic sync of `root` and `forgejo`
-  ([`sync-hold.sh`](../scripts/backup/sync-hold.sh), tested with the [rollback](backup.md#tests));
+  ([`sync-hold.sh`](../scripts/backup/sync-hold.sh), tested with the [rollback](backup.md#tests)).
+  The [restore](#restore)'s Job goes through them too (and mounts only the volume, its scratch, its
+  scripts, restic's binary and `/tmp`, reads only `k8up-repo`, is not retried by Kubernetes);
+  `test/forge/forge-volume.sh` runs `restore-snapshot.sh` against the same stub (Forgejo stopped,
+  the Job with the clone's scripts, its log, both deleted, nothing streamed through `exec`; a
+  failed Job kept), and [`test/forge/restore_in_cluster_test.py`](../test/forge/restore_in_cluster_test.py)
+  the Job's script with a fake restic (the snapshot found, dumped, laid out, the volume replaced
+  with `lost+found` kept; no snapshot, two, two paths, a failing restic or dump, a dump cut short:
+  the volume unchanged);
 - [`test/forge/accounts.sh`](../test/forge/accounts.sh): starts a throwaway Forgejo in a
   container (the package's image and `app.ini` settings), applies the rendered configuration of
   `forge-config`, issues every token with `forge-tokens.py` (the runner scaler's too: it reads the

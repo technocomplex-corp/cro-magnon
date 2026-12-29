@@ -36,6 +36,8 @@ case $1 in
     case "$2 $3" in
       "deployment forgejo") cat "$STUB_STATE/replicas" ;;
       "pods --selector") cat "$STUB_STATE/pods" ;;
+      "job forge-restore") cat "$STUB_STATE/job-state" 2> /dev/null || true ;;
+      "pods -l") echo "forge-restore-x Running" ;;
       "pods -o") cat "$STUB_STATE/pods.json" ;;
       "applications.argoproj.io "*)
         case $5 in
@@ -58,7 +60,14 @@ case $1 in
       yq -p json '.metadata.annotations."technocomplex.io/held-automated" // ""' <<< "$patch" > "$STUB_STATE/kept-$3"
     fi ;;
   scale) echo 0 > "$STUB_STATE/replicas"; : > "$STUB_STATE/pods" ;;
-  apply) cat > "$STUB_STATE/pod.yaml" ;;
+  apply) cat > "$STUB_STATE/applied.yaml" ;;
+  create)
+    case $2 in
+      configmap) echo "configmap $3 $*" > "$STUB_STATE/configmap" ;;
+      -f) cat > "$STUB_STATE/job.yaml" ;;
+      *) echo "stub: unexpected $*" >&2; exit 1 ;;
+    esac ;;
+  logs) echo "Done: the volume holds the snapshot." ;;
   delete | wait) ;;
   exec)
     shift
@@ -82,7 +91,7 @@ running() {
   rm -f "$work/state/kept-root" "$work/state/kept-forgejo"
   : > "$work/state/log"
 }
-changes() { grep -cE '^(patch|scale|apply|delete|exec)' "$work/state/log" || true; }
+changes() { grep -cE '^(patch|scale|apply|create|delete|exec)' "$work/state/log" || true; }
 
 # A volume: repositories, a database, a hidden file, a link, an empty directory, lost+found.
 mkdir -p "$work/data/git/gitea-repositories/org/repo.git/objects" "$work/data/gitea/conf" \
@@ -184,3 +193,43 @@ fi
 [ "$(cat "$work/state/sync-root")" = '{"prune":false,"selfHeal":true}' ] || fail "a second start changed root's policy"
 ok "start puts back root's own policy, once"
 "$script" --help 2> /dev/null || fail "--help must exit 0"
+
+echo "==> restore-snapshot.sh (the restore in the cluster)"
+restore="$root/scripts/forge/restore-snapshot.sh"
+id=e7ab60d6
+running
+if "$script" check 2> "$work/err"; then fail "check passes while Forgejo runs"; fi
+grep -q replicas "$work/err" || fail "check refused for another reason: $(cat "$work/err")"
+if "$restore" "$id" 2> "$work/err"; then fail "the restore ran without --confirm"; fi
+grep -q -- "--confirm" "$work/err" || fail "the restore refused for another reason: $(cat "$work/err")"
+"$restore" "$id" --dry-run > "$work/out"
+[ "$(changes)" = 0 ] || fail "the restore's --dry-run changed the cluster: $(cat "$work/state/log")"
+grep -q "Job forgejo/forge-restore" "$work/out" || fail "the restore's --dry-run does not name its Job"
+ok "the restore refuses without --confirm, --dry-run changes nothing, check refuses while Forgejo runs"
+
+running
+echo 1/ > "$work/state/job-state"
+"$restore" "$id" --confirm > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "the restore failed"; }
+# (The ConfigMap is rendered by `create --dry-run=client` and applied in one pipeline: only the apply counts.)
+order="$(grep -nE '^(scale|delete job|apply|create -f|delete configmap)' "$work/state/log" | cut -d: -f2- | cut -d' ' -f1-2 | xargs)"
+[[ "$order" == "scale deployment delete job apply -f create -f delete job delete configmap" ]] \
+  || fail "the restore's order (Forgejo stopped, an old Job deleted, the scripts, the Job, both deleted): $order"
+yq -e ".kind == \"Job\" and .spec.template.spec.containers[0].command[-1] == \"$id\"" "$work/state/job.yaml" > /dev/null \
+  || fail "the Job does not restore the snapshot $id"
+for file in restore_in_cluster.py restore_layout.py; do
+  grep -q -- "--from-file=$file=$root/scripts/forge/$file" "$work/state/configmap" \
+    || fail "the Job's scripts are not this clone's: $(cat "$work/state/configmap")"
+done
+if grep -qE '^exec' "$work/state/log"; then fail "the restore streams through kubectl exec"; fi
+grep -q "Done: the volume holds the snapshot" "$work/out" || fail "the restore does not print the Job's log"
+grep -q "Forgejo is stopped" "$work/out" || fail "the restore does not say Forgejo is left stopped"
+[ "$(cat "$work/state/replicas")" = 0 ] || fail "the restore started Forgejo"
+ok "the restore: Forgejo stopped, the Job created with this clone's scripts, its log printed, both deleted; no exec"
+
+running
+echo /1 > "$work/state/job-state"
+if "$restore" "$id" --confirm > "$work/out" 2>&1; then fail "a failed restore Job succeeds"; fi
+grep -q "Replacing the volume's content" "$work/out" || fail "a failed restore does not say whether the volume changed"
+if grep -qE '^delete (job|configmap)' <(sed -n '/^create -f/,$p' "$work/state/log"); then fail "a failed restore deletes its Job (its log)"; fi
+rm -f "$work/state/job-state"
+ok "a failed restore Job: its log, the Job kept, said"
