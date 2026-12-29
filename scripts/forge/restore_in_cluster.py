@@ -58,6 +58,9 @@ def find_snapshot(restic, env, snapshot, host, tag):
     if len(listed) != 1:
         raise RestoreError(f"snapshot {snapshot} of {host}/{tag}: {len(listed)} found, expected one")
     found = listed[0]
+    # A snapshot given by its ID is the service's too: its host and its tag.
+    if found.get("hostname") != host or tag not in (found.get("tags") or []):
+        raise RestoreError(f"snapshot {found.get('id')} is of {found.get('hostname')} {found.get('tags')}, not of {host}/{tag}")
     if len(found.get("paths") or []) != 1:
         raise RestoreError(f"snapshot {found.get('id')} holds {found.get('paths')}: expected the one file of the backup command")
     return found

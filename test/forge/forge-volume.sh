@@ -36,7 +36,11 @@ case $1 in
     case "$2 $3" in
       "deployment forgejo") cat "$STUB_STATE/replicas" ;;
       "pods --selector") cat "$STUB_STATE/pods" ;;
-      "job forge-restore") cat "$STUB_STATE/job-state" 2> /dev/null || true ;;
+      "job forge-restore")
+        case $5 in
+          *.status.active*) cat "$STUB_STATE/job-active" 2> /dev/null || true ;;
+          *) cat "$STUB_STATE/job-state" 2> /dev/null || true ;;
+        esac ;;
       "pods -l") echo "forge-restore-x Running" ;;
       "pods -o") cat "$STUB_STATE/pods.json" ;;
       "applications.argoproj.io "*)
@@ -67,7 +71,7 @@ case $1 in
       -f) cat > "$STUB_STATE/job.yaml" ;;
       *) echo "stub: unexpected $*" >&2; exit 1 ;;
     esac ;;
-  logs) echo "Done: the volume holds the snapshot." ;;
+  logs) cat "$STUB_STATE/job-log" 2> /dev/null || echo "Done: the volume holds the snapshot." ;;
   delete | wait) ;;
   exec)
     shift
@@ -208,7 +212,7 @@ grep -q "Job forgejo/forge-restore" "$work/out" || fail "the restore's --dry-run
 ok "the restore refuses without --confirm, --dry-run changes nothing, check refuses while Forgejo runs"
 
 running
-echo 1/ > "$work/state/job-state"
+echo '1//SuccessCriteriaMet Complete' > "$work/state/job-state"
 "$restore" "$id" --confirm > "$work/out" 2>&1 || { cat "$work/out" >&2; fail "the restore failed"; }
 # (The ConfigMap is rendered by `create --dry-run=client` and applied in one pipeline: only the apply counts.)
 order="$(grep -nE '^(scale|delete job|apply|create -f|delete configmap)' "$work/state/log" | cut -d: -f2- | cut -d' ' -f1-2 | xargs)"
@@ -226,10 +230,26 @@ grep -q "Forgejo is stopped" "$work/out" || fail "the restore does not say Forge
 [ "$(cat "$work/state/replicas")" = 0 ] || fail "the restore started Forgejo"
 ok "the restore: Forgejo stopped, the Job created with this clone's scripts, its log printed, both deleted; no exec"
 
+# A Job whose pod was never admitted: Failed by its condition, no failed pod.
 running
-echo /1 > "$work/state/job-state"
+echo '//FailureTarget Failed' > "$work/state/job-state"
+echo 'error: restic snapshots failed (exit 1): the repository, or the snapshot' > "$work/state/job-log"
 if "$restore" "$id" --confirm > "$work/out" 2>&1; then fail "a failed restore Job succeeds"; fi
-grep -q "Replacing the volume's content" "$work/out" || fail "a failed restore does not say whether the volume changed"
+sed -n "/^--- The Job's log:/,\$p" "$work/out" | grep -q 'error: restic snapshots failed' \
+  || { cat "$work/out" >&2; fail "a failed restore does not print the Job's log"; }
+grep -q "the volume is unchanged unless the log says" "$work/out" || fail "a failed restore does not say whether the volume changed"
 if grep -qE '^delete (job|configmap)' <(sed -n '/^create -f/,$p' "$work/state/log"); then fail "a failed restore deletes its Job (its log)"; fi
-rm -f "$work/state/job-state"
-ok "a failed restore Job: its log, the Job kept, said"
+rm -f "$work/state/job-state" "$work/state/job-log"
+ok "a failed restore Job (by its condition): its log, the Job kept, said"
+
+# A restore Job still running (a session cut): never deleted, and Forgejo never started on it.
+running
+echo 1 > "$work/state/job-active"
+if "$restore" "$id" --confirm > "$work/out" 2>&1; then fail "the restore ran over a running restore Job"; fi
+grep -q "is still running" "$work/out" || fail "the restore refused for another reason: $(cat "$work/out")"
+[ "$(changes)" = 0 ] || fail "the restore changed the cluster while a restore Job runs: $(cat "$work/state/log")"
+if "$script" start > "$work/out" 2>&1; then fail "start ran while a restore Job runs"; fi
+grep -q "is still running" "$work/out" || fail "start refused for another reason: $(cat "$work/out")"
+[ "$(changes)" = 0 ] || fail "start changed the cluster while a restore Job runs"
+rm -f "$work/state/job-active"
+ok "a restore Job still running: the restore and start refuse, nothing changed"

@@ -23,6 +23,9 @@ on:
       - presets/semantic-release/**
       - scripts/forge/**
       - scripts/backup/sync-hold.sh
+      # The restore Job's restic image (snapshot-fetch.sh's) and Python image (the hook's).
+      - scripts/backup/snapshot-fetch.sh
+      - charts/backup/values.yaml
       - template/**
       - test/forge/**
       - test/lib/**
@@ -45,6 +48,9 @@ on:
       - presets/semantic-release/**
       - scripts/forge/**
       - scripts/backup/sync-hold.sh
+      # The restore Job's restic image (snapshot-fetch.sh's) and Python image (the hook's).
+      - scripts/backup/snapshot-fetch.sh
+      - charts/backup/values.yaml
       - template/**
       - test/forge/**
       - test/lib/**

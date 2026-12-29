@@ -117,6 +117,8 @@ def main():
             "dump fails": ({"FAKE_DUMP_FAIL": "1"}, "restic dump"),
             "dump cut short": ({"FAKE_DUMP": cut}, "does not lay out"),
             "no repository": ({"S3_BUCKET": ""}, "S3_BUCKET"),
+            "another host": ({"FAKE_SNAPSHOTS": json.dumps([{**SNAP, "hostname": "grafana"}])}, "not of forgejo/forgejo"),
+            "another service": ({"FAKE_SNAPSHOTS": json.dumps([{**SNAP, "tags": ["grafana"]}])}, "not of forgejo/forgejo"),
         }
         for name, (extra, message) in cases.items():
             data = volume()

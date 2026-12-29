@@ -259,23 +259,21 @@ upgrade](#the-copy-before-an-upgrade) wait for such a pod (Running, not being de
 ## Restore
 
 Every restore follows the service's own procedure, documented with its declaration and tried once
-when its backups are turned on. It runs **inside the cluster**, next to the data: a long
-`kubectl exec` stream between the owner's machine and the cluster may be cut (through a VPN, a dump
-of about 96 MB was cut after about 50 s, every try), so nothing large should cross that link. The
-forge's: a Job that dumps the snapshot to a scratch volume, lays it out and replaces Forgejo's
-volume ([forge.md](forge.md#restore)).
+when its backups are turned on. Nothing large should cross the owner's link to the cluster: a long
+`kubectl exec` stream may be cut (through a VPN, a dump of about 96 MB was cut after about 50 s,
+every try). The forge's restore runs **inside the cluster**, next to its data: a Job that dumps
+the snapshot to a scratch volume, lays it out and replaces Forgejo's volume
+([forge.md](forge.md#restore)).
 
 A copy of a snapshot on the owner's machine, for a look at it or to keep it off the cluster:
-
-1. **The snapshot, on the owner's machine**:
-   `technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh <namespace> <name> <snapshot ID or latest> <file>`
-   starts a helper pod in the service's namespace (restic's image, `restricted`, the Secret
-   `k8up-repo` in its environment, nothing mounted), streams `restic dump` of the snapshot to the
-   file, checks it against the SHA-256 of `restic dump` computed in the pod (a `kubectl exec`
-   stream may end early, with or without an error: it fetches again, three tries, then refuses),
-   writes its `.sha256` and deletes the pod. What a backup command printed comes back as that
-   file (the forge's dump); a backed-up volume, as a tar (`--path` picks one of several);
-   On a link that cuts long streams it may fail three times; it never keeps a partial file.
+`technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh <namespace> <name> <snapshot ID or latest> <file>`
+starts a helper pod in the service's namespace (restic's image, `restricted`, the Secret
+`k8up-repo` in its environment, nothing mounted), streams `restic dump` of the snapshot to the
+file, checks it against the SHA-256 of `restic dump` computed in the pod (a `kubectl exec` stream
+may end early, with or without an error: it fetches again, three tries, then refuses), writes its
+`.sha256` and deletes the pod. What a backup command printed comes back as that file (the forge's
+dump); a backed-up volume, as a tar (`--path` picks one of several). On a link that cuts long
+streams it may fail three times; it never keeps a partial file.
 
 ## Rollback
 

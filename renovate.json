@@ -6,9 +6,10 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "The restic image of scripts/backup/snapshot-fetch.sh, which reads the services' K8up repositories at restore time.",
+      "description": "The restic image of scripts/backup/snapshot-fetch.sh and of the forge's restore Job (scripts/forge/restore-snapshot.sh), which read the services' K8up repositories at restore time: the same image in both, bumped in one pull request (test/forge/check.sh).",
       "managerFilePatterns": [
-        "/^scripts/backup/snapshot-fetch\\.sh$/"
+        "/^scripts/backup/snapshot-fetch\\.sh$/",
+        "/^scripts/forge/restore-snapshot\\.sh$/"
       ],
       "matchStrings": [
         "RESTIC_IMAGE:-(?<depName>docker\\.io/restic/restic):(?<currentValue>[^}\\s]+)\\}"

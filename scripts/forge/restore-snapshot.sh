@@ -196,8 +196,12 @@ if [ "$dry_run" = 1 ]; then
   exit 0
 fi
 
+# A restore Job still running (an earlier run whose session was cut): never deleted under it.
+active=$(k -n "$namespace" get job "$job" -o jsonpath='{.status.active}' 2>/dev/null || true)
+[ "${active:-0}" = 0 ] || fail "a restore Job $namespace/$job is still running (an earlier run): follow it with
+kubectl -n $namespace logs -f job/$job -c restore, and run the restore again only once it has ended"
 "$here/forge-volume.sh" stop
-# A Job of an earlier run, kept for its log, and its pod: gone before the volume is checked free.
+# A Job of an earlier run, ended and kept for its log, and its pod: gone before the volume is checked free.
 k -n "$namespace" delete job "$job" --ignore-not-found --wait=true --cascade=foreground >/dev/null
 "$here/forge-volume.sh" check
 k -n "$namespace" create configmap "$scripts" \
@@ -207,12 +211,16 @@ k -n "$namespace" create configmap "$scripts" \
 job_manifest | k create -f - >/dev/null
 echo "Job $namespace/$job created: the snapshot $snapshot restored in the cluster; waiting up to ${timeout}s."
 
-logs() { k -n "$namespace" logs "job/$job" -c restore --tail=200 2>/dev/null || true; }
+logs() { k -n "$namespace" logs "job/$job" -c restore --tail=200 2>/dev/null || echo "(no log: kubectl -n $namespace describe job $job)"; }
 deadline=$((SECONDS + timeout + 60)) state='' last=$SECONDS
 while [ "$SECONDS" -lt "$deadline" ]; do
+  # Its counts, and its conditions: a Job whose pod was never admitted fails with no failed pod.
   state=$(k -n "$namespace" get job "$job" \
-    -o jsonpath='{.status.succeeded}/{.status.failed}' 2>/dev/null || true)
-  case $state in 1/*) state=succeeded; break ;; */[1-9]*) state=failed; break ;; esac
+    -o jsonpath='{.status.succeeded}/{.status.failed}/{.status.conditions[?(@.status=="True")].type}' 2>/dev/null || true)
+  IFS=/ read -r succeeded failed conditions <<<"$state" || true
+  if [ "${succeeded:-0}" -ge 1 ] || [[ " $conditions " == *" Complete "* ]]; then state=succeeded; break; fi
+  if [ "${failed:-0}" -ge 1 ] || [[ " $conditions " == *" Failed "* ]]; then state=failed; break; fi
+  state=''
   if [ $((SECONDS - last)) -ge 60 ]; then
     echo "Still restoring: $(k -n "$namespace" get pods -l "job-name=$job" --no-headers 2>/dev/null | awk '{print $1, $3}' | xargs)"
     last=$SECONDS
@@ -223,8 +231,8 @@ echo "--- The Job's log:"
 logs
 if [ "$state" != succeeded ]; then
   fail "the restore Job $namespace/$job ${state:-did not end}: its log above (kubectl -n $namespace logs job/$job -c restore;
-kubectl -n $namespace describe job $job). Forgejo stays stopped; the volume is unchanged unless the log says
-\"Replacing the volume's content\". Fix the cause and run the restore again; delete the Job when done:
+kubectl -n $namespace describe job $job). Forgejo stays stopped; the volume is unchanged unless the log says it
+started replacing it. Fix the cause and run the restore again; delete the Job when done:
 kubectl -n $namespace delete job $job && kubectl -n $namespace delete configmap $scripts"
 fi
 k -n "$namespace" delete job "$job" --ignore-not-found --wait=false >/dev/null || true

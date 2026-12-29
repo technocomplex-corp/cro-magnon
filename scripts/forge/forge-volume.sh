@@ -228,6 +228,10 @@ case $command in
 
   start)
     [ "$#" = 0 ] || usage
+    # Never while the restore Job (scripts/forge/restore-snapshot.sh) still writes the volume.
+    restoring=$(k --namespace "$namespace" get job forge-restore -o jsonpath='{.status.active}' 2>/dev/null || true)
+    [ "${restoring:-0}" = 0 ] || fail "the restore Job $namespace/forge-restore is still running: Forgejo must not start on the
+volume it replaces. Follow it: kubectl -n $namespace logs -f job/forge-restore -c restore"
     # The policies `stop` kept, from the top: root turns the sync of forgejo back on, which starts
     # Forgejo at the version Git holds.
     "$hold" release forgejo ${dry_run_flag[@]+"${dry_run_flag[@]}"}

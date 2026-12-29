@@ -185,7 +185,7 @@ mkdir -p "$work/restic-bin"
 cat > "$work/restic-bin/restic" <<'RESTIC'
 #!/bin/sh
 case $1 in
-  snapshots) printf '[{"id":"%s","time":"2026-12-29T21:32:55Z","paths":["/forgejo-forgejo.tar"],"tags":["forgejo"]}]\n' "$(printf '%064d' 7)" ;;
+  snapshots) printf '[{"id":"%s","time":"2026-12-29T21:32:55Z","hostname":"forgejo","paths":["/forgejo-forgejo.tar"],"tags":["forgejo"]}]\n' "$(printf '%064d' 7)" ;;
   dump) cat "$FAKE_DUMP" ;;
   *) exit 2 ;;
 esac
