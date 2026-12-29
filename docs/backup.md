@@ -258,26 +258,29 @@ upgrade](#the-copy-before-an-upgrade) wait for such a pod (Running, not being de
 
 ## Restore
 
-Every restore starts the same way, then follows the service's own procedure, documented with its
-declaration and tried once when its backups are turned on:
+Every restore follows the service's own procedure, documented with its declaration and tried once
+when its backups are turned on. Nothing large should cross the owner's link to the cluster: a long
+`kubectl exec` stream may be cut (through a VPN, a dump of about 96 MB was cut after about 50 s,
+every try). The forge's restore runs **inside the cluster**, next to its data: a Job that dumps
+the snapshot to a scratch volume, lays it out and replaces Forgejo's volume
+([forge.md](forge.md#restore)).
 
-1. **The snapshot, on the owner's machine**:
-   `technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh <namespace> <name> <snapshot ID or latest> <file>`
-   starts a helper pod in the service's namespace (restic's image, `restricted`, the Secret
-   `k8up-repo` in its environment, nothing mounted), streams `restic dump` of the snapshot to the
-   file, checks it against the SHA-256 of `restic dump` computed in the pod (a `kubectl exec`
-   stream may end early, with or without an error: it fetches again, three tries, then refuses),
-   writes its `.sha256` and deletes the pod. What a backup command printed comes back as that
-   file (the forge's dump); a backed-up volume, as a tar (`--path` picks one of several);
-2. **The service's own steps**: stop it, put the data back, start it, check. The forge's:
-   [forge.md](forge.md#restore).
+A copy of a snapshot on the owner's machine, for a look at it or to keep it off the cluster:
+`technocomplex shell /run/technocomplex/ai-factory/scripts/backup/snapshot-fetch.sh <namespace> <name> <snapshot ID or latest> <file>`
+starts a helper pod in the service's namespace (restic's image, `restricted`, the Secret
+`k8up-repo` in its environment, nothing mounted), streams `restic dump` of the snapshot to the
+file, checks it against the SHA-256 of `restic dump` computed in the pod (a `kubectl exec` stream
+may end early, with or without an error: it fetches again, three tries, then refuses), writes its
+`.sha256` and deletes the pod. What a backup command printed comes back as that file (the forge's
+dump); a backed-up volume, as a tar (`--path` picks one of several). On a link that cuts long
+streams it may fail three times; it never keeps a partial file.
 
 ## Rollback
 
 When a check fails after an upgrade and the service cannot be fixed forward, the owner runs one
-command, never run automatically: a restore erases what the service stored since the copy. From a
-directory with room for the snapshot (the service's restore writes it there; the forge: its data,
-twice):
+command, never run automatically: a restore erases what the service stored since the copy. The
+forge's restore runs in the cluster and writes nothing on the owner's machine; another service's
+may write in the current directory:
 
 ```sh
 technocomplex rollback <name> --dry-run     # what it would do, and what would be lost
@@ -455,9 +458,11 @@ On pull requests, the `backup` workflow (nothing runs on a cluster: the owner's 
 - [`test/backup/forgejo-dump.sh`](../test/backup/forgejo-dump.sh), for the forge's Forgejo and for
   the LTS release (15) an instance may still run: a Forgejo with content (an account, an
   organization, a repository with a branch, a pull request, an issue, a package, two runners), its
-  backup command as K8up runs it (a whole tar on stdout), then the forge's restore steps:
-  `forge-volume.sh from-dump` refuses a dump cut short and lays the dump out as the volume's tar, a
-  second Forgejo starts on it and holds the same repositories, branches, pull requests, issues,
+  backup command as K8up runs it (a whole tar on stdout), then the forge's restore steps: the
+  restore Job's script (with a stub of restic) and `forge-volume.sh from-dump` refuse a dump cut
+  short, the Job's script leaving the volume as it was; it replaces a volume's old content
+  (`lost+found` kept) with the dump laid out, as `from-dump` lays it out, and a second Forgejo
+  starts on it and holds the same repositories, branches, pull requests, issues,
   accounts, runners and package (its file included).
 
 On the cluster, each service's restore, tried once when its backups are turned on (the forge's:

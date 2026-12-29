@@ -6,10 +6,12 @@
 #      request and an issue, a package, and two runner registrations;
 #   2. its backup command, the annotation of its declaration (values/forgejo/backup.yaml) that K8up
 #      runs, while it runs: what it prints must be a whole tar with the database's export;
-#   3. the restore's own steps (docs/forge.md#restore): scripts/forge/forge-volume.sh `from-dump`
-#      refuses a dump cut short and writes nothing, then turns the dump into the volume's tar; the
-#      tar extracted as `restore` does, a second Forgejo starts on it and holds the same
-#      repositories, branches, pull requests, issues, accounts, runners and package as the live one.
+#   3. the restore's own steps (docs/forge.md#restore): scripts/forge/restore_in_cluster.py, what
+#      the restore Job runs, with a stub of restic that serves the dump, refuses a dump cut short
+#      and leaves the volume as it was, then replaces a volume's old content (lost+found kept) with
+#      the dump laid out, the same entries as forge-volume.sh `from-dump` writes (which refuses a
+#      cut dump too); a second Forgejo starts on that volume and holds the same repositories,
+#      branches, pull requests, issues, accounts, runners and package as the live one.
 #
 # Requires: python3 (>= 3.12), curl, tar, sha256sum, yq (v4). Downloads Forgejo's binary (checked
 # against its pinned checksum) into FORGEJO_CACHE (default ~/.cache/forgejo-test).
@@ -169,7 +171,7 @@ grep -q '^data/packages/' "$work/dump.list" || fail "the dump has no packages"
 grep -qx 'app.ini' "$work/dump.list" || fail "the dump has no app.ini"
 echo "    $(du -k "$work/forgejo-forgejo.tar" | cut -f1) KiB in $((SECONDS - started)) s; on stderr: $(wc -l < "$work/dump.err") lines"
 
-echo "==> 3. The restore: from-dump, the volume's tar, a Forgejo on it"
+echo "==> 3. The restore: the restore Job's script, from-dump, a Forgejo on the restored volume"
 volume_sh() { FORGEJO_DATA_ROOT="$live" PYTHONDONTWRITEBYTECODE=1 SQLITE_TMPDIR="$work" "$root/scripts/forge/forge-volume.sh" "$@"; }
 head -c "$(( $(stat -c %s "$work/forgejo-forgejo.tar") / 2 ))" "$work/forgejo-forgejo.tar" > "$work/cut.tar"
 if volume_sh from-dump "$work/cut.tar" "$work/cut-volume.tar" > "$work/cut.out" 2>&1; then fail "from-dump accepts a dump cut short"; fi
@@ -177,11 +179,38 @@ grep -q 'not a whole tar' "$work/cut.out" || { cat "$work/cut.out" >&2; fail "fr
 if [ -e "$work/cut-volume.tar" ] || [ -e "$work/cut-volume.tar.sha256" ]; then fail "from-dump wrote a file from a cut dump"; fi
 volume_sh from-dump "$work/forgejo-forgejo.tar" "$work/volume.tar" | sed 's/^/    /'
 (cd "$work" && sha256sum --check --quiet volume.tar.sha256) || fail "the volume's tar does not match its checksum"
-# What `restore` does in its helper pod, as Forgejo's user: extract into the empty volume, count.
+# What the restore Job runs (scripts/forge/restore_in_cluster.py), with a stub of restic that
+# serves this dump as the snapshot's one file, on a volume with old content and lost+found.
+mkdir -p "$work/restic-bin"
+cat > "$work/restic-bin/restic" <<'RESTIC'
+#!/bin/sh
+case $1 in
+  snapshots) printf '[{"id":"%s","time":"2026-12-29T21:32:55Z","hostname":"forgejo","paths":["/forgejo-forgejo.tar"],"tags":["forgejo"]}]\n' "$(printf '%064d' 7)" ;;
+  dump) cat "$FAKE_DUMP" ;;
+  *) exit 2 ;;
+esac
+RESTIC
+chmod +x "$work/restic-bin/restic"
 copy="$work/copy" copy_port="$(free_port)"
-mkdir -p "$copy"
-(umask 0 && tar -C "$copy" -xf "$work/volume.tar")
-[ "$(find "$copy" -mindepth 1 | wc -l)" = "$(tar -tf "$work/volume.tar" | wc -l)" ] || fail "the extracted volume lacks entries"
+mkdir -p "$copy/lost+found" "$copy/git/gitea-repositories/old/gone.git"
+echo kept > "$copy/lost+found/inode"
+echo old > "$copy/forgejo.db"
+restore_job() { # DUMP: the Job's script on the copy's volume
+  rm -rf "$work/scratch" && mkdir "$work/scratch"
+  FAKE_DUMP="$1" RESTIC="$work/restic-bin/restic" SCRATCH="$work/scratch" DATA="$copy" SERVICE=forgejo NAMESPACE=forgejo \
+    S3_ENDPOINT=https://account.r2.example.com S3_BUCKET=bucket FORGEJO_DATA_ROOT="$live" PYTHONDONTWRITEBYTECODE=1 \
+    SQLITE_TMPDIR="$work" python3 "$root/scripts/forge/restore_in_cluster.py" latest
+}
+volume_listing() { (cd "$copy" && find . -mindepth 1 -path ./lost+found -prune -o -print | LC_ALL=C sort); }
+old_listing="$(volume_listing)"
+if restore_job "$work/cut.tar" > "$work/cut-job.out" 2>&1; then fail "the restore Job accepts a dump cut short"; fi
+grep -q 'not a whole tar' "$work/cut-job.out" || { cat "$work/cut-job.out" >&2; fail "the restore Job refuses a cut dump for another reason"; }
+[ "$(volume_listing)" = "$old_listing" ] || fail "the restore Job changed the volume on a cut dump"
+restore_job "$work/forgejo-forgejo.tar" | sed 's/^/    /'
+[ "$(cat "$copy/lost+found/inode")" = kept ] || fail "the restore Job did not keep lost+found"
+[ ! -e "$copy/git/gitea-repositories/old" ] || fail "the restore Job left the volume's old content"
+[ "$(volume_listing | sed 's#^\./##' | grep -v '^\.$')" = "$(tar -tf "$work/volume.tar" | sed 's#/$##' | LC_ALL=C sort)" ] \
+  || { diff <(volume_listing | sed 's#^\./##') <(tar -tf "$work/volume.tar" | sed 's#/$##' | LC_ALL=C sort) >&2; fail "the restore Job and from-dump lay the dump out differently"; }
 # The copy's own paths and port; everything else is the dump's app.ini.
 sed -i -e "s#$live#$copy#g" -e "s#^HTTP_PORT *=.*#HTTP_PORT = $copy_port#" -e "s#^ROOT_URL *=.*#ROOT_URL = http://127.0.0.1:$copy_port/#" \
   "$copy/gitea/conf/app.ini"

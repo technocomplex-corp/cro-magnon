@@ -372,7 +372,6 @@ read-only under `/run/technocomplex/`.
 ### technocomplex rollback
 
 ```sh
-cd <a directory with room for the snapshot>
 technocomplex rollback forgejo --dry-run
 technocomplex rollback forgejo --confirm
 # ... the version reverted in Git, then:
@@ -380,8 +379,8 @@ technocomplex rollback forgejo --finish
 ```
 
 Runs [`scripts/backup/rollback.sh`](../scripts/backup/rollback.sh) in the toolbox, with the
-kubeconfig and the current directory mounted (as `shell` does: the service's restore writes the
-snapshot there). For a stateful service whose upgrade went wrong: a copy of what it holds now,
+kubeconfig and the current directory mounted (as `shell` does: a service's restore may write
+there; the forge's runs in the cluster). For a stateful service whose upgrade went wrong: a copy of what it holds now,
 Argo CD's automatic sync held (the instance's own Application, `root`, the service's), the copy
 taken before the upgrade put back, then the previous version synced. It refuses without a
 pre-upgrade copy and says what is lost; `--dry-run` changes nothing; `--without-copy` skips the

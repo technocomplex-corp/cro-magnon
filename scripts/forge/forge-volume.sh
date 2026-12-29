@@ -10,6 +10,7 @@
 #        forge-volume.sh from-dump DUMP FILE
 #        forge-volume.sh restore FILE --confirm [--dry-run]
 #        forge-volume.sh start   [--dry-run]
+#        forge-volume.sh check
 #        forge-volume.sh manifest (backup | restore)
 #
 #   stop      holds the automatic sync of Argo CD's `forgejo` Application and of those above it,
@@ -30,6 +31,8 @@
 #             checks the number of entries;
 #   start     puts back the automatic sync policies `stop` kept: the root application turns the
 #             sync of `forgejo` back on, which starts Forgejo at the version Git holds;
+#   check     fails unless the volume may be replaced: Forgejo stopped, Argo CD's sync held, no
+#             other pod on the volume (scripts/forge/restore-snapshot.sh runs it before its Job);
 #   manifest  prints the helper pod (the tests check it against the forge's policies).
 #
 # --dry-run says what would be done and changes nothing (it reads the cluster, except for
@@ -55,7 +58,7 @@ selector=app.kubernetes.io/name=forgejo,app.kubernetes.io/instance=forgejo
 hold=$root/scripts/backup/sync-hold.sh
 
 fail() { echo "error: $*" >&2; exit 1; }
-usage() { sed -n '8,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
+usage() { sed -n '8,14p' "$0" | sed 's/^# \{0,1\}//' >&2; exit "${1:-2}"; }
 k() { kubectl ${context:+--context "$context"} "$@"; }
 
 helper_image() {
@@ -218,8 +221,17 @@ case $command in
       echo "Forgejo is stopped, and Argo CD will not start it again until \`$0 start\`."
     fi ;;
 
+  check)
+    [ "$#" = 0 ] || usage
+    require_stopped
+    echo "The volume $claim may be replaced: Forgejo is stopped, Argo CD's sync held, no other pod on it." ;;
+
   start)
     [ "$#" = 0 ] || usage
+    # Never while the restore Job (scripts/forge/restore-snapshot.sh) still writes the volume.
+    restoring=$(k --namespace "$namespace" get job forge-restore -o jsonpath='{.status.active}' 2>/dev/null || true)
+    [ "${restoring:-0}" = 0 ] || fail "the restore Job $namespace/forge-restore is still running: Forgejo must not start on the
+volume it replaces. Follow it: kubectl -n $namespace logs -f job/forge-restore -c restore"
     # The policies `stop` kept, from the top: root turns the sync of forgejo back on, which starts
     # Forgejo at the version Git holds.
     "$hold" release forgejo ${dry_run_flag[@]+"${dry_run_flag[@]}"}

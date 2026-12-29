@@ -33,8 +33,8 @@
 # with --finish, which gives the automatic sync back (from the top: the instance's Application,
 # root, the service's).
 #
-# Run it from the owner's machine, in a directory with room for the snapshot (the service's
-# restore writes there), with kubectl and yq, for example in the toolbox (`technocomplex rollback`).
+# Run it from the owner's machine (a service's restore may write in the current directory; the
+# forge's runs in the cluster), with kubectl and yq, for example in the toolbox (`technocomplex rollback`).
 # Environment: TECHNOCOMPLEX_CONTEXT (the kubeconfig context; empty: the current one),
 # ARGOCD_NAMESPACE (argocd).
 set -euo pipefail

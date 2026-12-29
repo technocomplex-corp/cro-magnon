@@ -17,6 +17,7 @@ on:
       - scripts/forge/forge-volume.sh
       - scripts/forge/restore-snapshot.sh
       - scripts/forge/restore_layout.py
+      - scripts/forge/restore_in_cluster.py
       - technocomplex/scripts/forge-secrets.sh
       - scripts/ci/runner-tools.sh
       - values/forgejo/**
@@ -34,6 +35,7 @@ on:
       - scripts/forge/forge-volume.sh
       - scripts/forge/restore-snapshot.sh
       - scripts/forge/restore_layout.py
+      - scripts/forge/restore_in_cluster.py
       - technocomplex/scripts/forge-secrets.sh
       - scripts/ci/runner-tools.sh
       - values/forgejo/**
