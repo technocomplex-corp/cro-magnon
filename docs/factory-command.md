@@ -381,7 +381,8 @@ own Infisical login and the cluster's kubeconfig:
 
 Each run creates a new long-lived token, checks the kubeconfig with the cluster (it must list
 pods, and must not read Secrets, exec, create or delete), writes it, then revokes the previous
-token: running it again renews it. A failure before the write keeps the previous token. `--server
+token: running it again renews it. A failure before the write keeps the previous token, and a
+kubeconfig it could not check from this machine (an address of the agents' network) keeps it too. `--server
 URL` sets the API server's address as the agents reach it; by default, the one of the kubeconfig
 already stored, else the owner's, unless that one is an address of this machine only
 (`127.0.0.1`, `localhost`: a tunnel). It never prints the token. See

@@ -81,14 +81,19 @@ Each run of the command, in this order:
    `app.kubernetes.io/component=agent-token`. It is not in Git: Argo CD does not track it, and the
    cluster fills the token in;
 2. builds the kubeconfig and checks it with the cluster: it must list pods, and must not read
-   Secrets, exec into a pod, create a pod or a token, nor delete a deployment. An address this
-   machine cannot reach (`--server`, the agents' network) is not checked, with a warning; a
+   Secrets, exec, attach or port-forward into a pod, create a pod or a token, nor delete a
+   deployment. An address this machine cannot reach (`--server`, the agents' network) is not
+   checked, with a warning, and the previous tokens are then kept (step 4 is skipped); a
    certificate the cluster's CA does not sign is an error;
 3. writes it to `AGENT_KUBECONFIG`;
-4. revokes the previous tokens (deletes their Secrets) and checks that the cluster refuses one.
+4. revokes the previous tokens (deletes their Secrets) and checks that the cluster refuses one
+   (asked again for up to 30 seconds: the API server caches a token a few seconds). It revokes
+   nothing when `AGENT_KUBECONFIG` no longer holds this run's token (another run wrote meanwhile).
 
-A failure before step 4 deletes the new token and keeps the previous one: the agents never lose a
-working kubeconfig. The API server's address is `--server URL` when given, else the one of the
+A failure before step 4 deletes the new token and keeps the previous one, so that a failed run
+never takes a working kubeconfig away from the agents. When Infisical reports a failure, the key is
+read back: if it holds the new kubeconfig, the run goes on; if it cannot be read, the new token is
+kept with the previous ones. The API server's address is `--server URL` when given, else the one of the
 kubeconfig already stored, else the owner's (refused when it is an address of the owner's machine
 only, such as a tunnel on `127.0.0.1`).
 

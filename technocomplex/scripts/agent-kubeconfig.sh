@@ -137,13 +137,16 @@ rm -f "$work/auth-header"
 project_id=$(yq -p json -oy '.id // ""' "$work/project.json")
 [[ $project_id =~ ^[A-Za-z0-9-]+$ ]] || fail "no project ID for the slug $slug"
 target=(--domain "$domain" --projectId "$project_id" --env "$environment" --path /)
-infisical export "${target[@]}" --silent --expand=false --include-imports=false --format json \
-  >"$work/export.json" || fail "cannot read the Infisical project $slug (environment $environment)"
-[ "$(yq -p json -oy 'type' "$work/export.json" 2>/dev/null)" = '!!seq' ] \
-  || fail "the Infisical export of the project $slug is not a JSON array: nothing was changed"
-NAME=$key yq -p json -oy -r '[.[] | select(.key == strenv(NAME))] | .[0].value // ""' "$work/export.json" \
-  | tr -d '\n' >"$work/stored"
-rm -f "$work/export.json"
+# The value of AGENT_KUBECONFIG in the project, into $work/stored (empty when missing).
+read_stored() {
+  infisical export "${target[@]}" --silent --expand=false --include-imports=false --format json \
+    >"$work/export.json" || return 1
+  [ "$(yq -p json -oy 'type' "$work/export.json" 2>/dev/null)" = '!!seq' ] || return 1
+  NAME=$key yq -p json -oy -r '[.[] | select(.key == strenv(NAME))] | .[0].value // ""' "$work/export.json" \
+    | tr -d '\n' >"$work/stored"
+  rm -f "$work/export.json"
+}
+read_stored || fail "cannot read the Infisical project $slug (environment $environment): nothing was changed"
 
 # The API server: --server, else the one of the kubeconfig stored, else the owner's.
 if [ -z "$server" ] && [ -s "$work/stored" ]; then
@@ -154,9 +157,10 @@ rm -f "$work/stored"
 if [ -z "$server" ]; then
   server=$(k config view --minify -o 'jsonpath={.clusters[0].cluster.server}' 2>/dev/null || true)
   [[ $server =~ $url_pattern ]] || fail "the server of your kubeconfig is not an https URL ('$server'): give the agents' one with --server"
-  # An address of this machine only (a tunnel, a port-forward) is not the agents'.
+  # An address of this machine only (a tunnel, a port-forward, a local cluster) is not the
+  # agents'. Best effort: --server is taken as given.
   case ${server#https://} in
-    localhost | localhost[:/]* | 127.* | '[::1]'*)
+    localhost | localhost[:/]* | 127.* | '[::1]'* | 0.0.0.0* | host.docker.internal* | kubernetes.docker.internal*)
       fail "the server of your kubeconfig is $server, an address of this machine only: give the one the agents reach with --server" ;;
   esac
 fi
@@ -269,7 +273,10 @@ case $(can_i "$work/kubeconfig" list pods --all-namespaces) in
 esac
 if [ -n "$checked" ]; then
   for check in 'get secrets --all-namespaces' 'list secrets --all-namespaces' 'create pods --subresource=exec --all-namespaces' \
-    'create pods --all-namespaces' 'delete deployments.apps --all-namespaces' 'create serviceaccounts --subresource=token --all-namespaces'; do
+    'get pods --subresource=exec --all-namespaces' 'create pods --subresource=attach --all-namespaces' \
+    'get pods --subresource=attach --all-namespaces' 'create pods --subresource=portforward --all-namespaces' \
+    'get pods --subresource=portforward --all-namespaces' 'create pods --all-namespaces' \
+    'delete deployments.apps --all-namespaces' 'create serviceaccounts --subresource=token --all-namespaces'; do
     read -r -a args <<<"$check"
     case $(can_i "$work/kubeconfig" "${args[@]}") in
       no) ;;
@@ -277,29 +284,52 @@ if [ -n "$checked" ]; then
       *) fail "cannot check that the token of $namespace/$account cannot ${check%% --all-namespaces}: $(cat "$work/can-i.err" 2>/dev/null || echo 'the API server stopped answering'). Nothing was changed." ;;
     esac
   done
-  echo "Checked: the agents' kubeconfig lists pods, and can neither read Secrets nor exec, create or delete."
+  echo "Checked: the agents' kubeconfig lists pods, and can neither read Secrets nor exec, attach, port-forward, create or delete."
 fi
 
 # --- Write --------------------------------------------------------------------------------------
 
 base64 -w0 <"$work/kubeconfig" >"$work/value"
 rm -f "$work/kubeconfig"
-# The CLI reads the value from its file and masks it in what it prints.
-infisical secrets set "$key=@$work/value" "${target[@]}" --type shared --silent >/dev/null \
-  || fail "writing $key to the Infisical project $slug failed: nothing was changed. Run $rerun again"
-rm -f "$work/value"
+# The CLI reads the value from its file and masks it in what it prints. A write that reports a
+# failure may still have been stored (a timeout after the server committed it): read it back
+# before the new token is deleted.
+if ! infisical secrets set "$key=@$work/value" "${target[@]}" --type shared --silent >/dev/null; then
+  if ! read_stored; then
+    # Unknown whether it was stored: the new token is kept, with the previous ones.
+    unknown=$new
+    new=''
+    fail "writing $key to the Infisical project $slug failed, and it cannot be read back: the new token $namespace/$unknown is kept, with the previous ones. Run $rerun again once Infisical answers"
+  elif cmp -s "$work/value" "$work/stored"; then
+    echo "warning: Infisical reported a failure, but $key holds the new kubeconfig: going on." >&2
+  else
+    fail "writing $key to the Infisical project $slug failed: nothing was changed. Run $rerun again"
+  fi
+fi
 echo "Written to the Infisical project $slug (agents-dev, $environment): $key (server $server, ServiceAccount $namespace/$account)."
 kept=$new
 new=''
 
 # --- Revoke the previous tokens -----------------------------------------------------------------
 
+# Not when the kubeconfig could not be checked from here: the previous ones stay, in case the new
+# one does not work from the agents' network either; the next checked run revokes them.
+if [ -z "$checked" ]; then
+  echo "The previous tokens are kept, since the new kubeconfig is not checked; once the agents work with it, run $rerun from a machine that reaches $server, or delete them: ${old[*]:-none}."
+  exit 0
+fi
+# Not when another run wrote meanwhile: its token is the one stored, and it revokes the others.
+if ! read_stored || [ "$(base64 -d <"$work/stored" 2>/dev/null | yq '.users[0].user.token // ""' 2>/dev/null)" != "$(base64 -d <"$work/value" | yq '.users[0].user.token')" ]; then
+  fail "$key no longer holds the token of this run (another run wrote meanwhile?): no previous token was revoked. Run $rerun again"
+fi
+rm -f "$work/value" "$work/stored"
 revoked=() left=()
 for name in ${old[@]+"${old[@]}"}; do
   if [ -z "$name" ] || [ "$name" = "$kept" ]; then continue; fi
   # One previous token is kept aside, to check that the cluster refuses it once revoked.
   if [ ! -s "$work/old-token" ] && k --namespace "$namespace" get secret "$name" -o json >"$work/secret.json" 2>/dev/null; then
     token_of "$work/secret.json" "$work/old-token" 2>/dev/null || rm -f "$work/old-token"
+    if [ -s "$work/old-token" ] && [[ ! $(<"$work/old-token") =~ ^[A-Za-z0-9._-]+$ ]]; then rm -f "$work/old-token"; fi
     rm -f "$work/secret.json"
   fi
   if k --namespace "$namespace" delete secret "$name" --wait=true >/dev/null 2>"$work/kubectl.err"; then
@@ -313,10 +343,19 @@ if [ "${#revoked[@]}" -gt 0 ]; then
   if [ -s "$work/old-token" ]; then
     kubeconfig_of "$work/old-token" "$work/old-kubeconfig"
     rm -f "$work/old-token"
-    case $(can_i "$work/old-kubeconfig" list pods --all-namespaces) in
-      unauthorized) echo "Checked: the previous token is refused." ;;
-      yes | no) fail "a previous token still works after its Secret was deleted: check the Secrets of $namespace by hand" ;;
-      *) ;;
+    # The API server caches a token's authentication for a few seconds: asked again for up to 30.
+    refused=''
+    for _ in $(seq 10); do
+      case $(can_i "$work/old-kubeconfig" list pods --all-namespaces) in
+        unauthorized) refused=1; break ;;
+        yes | no) sleep 3 ;;
+        *) refused=unchecked; break ;;
+      esac
+    done
+    case $refused in
+      1) echo "Checked: the previous token is refused." ;;
+      unchecked) ;;
+      *) fail "a previous token still works 30 seconds after its Secret was deleted: check the Secrets of $namespace by hand" ;;
     esac
     rm -f "$work/old-kubeconfig"
   fi

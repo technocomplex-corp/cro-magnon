@@ -5,7 +5,7 @@
 # outside the toolbox. Checks that each run creates a new token, builds and checks the kubeconfig,
 # writes it base64 on one line to the Dev agent's project, then revokes the previous token; that a
 # failure keeps the previous token and leaves no new one; that a role that does more than read is
-# refused; and that no token is printed nor passed on a command line. Needs bash, yq and python3.
+# refused; and that no token is printed nor passed on a command line. Needs bash and yq.
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
@@ -53,8 +53,15 @@ if [ -n "\$kubeconfig" ]; then
     echo "Unable to connect to the server: tls: failed to verify certificate: x509: certificate signed by unknown authority" >&2; exit 1
   fi
   token=\$(sed -n 's/^ *token: //p' "\$kubeconfig")
-  grep -qxF -- "\$token" "\$cluster"/secrets/*/token 2>/dev/null \
-    || { echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1; }
+  if ! grep -qxF -- "\$token" "\$cluster"/secrets/*/token 2>/dev/null; then
+    # The API server's cache of authenticated tokens: a revoked token works N more times.
+    cached=\$(cat "\$cluster/cache" 2>/dev/null || echo 0)
+    if [ "\$cached" -gt 0 ] && grep -qxF -- "\$token" "\$cluster/revoked" 2>/dev/null; then
+      echo \$((cached - 1)) >"\$cluster/cache"
+    else
+      echo "error: You must be logged in to the server (Unauthorized)" >&2; exit 1
+    fi
+  fi
   [ "\$1 \$2" = "auth can-i" ] || { echo "unexpected: \$*" >&2; exit 1; }
   if [ -e "\$cluster/broad" ]; then echo yes; exit 0; fi
   case "\$3 \$4 \${5:-}" in
@@ -82,6 +89,7 @@ case "\$1 \${2:-}" in
       "\$3" "\$(printf 'fake-ca' | base64)" "\$(base64 -w0 <"\$d/token")" ;;
   'delete secret')
     [ ! -e "\$cluster/no-delete" ] || { echo "Error from server (Forbidden)" >&2; exit 1; }
+    cat "\$cluster/secrets/\$3/token" >>"\$cluster/revoked" 2>/dev/null || true
     rm -rf "\$cluster/secrets/\$3" ;;
   'create -f')
     name=agent-reader-token-\$RANDOM\$RANDOM
@@ -118,7 +126,11 @@ case "\$1 \${2:-}" in
       || { echo "wrong target: \$*" >&2; exit 1; }
     for arg in "\$@"; do
       case \$arg in *=@*) cp "\${arg#*=@}" "\$store/\${arg%%=*}"; echo "| \${arg%%=*} | ****** |" ;; esac
-    done ;;
+    done
+    # Another run that writes right after this one.
+    [ ! -e "\$store.clobber" ] || printf 'apiVersion: v1\nusers:\n  - user: {token: other-run}\n' | base64 -w0 >"\$store/AGENT_KUBECONFIG"
+    # Stored, but reported as failed (a timeout after the commit).
+    [ ! -e "\$store.fail-after" ] || { echo "timeout" >&2; exit 1; } ;;
   *) echo "unexpected: \$*" >&2; exit 1 ;;
 esac
 EOT
@@ -201,10 +213,35 @@ echo "==> --server, the API unreachable from here: written unchecked, then kept"
 touch "$cluster/down"
 run --server https://api.agents.example.com:6443 >"$work/out" 2>&1 || { cat "$work/out"; fail "--server"; }
 expect "warning: the API server does not answer at https://api.agents.example.com:6443"
+expect "The previous tokens are kept"
 [ "$(stored | yq '.clusters[0].cluster.server')" = https://api.agents.example.com:6443 ] || fail "--server not stored"
+[ "$(tokens | wc -w)" = 2 ] || fail "an unchecked run revoked the previous token: $(tokens)"
 rm "$cluster/down"
 run >"$work/out" 2>&1 || { cat "$work/out"; fail "run after --server"; }
 [ "$(stored | yq '.clusters[0].cluster.server')" = https://api.agents.example.com:6443 ] || fail "the stored server is not kept"
+[ "$(tokens | wc -w)" = 1 ] || fail "a checked run kept previous tokens: $(tokens)"
+
+echo "==> the API server caches the revoked token a few seconds: asked again"
+echo 2 >"$cluster/cache"
+run >"$work/out" 2>&1 || { cat "$work/out"; fail "run with a cached token"; }
+expect "Checked: the previous token is refused."
+
+echo "==> Infisical reports a failure after storing the value: going on"
+touch "$store.fail-after"
+run >"$work/out" 2>&1 || { cat "$work/out"; fail "a stored value reported as failed"; }
+expect "Infisical reported a failure, but AGENT_KUBECONFIG holds the new kubeconfig"
+[ "$(stored | yq '.users[0].user.token')" = "$(token_of "$(tokens)")" ] || fail "the stored token is not the one kept"
+rm "$store.fail-after"
+
+echo "==> another run writes meanwhile: nothing revoked"
+before_tokens=$(tokens)
+touch "$store.clobber"
+if run >"$work/out" 2>&1; then fail "revoked while another run wrote"; fi
+expect "no previous token was revoked"
+rm "$store.clobber"
+[[ " $(tokens) " == *" $before_tokens "* ]] || fail "the previous token was revoked: $(tokens)"
+run >"$work/out" 2>&1 || { cat "$work/out"; fail "run after the other run"; }
+[ "$(tokens | wc -w)" = 1 ] || fail "tokens left: $(tokens)"
 current=$(tokens)
 before=$(cat "$store/AGENT_KUBECONFIG")
 
