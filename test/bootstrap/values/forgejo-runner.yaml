@@ -1,0 +1,4 @@
+# What an instance sets for the runner: the forge's domain, whose registry serves the tools image
+# (docs/forge.md#the-tools-image). A placeholder.
+registry:
+  host: forge.example.com

@@ -98,10 +98,12 @@ Commands:
                        only what is missing: --replace CLOUDFLARE or FORGEJO_SSO asks one again,
                        --replace TRAEFIK_TLS generates a new certificate. Never prints a secret
                        value.
-  forge-accounts [--github-only | --runner-scaler-only] [--replace NAME]...
+  forge-accounts [--github-only | --runner-only] [--replace NAME]...
                        Issue the forge tokens of Dev, Ops and Renovate (accounts created by the
-                       forge-config package), and the forge admin's read:organization token of
-                       the runner's KEDA scaler (--runner-scaler-only: that one alone), and write
+                       forge-config package), the forge admin's read:organization token of the
+                       runner's KEDA scaler and the read:package token of the registry's pull
+                       Secret, with the registry's host (--runner-only: these alone); create the
+                       Authorized Integration with which the images workflow publishes; and write
                        them to Infisical (the projects of the
                        instance's values/forge-config/tokens.yaml, and platform), with your own
                        Infisical login; reaches Forgejo's API with kubectl port-forward (the

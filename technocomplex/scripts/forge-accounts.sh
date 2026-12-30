@@ -6,27 +6,40 @@
 # repository and the ai-factory clone mounted read-only, and the cluster's kubeconfig mounted
 # read-only (KUBECONFIG; its context in TECHNOCOMPLEX_CONTEXT, empty for the current one).
 #
-# Usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [--github-only | --runner-scaler-only] [--replace NAME]...
+# Usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [--github-only | --runner-only] [--replace NAME]...
 #
 #   INSTANCE_DIR    the instance repository
 #   FACTORY_CLONE   the ai-factory clone of the command
 #   --github-only   only the GitHub tokens: no forge token is issued, no cluster is needed
 #                   (technocomplex forge migrate runs it so)
-#   --runner-scaler-only
-#                   only the runner scaler's token, which needs no account of forge-config
+#   --runner-only   only what the runner needs, which needs no account of forge-config: the
+#                   scaler's token, the registry's pull token and the registry's host
 #                   (technocomplex forge init runs it so, before it waits for the runner)
-#   --replace NAME  dev, ops, renovate, forge-mcp or runner-scaler: issue that forge token again (the previous one stops
-#                   working at once); MIRROR, READ or RENOVATE_GITHUB: type that GitHub token
-#                   again. Without it, a key that exists is never overwritten.
+#   --replace NAME  dev, ops, renovate, forge-mcp, runner-scaler or registry: issue that forge token again
+#                   (the previous one stops working at once); MIRROR, READ or RENOVATE_GITHUB: type
+#                   that GitHub token again; publish: create the publication's Authorized
+#                   Integration again. Without it, a key that exists is never overwritten.
 #
 # What it writes, each key only when missing (or replaced):
 #   issued  FORGE_DEV_TOKEN (Infisical project agents-dev), FORGE_OPS_TOKEN (agents-ops) and
 #           RENOVATE_FORGE_TOKEN and FORGE_MCP_TOKEN (platform): the tokens of the forge accounts that ai-factory's
 #           forge-config creates; FORGEJO_RUNNER_SCALER_TOKEN (platform): the forge admin's own
-#           read:organization token, with which KEDA reads the CI queue. All issued by ai-factory's scripts/forge/forge-tokens.py (in
+#           read:organization token, with which KEDA reads the CI queue; FORGE_REGISTRY_PULL_TOKEN
+#           (platform): the read:package token of the account `registry`, the cluster's pull
+#           Secret of the forge's registry (created here when forge-config has not yet). All issued by ai-factory's scripts/forge/forge-tokens.py (in
 #           FACTORY_CLONE, the same version as this script) with the scopes of each role, through Forgejo's API
 #           reached with `kubectl port-forward`, as the forge's admin (FORGEJO_ADMIN_USERNAME and
 #           FORGEJO_ADMIN_PASSWORD, read from the project platform);
+#   copied  FORGE_REGISTRY_HOST (platform): the forge's registry, registry.host of the instance's
+#           values/forgejo-runner/values.yaml (else the DOMAIN of its forgejo/values.yaml),
+#           written again when it differs;
+#   created the publication's Authorized Integration (docs/forge.md#the-tools-image): owned by
+#           the account `release`, it lets the `images` workflow of the factory's repository, on
+#           its default branch or a version tag, push to the registry with its OpenID Connect token,
+#           with no stored secret. Created in Forgejo's pod (`forgejo admin user
+#           create-authorized-integration`), once the accounts exist, when the factory's
+#           repository has no Actions variable FORGE_PUBLISH_AUDIENCE, which then holds its
+#           audience (not a secret);
 #   asked   FORGE_MIRROR_GITHUB_TOKEN, FORGE_GITHUB_READ_TOKEN and RENOVATE_GITHUB_COM_TOKEN
 #           (platform): GitHub tokens the owner creates on GitHub as the prompt says (page and
 #           permissions) and types here (not shown); an empty answer skips one for now.
@@ -46,7 +59,7 @@ fail() {
   exit 1
 }
 
-usage="usage: technocomplex [--kubeconfig PATH] [--context NAME] forge-accounts [--github-only | --runner-scaler-only] [--replace NAME]..."
+usage="usage: technocomplex [--kubeconfig PATH] [--context NAME] forge-accounts [--github-only | --runner-only] [--replace NAME]..."
 [ "$#" -ge 2 ] || fail "usage: forge-accounts.sh INSTANCE_DIR FACTORY_CLONE [ARGS...]"
 instance=$1 factory_clone=$2
 shift 2
@@ -54,9 +67,10 @@ stores=$instance/values/secret-stores/values.yaml
 token_stores=$instance/values/forge-config/tokens.yaml
 forge_values=$instance/values/forge-config/values.yaml
 mirrors=$instance/values/forge-config/mirrors.yaml
-# --runner-scaler-only reads the platform project only: the agents' projects need not exist yet.
+runner_values=$instance/values/forgejo-runner/values.yaml
+# --runner-only reads the platform project only: the agents' projects need not exist yet.
 needed=("$stores" "$token_stores")
-for arg in "$@"; do [ "$arg" != --runner-scaler-only ] || needed=("$stores"); done
+for arg in "$@"; do [ "$arg" != --runner-only ] || needed=("$stores"); done
 for file in "${needed[@]}"; do
   [ -f "$file" ] || fail "the instance repository has no ${file#"$instance"/}: where are the Infisical projects?"
 done
@@ -75,35 +89,37 @@ forge_tokens=(
   "renovate RENOVATE_FORGE_TOKEN platform"
   "forge-mcp FORGE_MCP_TOKEN platform"
   "runner-scaler FORGEJO_RUNNER_SCALER_TOKEN platform"
+  "registry FORGE_REGISTRY_PULL_TOKEN platform"
 )
 github_keys=(FORGE_MIRROR_GITHUB_TOKEN FORGE_GITHUB_READ_TOKEN RENOVATE_GITHUB_COM_TOKEN)
 
-replace=() github_only='' scaler_only=''
+replace=() github_only='' runner_only=''
 while [ "$#" -gt 0 ]; do
   case $1 in
     --github-only) github_only=1; shift ;;
-    --runner-scaler-only) scaler_only=1; shift ;;
+    --runner-only) runner_only=1; shift ;;
     --replace)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then fail "$1 needs a value
 $usage"; fi
       case $2 in
-        dev | ops | renovate | forge-mcp | runner-scaler | MIRROR | READ | RENOVATE_GITHUB) replace+=("$2") ;;
-        *) fail "--replace takes dev, ops, renovate, forge-mcp, runner-scaler, MIRROR, READ or RENOVATE_GITHUB" ;;
+        dev | ops | renovate | forge-mcp | runner-scaler | registry | publish | MIRROR | READ | RENOVATE_GITHUB) replace+=("$2") ;;
+        *) fail "--replace takes dev, ops, renovate, forge-mcp, runner-scaler, registry, publish, MIRROR, READ or RENOVATE_GITHUB" ;;
       esac
       shift 2 ;;
     *) fail "$usage" ;;
   esac
 done
 [ -z "$context" ] || [[ $context =~ ^[A-Za-z0-9@._:/-]+$ ]] || fail "--context: not a context name"
-[ -z "$github_only" ] || [ -z "$scaler_only" ] || fail "--github-only and --runner-scaler-only exclude each other"
-if [ -n "$scaler_only" ]; then
-  # No GitHub token is asked, and no account of forge-config is needed.
-  forge_tokens=("runner-scaler FORGEJO_RUNNER_SCALER_TOKEN platform")
+[ -z "$github_only" ] || [ -z "$runner_only" ] || fail "--github-only and --runner-only exclude each other"
+if [ -n "$runner_only" ]; then
+  # No GitHub token is asked, and no account of forge-config is needed (the registry's account is
+  # created by forge-tokens.py when missing).
+  forge_tokens=("runner-scaler FORGEJO_RUNNER_SCALER_TOKEN platform" "registry FORGE_REGISTRY_PULL_TOKEN platform")
   github_keys=()
 fi
 # The advice when a run stops: a replaced token is revoked as soon as it is issued, so a run that
 # replaced one must be run again with the same options.
-rerun="technocomplex forge-accounts${github_only:+ --github-only}${scaler_only:+ --runner-scaler-only}${replace[*]:+ --replace ${replace[*]// / --replace }}"
+rerun="technocomplex forge-accounts${github_only:+ --github-only}${runner_only:+ --runner-only}${replace[*]:+ --replace ${replace[*]// / --replace }}"
 in_list() {
   local item=$1
   shift
@@ -127,7 +143,7 @@ for store in agents-dev agents-ops; do
 done
 # The projects this run reads: the GitHub tokens live in the platform's only.
 used_stores=(platform agents-dev agents-ops)
-[ -z "$github_only$scaler_only" ] || used_stores=(platform)
+[ -z "$github_only$runner_only" ] || used_stores=(platform)
 for store in "${used_stores[@]}"; do
   [[ ${store_slug[$store]} =~ ^[a-z0-9-]+$ ]] \
     || fail "no Infisical project slug for $store yet: create the project and put its slug in values/secret-stores/values.yaml or values/forge-config/tokens.yaml (docs/runbook-forge-accounts.md, step 1)"
@@ -206,6 +222,43 @@ exists() { # STORE KEY
 }
 read_all() { for store in "${used_stores[@]}"; do read_store "$store"; done; }
 read_all
+
+# --- Forgejo's API and pod -------------------------------------------------------------------------
+
+kubectl_args=()
+if [ -n "$kubeconfig" ]; then
+  kubectl_args=(--kubeconfig "$kubeconfig")
+  [ -z "$context" ] || kubectl_args+=(--context "$context")
+fi
+# The forge's admin login, from the project platform (written by technocomplex forge-secrets), to
+# files of the tmpfs, read by one process at a time through its environment.
+admin_login() {
+  [ ! -s "$work/FORGEJO_ADMIN_PASSWORD" ] || return 0
+  local key
+  for key in FORGEJO_ADMIN_USERNAME FORGEJO_ADMIN_PASSWORD; do
+    exists platform "$key" || fail "$key is not in the Infisical project ${store_slug[platform]}: run technocomplex forge-secrets first"
+    NAME=$key yq -p json -oy -r '.[] | select(.key == strenv(NAME)) | .value' "$work/export-platform.json" \
+      | tr -d '\n' >"$work/$key"
+  done
+}
+as_admin() { # COMMAND...: with the admin login in its environment, never on a command line
+  FORGEJO_ADMIN_USERNAME=$(cat "$work/FORGEJO_ADMIN_USERNAME") FORGEJO_ADMIN_PASSWORD=$(cat "$work/FORGEJO_ADMIN_PASSWORD") "$@"
+}
+# Forgejo's API on 127.0.0.1:$port, through kubectl port-forward, once per run.
+port=''
+start_forward() {
+  [ -z "$port" ] || return 0
+  kubectl "${kubectl_args[@]}" --namespace forgejo port-forward --address 127.0.0.1 service/forgejo-http :3000 \
+    >"$work/forward.log" 2>&1 &
+  forward=$!
+  for _ in $(seq 60); do
+    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$work/forward.log" | head -n 1)
+    [ -z "$port" ] || break
+    kill -0 "$forward" 2>/dev/null || break
+    sleep 0.5
+  done
+  [ -n "$port" ] || fail "kubectl port-forward to Forgejo failed: $(head -c 300 "$work/forward.log")"
+}
 
 # --- What to write ------------------------------------------------------------------------------
 
@@ -294,7 +347,7 @@ done
 
 if [ "${#roles[@]}" -gt 0 ] && { [ -z "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; }; then
   # The scaler's token is all that run is for: without the cluster, it fails.
-  [ -z "$scaler_only" ] || fail "no kubeconfig: the runner scaler's token cannot be issued (give the cluster's with --kubeconfig)"
+  [ -z "$runner_only" ] || fail "no kubeconfig: the runner's tokens cannot be issued (give the cluster's with --kubeconfig)"
   echo "No kubeconfig: the forge tokens of ${roles[*]} are not issued this time (give the cluster's with --kubeconfig)."
   skipped+=("${roles[@]}")
   roles=()
@@ -309,26 +362,9 @@ if [ "${#roles[@]}" -gt 0 ]; then
       fail "$key was stored in Infisical during this run: nothing was issued nor written. Run $rerun again."
     fi
   done
-  # The forge's admin login, from the project platform (written by technocomplex forge-secrets).
-  for key in FORGEJO_ADMIN_USERNAME FORGEJO_ADMIN_PASSWORD; do
-    exists platform "$key" || fail "$key is not in the Infisical project ${store_slug[platform]}: run technocomplex forge-secrets first"
-    NAME=$key yq -p json -oy -r '.[] | select(.key == strenv(NAME)) | .value' "$work/export-platform.json" \
-      | tr -d '\n' >"$work/$key"
-  done
+  admin_login
   echo "Issuing the forge tokens of: ${roles[*]} (through kubectl port-forward to Forgejo's API)."
-  kubectl_args=(--kubeconfig "$kubeconfig")
-  [ -z "$context" ] || kubectl_args+=(--context "$context")
-  kubectl "${kubectl_args[@]}" --namespace forgejo port-forward --address 127.0.0.1 service/forgejo-http :3000 \
-    >"$work/forward.log" 2>&1 &
-  forward=$!
-  port=''
-  for _ in $(seq 60); do
-    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$work/forward.log" | head -n 1)
-    [ -z "$port" ] || break
-    kill -0 "$forward" 2>/dev/null || break
-    sleep 0.5
-  done
-  [ -n "$port" ] || fail "kubectl port-forward to Forgejo failed: $(head -c 300 "$work/forward.log")"
+  start_forward
   mkdir "$work/tokens"
   # The forge MCP server's account came with a later version than the others: until forge-config
   # has created it, its token is skipped (and issued by the next run), unless it is asked for.
@@ -339,12 +375,10 @@ if [ "${#roles[@]}" -gt 0 ]; then
     if [ "$role" = runner-scaler ]; then args+=("$role"); else args+=("$role=$(username "$role")"); fi
   done
   # The admin login goes through the environment of this one process, never on a command line.
-  FORGEJO_ADMIN_USERNAME=$(cat "$work/FORGEJO_ADMIN_USERNAME") FORGEJO_ADMIN_PASSWORD=$(cat "$work/FORGEJO_ADMIN_PASSWORD") \
-    python3 -I "$issuer" --url "http://127.0.0.1:$port" --out "$work/tokens" "${args[@]}" \
+  # An account created there (registry, before forge-config) gets forge-config's e-mail domain.
+  email_domain=$(yq '.emailDomain // "noreply.invalid"' "$forge_values" 2>/dev/null || echo noreply.invalid)
+  as_admin python3 -I "$issuer" --url "http://127.0.0.1:$port" --out "$work/tokens" --email-domain "$email_domain" "${args[@]}" \
     || fail "issuing the forge tokens failed: nothing was written to Infisical. Run $rerun again."
-  rm -f "$work/FORGEJO_ADMIN_USERNAME" "$work/FORGEJO_ADMIN_PASSWORD"
-  kill "$forward" 2>/dev/null || true
-  forward=''
   for entry in "${forge_tokens[@]}"; do
     read -r role key store <<<"$entry"
     in_list "$role" "${roles[@]}" || continue
@@ -357,6 +391,109 @@ if [ "${#roles[@]}" -gt 0 ]; then
     put "$store" "$key"
   done
 fi
+
+# --- The registry's host, and the publication's Authorized Integration ------------------------------
+
+# The host of the forge's registry, for the runner's pull Secret: the instance's registry.host, or
+# else the forge's domain (gitea.config.server.DOMAIN of its forgejo/values.yaml), copied (not a
+# secret), and copied again when it changed.
+if [ -z "$github_only" ]; then
+  registry_host=''
+  [ ! -f "$runner_values" ] || registry_host=$(yq '.registry.host // ""' "$runner_values")
+  if [ -z "$registry_host" ] && [ -f "$instance/values/forgejo/values.yaml" ]; then
+    registry_host=$(yq '.gitea.config.server.DOMAIN // ""' "$instance/values/forgejo/values.yaml")
+  fi
+  if [ -z "$registry_host" ]; then
+    echo "No registry.host in the instance's values/forgejo-runner/values.yaml (nor a forge domain): FORGE_REGISTRY_HOST is not written."
+    skipped+=(FORGE_REGISTRY_HOST)
+  else
+    [[ $registry_host =~ ^[a-z0-9.-]+(:[0-9]+)?$ ]] \
+      || fail "the registry's host ($registry_host) is not a host name: nothing was written"
+    current=$(yq -p json -oy -r '.[] | select(.key == "FORGE_REGISTRY_HOST") | .value' "$work/export-platform.json")
+    if [ "$current" != "$registry_host" ]; then
+      printf '%s' "$registry_host" >"$work/values/FORGE_REGISTRY_HOST"
+      put platform FORGE_REGISTRY_HOST
+    fi
+  fi
+fi
+
+# The Authorized Integration of the `release` account that lets the `images` workflow of the
+# factory's repository push to the registry (docs/forge.md#the-tools-image). Its audience is
+# stored in the repository's Actions variable FORGE_PUBLISH_AUDIENCE: created when that variable is
+# missing, or with --replace publish.
+publish_done='' publish_failed=''
+publish_workflow=.forgejo/workflows/images.yaml
+# A failure here never stops the run before the write below: forge tokens issued above have revoked
+# the previous ones, so they are written whatever happens; the run then ends in an error.
+publish_error() {
+  echo "error: $*" >&2
+  publish_failed=1
+  return 1
+}
+create_integration() { # ORGANIZATION REPO
+  local organization=$1 factory_repo=$2 release pod prefix audience
+  release=$(username release)
+  pod=$(kubectl "${kubectl_args[@]}" --namespace forgejo get pod \
+    --selector app.kubernetes.io/name=forgejo,app.kubernetes.io/instance=forgejo \
+    --field-selector status.phase=Running --output name | head -n 1) || true
+  [ -n "$pod" ] || { publish_error "no running Forgejo pod: the publication's Authorized Integration is not created"; return 1; }
+  # Only the images workflow of the factory's repository, on main or a version tag, pushed or
+  # started by hand there; write:package only.
+  prefix=$organization/$factory_repo/$publish_workflow
+  kubectl "${kubectl_args[@]}" --namespace forgejo exec "$pod" --container forgejo -- \
+    forgejo admin user create-authorized-integration --username "$release" \
+    --name "publish-$factory_repo-$(date -u +%Y%m%d%H%M%S)" \
+    --description "The images workflow of $organization/$factory_repo pushes to the registry (technocomplex forge-accounts)" \
+    --issuer urn:forgejo:authorized-integrations:actions \
+    --claim-eq "repository=$organization/$factory_repo" \
+    --claim-glob-in "workflow_ref=$prefix@refs/heads/main,$prefix@refs/tags/v*" \
+    --claim-glob-in "ref=refs/heads/main,refs/tags/v*" \
+    --claim-in "event_name=push,workflow_dispatch" \
+    --scope write:package --repo "$organization/$factory_repo" \
+    >"$work/integration.json" 2>"$work/integration.log" \
+    || { publish_error "creating the publication's Authorized Integration failed (are the accounts on, with $release?): $(head -c 300 "$work/integration.log")"; return 1; }
+  audience=$(yq -p json -oy -r '.audience // ""' "$work/integration.json" 2>/dev/null) || true
+  [[ $audience =~ ^[A-Za-z0-9:._-]+$ ]] || { publish_error "Forgejo returned no audience for the Authorized Integration"; return 1; }
+  printf '%s' "$audience" | as_admin python3 -I "$factory_clone/scripts/forge/forge-variable.py" \
+    --url "http://127.0.0.1:$port" --repo "$organization/$factory_repo" --set FORGE_PUBLISH_AUDIENCE >/dev/null \
+    || { publish_error "writing the Actions variable FORGE_PUBLISH_AUDIENCE of $organization/$factory_repo failed"; return 1; }
+  echo "Created the publication's Authorized Integration of $release for $organization/$factory_repo ($publish_workflow)."
+  publish_done=1
+}
+if [ -z "$github_only$runner_only" ]; then
+  # The factory's repository on the forge: the organization of forge-config, and the name of this
+  # command's clone (its GitHub mirror has the forge's name).
+  organization=$(yq '.organization.name // "factory"' "$forge_values" 2>/dev/null || echo factory)
+  factory_repo=$(git -C "$factory_clone" remote get-url origin 2>/dev/null || true)
+  factory_repo=${factory_repo%.git}
+  factory_repo=${factory_repo##*/}
+  factory_repo=${factory_repo##*:}
+  if [ -z "$kubeconfig" ] || [ ! -r "$kubeconfig" ]; then
+    echo "No kubeconfig: the publication's Authorized Integration is not checked this time."
+    skipped+=(publish)
+  elif ! [[ $organization =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $factory_repo =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "The factory's repository is unknown (organization.name, or the origin of $factory_clone): the publication's Authorized Integration is not checked."
+    skipped+=(publish)
+  else
+    admin_login
+    start_forward
+    state=$(as_admin python3 -I "$factory_clone/scripts/forge/forge-variable.py" --url "http://127.0.0.1:$port" \
+      --repo "$organization/$factory_repo" FORGE_PUBLISH_AUDIENCE) || state=error
+    case $state in
+      error) publish_error "cannot read the Actions variables of $organization/$factory_repo" || true ;;
+      no-repository)
+        echo "$organization/$factory_repo is not on the forge yet: the publication's Authorized Integration waits for it (technocomplex forge migrate)."
+        skipped+=(publish) ;;
+      *)
+        if [ "$state" = missing ] || in_list publish "${replace[@]}"; then
+          create_integration "$organization" "$factory_repo" || true
+        fi ;;
+    esac
+  fi
+fi
+rm -f "$work/FORGEJO_ADMIN_USERNAME" "$work/FORGEJO_ADMIN_PASSWORD"
+[ -z "$forward" ] || kill "$forward" 2>/dev/null || true
+forward=''
 
 # --- Write ------------------------------------------------------------------------------------------
 
@@ -397,11 +534,11 @@ if [ "$total" -gt 0 ]; then
     echo "Written to the Infisical project ${store_slug[$store]} ($store): ${keys[*]}"
   done
   rm -rf "$work/values"
-else
+elif [ -z "$publish_done" ]; then
   if [ -n "$github_only" ]; then
     echo "Nothing to write: the GitHub tokens are already in Infisical."
-  elif [ -n "$scaler_only" ]; then
-    echo "Nothing to write: the runner scaler's token is already in Infisical."
+  elif [ -n "$runner_only" ]; then
+    echo "Nothing to write: the runner's tokens and the registry's host are already in Infisical."
   else
     echo "Nothing to write: every forge token and GitHub token is already in Infisical."
   fi
@@ -412,4 +549,8 @@ if [ "${#skipped[@]}" -gt 0 ]; then
   else
     echo "Skipped: ${skipped[*]}. Run technocomplex forge-accounts again once the GitHub tokens exist, with the kubeconfig for the forge tokens."
   fi
+fi
+if [ -n "$publish_failed" ]; then
+  echo "error: the publication's Authorized Integration is not set up (see above); the rest was written. Run technocomplex forge-accounts again." >&2
+  exit 1
 fi

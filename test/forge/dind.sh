@@ -37,7 +37,7 @@ fail() {
 }
 
 echo "==> The sidecar, as rendered"
-helm template forgejo-runner "$root/charts/forgejo-runner" --namespace forgejo-runner \
+helm template forgejo-runner "$root/charts/forgejo-runner" --set registry.host=forge.example.com --namespace forgejo-runner \
   | yq 'select(.kind == "CronJob") | .spec.jobTemplate.spec.template.spec.initContainers[] | select(.name == "dind")' \
   > "$work/dind.yaml"
 dind_image="$(yq '.image' "$work/dind.yaml")"

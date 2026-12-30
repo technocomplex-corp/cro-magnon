@@ -75,6 +75,22 @@ class Client:
             except ValueError:
                 return e.code, raw.decode(errors="replace")
 
+    def raw(self, method, path, data=None, basic=False):
+        """A request outside /api/v1 (the package registries): returns (HTTP status, start of the
+        body). With `basic`, the token as a Basic password, as `docker login` sends it."""
+        request = urllib.request.Request(f"{URL}{path}", data=data, method=method)
+        if data is not None:
+            request.add_header("Content-Type", "application/octet-stream")
+        auth = self.auth
+        if basic:
+            auth = "Basic " + base64.b64encode(f"{self.name}:{self.secret}".encode()).decode()
+        request.add_header("Authorization", auth)
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                return response.status, response.read()[:200].decode(errors="replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()[:200].decode(errors="replace")
+
     def remote(self, repo):
         host = urllib.parse.urlsplit(URL)
         user = ADMIN if self.name == "owner" else self.name
@@ -140,7 +156,8 @@ def main(config_path):
             token = f.read()
         check(role, "token printed nowhere", token not in result.stdout + result.stderr)
         clients[role] = Client(user, token)
-    dev, ops, renovate, release, argocd = (clients[r] for r in ("dev", "ops", "renovate", "release", "argocd"))
+    dev, ops, renovate, release, argocd, registry = (
+        clients[r] for r in ("dev", "ops", "renovate", "release", "argocd", "registry"))
 
     work = tempfile.mkdtemp()
     code, out = git(work, "clone", "-q", owner.remote(app), ".")
@@ -288,6 +305,23 @@ def main(config_path):
     if os.environ.get("FORGE_MCP_TOKEN_FILE"):
         with open(os.environ["FORGE_MCP_TOKEN_FILE"], "w", encoding="utf-8") as f:
             f.write(mcp.secret)
+    print("==> Registry: release publishes, registry pulls and nothing else")
+    package = f"/api/packages/{org}/generic/tool/1.0.0/tool.txt"
+    status, body = release.raw("PUT", package, b"tool")
+    check("release", "publish a package of the organization", status == 201, f"{status} {body}")
+    status, body = registry.raw("GET", package)
+    check("registry", "read a package of the organization", status == 200, f"{status} {body}")
+    status, body = registry.raw("PUT", f"/api/packages/{org}/generic/tool/1.0.1/tool.txt", b"x")
+    check("registry", "publish refused", status >= 400, f"{status} {body}")
+    status, body = dev.raw("PUT", f"/api/packages/{org}/generic/tool/1.0.2/tool.txt", b"x")
+    check("dev", "publish a package refused", status >= 400, f"{status} {body}")
+    # docker login: the registry's token endpoint, with the token as a Basic password.
+    status, body = registry.raw("GET", "/v2/token", basic=True)
+    check("registry", "log in to the container registry", status == 200, f"{status} {body}")
+    code, _ = git(tempfile.mkdtemp(), "clone", "-q", registry.remote(app), ".")
+    check("registry", "read the code refused", code != 0)
+    status, _ = registry.api("GET", f"/repos/{app}/issues")
+    check("registry", "read the issues refused", status >= 400, str(status))
 
     print("==> Merging: the owner's approval and the required checks")
 

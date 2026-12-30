@@ -34,12 +34,24 @@ runnerImage:
   repository: code.forgejo.org/forgejo/runner
   tag: 12.13.3
 
+# The forge's container registry, from which the cluster pulls the tools image below: the forge's
+# own domain (Forgejo's `gitea.config.server.DOMAIN`), which the nodes must resolve and reach over
+# https with a certificate they trust (docs/forge.md#the-tools-image). Required: the instance sets it.
+registry:
+  host: ""
+  # Secret of type kubernetes.io/dockerconfigjson with the `registry` account's read:package token
+  # (values/forgejo-runner/external-secrets.yaml): the forge requires a login to read anything.
+  # Empty: no pull secret (a registry that serves the image anonymously).
+  pullSecretName: forgejo-registry
+
 # The image of the runner's container, where the steps of `host` jobs run (images/forge-runner):
 # node, helm, gitleaks, commitlint, lychee, semantic-release, the docker client with buildx, ...
 # It runs as UID 1000 with a read-only root filesystem; HOME, the work directory and /tmp are
-# emptyDirs, kept for the life of a warm runner's pod.
+# emptyDirs, kept for the life of a warm runner's pod. The `images` workflow publishes it to the
+# forge's registry (docs/forge.md#the-tools-image).
 toolsImage:
-  repository: ghcr.io/technocomplex-corp/forge-runner-tools
+  # Empty: the forge's registry, <registry.host>/<keda.organization>/forge-runner.
+  repository: ""
   # Keep in sync with images/forge-runner/VERSION (checked by test/forge/check.sh).
   tag: 0.1.2
 
@@ -63,7 +75,8 @@ mode: auto
 keda:
   # Seconds between two reads of the queue by KEDA (Forgejo's API).
   pollingInterval: 10
-  # The forge's organization, whose jobs KEDA counts: forge-config's organization.name.
+  # The forge's organization, whose jobs KEDA counts and whose registry holds the tools image:
+  # forge-config's organization.name.
   organization: factory
   # Secret with the scaler's Forgejo token (`token`): a token of the forge's local admin with the
   # scope read:organization only (scripts/forge/forge-tokens.py, role runner-scaler). From

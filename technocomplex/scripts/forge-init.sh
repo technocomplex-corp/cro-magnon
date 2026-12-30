@@ -14,9 +14,9 @@
 #      the store; it generates them all and asks nothing but the Infisical login when no session is
 #      kept, and whether to show the new values to copy into KeePass when it wrote some;
 #   2. the forge: the ExternalSecrets of the forge's namespaces are refreshed (so that new secrets
-#      are read now, not at the next refresh); with the `keda` Application on (unless the instance
-#      keeps the runner in `mode: cronJob`), Forgejo Synced and Healthy, then the runner scaler's
-#      token (forge-accounts.sh --runner-scaler-only) and a second refresh; then the Applications
+#      are read now, not at the next refresh); Forgejo Synced and Healthy, then what the runner
+#      reads from the store (forge-accounts.sh --runner-only: the pull token and host of the forge's
+#      registry, and the KEDA scaler's token) and a second refresh; then the Applications
 #      forgejo and forgejo-runner must be Synced and Healthy, and buildkit too when it is turned on
 #      (optional since the runner has its own Docker daemon);
 #   3. tokens: forge-accounts.sh issues the tokens that are missing, once the forge-config
@@ -143,21 +143,16 @@ refresh_secrets() {
   done
 }
 refresh_secrets
-# With KEDA on, the runner's scaler reads the CI queue with a token of Forgejo's admin, which only a
-# running Forgejo can issue, and the runner's Application is not Healthy without it: Forgejo first,
-# then that token, then the rest. Not without KEDA (unless the instance sets `mode: keda`), nor
-# when the instance keeps the runner in its fallback mode: neither needs the token.
-mode=''
-[ ! -f "$instance/values/forgejo-runner/values.yaml" ] || mode=$(yq '.mode // ""' "$instance/values/forgejo-runner/values.yaml")
-keda=$(app_state keda) || { failed "the forge: cannot read the Applications" "check the cluster (technocomplex doctor), then run technocomplex forge init again"; finish; }
-if [ "$mode" = keda ] || { [ "$keda" != missing ] && [ "$mode" != cronJob ]; }; then
-  wait_apps forgejo
-  if ! bash "$scripts/forge-accounts.sh" "$instance" "$factory_clone" --runner-scaler-only; then
-    failed "the forge: the runner scaler's token" "fix the error above, then run technocomplex forge init again"
-    finish
-  fi
-  refresh_secrets
+# The runner's Application is not Healthy without what it reads from the store that only a running
+# Forgejo can issue: the pull token of the forge's registry (its pull Secret) and, with KEDA, the
+# scaler's token of Forgejo's admin, which reads the CI queue. Forgejo first, then those, then the
+# rest.
+wait_apps forgejo
+if ! bash "$scripts/forge-accounts.sh" "$instance" "$factory_clone" --runner-only; then
+  failed "the forge: the runner's tokens" "fix the error above, then run technocomplex forge init again"
+  finish
 fi
+refresh_secrets
 wait_apps "${forge_apps[@]}"
 done_ "the forge: ${forge_apps[*]} Synced and Healthy"
 

@@ -27,6 +27,8 @@ forge_apps=(forgejo buildkit forgejo-runner forge-config renovate)
 keda_api=(--api-versions keda.sh/v1alpha1/ScaledJob --api-versions keda.sh/v1alpha1/ScaledObject
   --api-versions keda.sh/v1alpha1/TriggerAuthentication)
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# What an instance sets for the runner (docs/forge.md, Turn it on in an instance, step 5).
+runner_instance=(--set registry.host=forge.example.com)
 
 echo "==> Render the forge's Applications"
 for name in "${forge_apps[@]}"; do
@@ -37,6 +39,8 @@ for name in "${forge_apps[@]}"; do
   release="$(yq ".releaseName // \"$name\"" <<<"$app")"
   values=()
   [[ -f "$root/values/$name/values.yaml" ]] && values+=(--values "$root/values/$name/values.yaml")
+  # The instance's value the runner requires: the forge's domain, its registry.
+  [[ "$name" != forgejo-runner ]] || values+=("${runner_instance[@]}")
   if [[ "$(yq '.chart != null' <<<"$app")" == "true" ]]; then
     repo="$(yq '.chart.repoURL' <<<"$app")"
     chart="$(yq '.chart.name' <<<"$app")"
@@ -88,11 +92,11 @@ done
   || fail "the warm runners' cache volumes must be deleted with them"
 # A stopped warm runner finishes its job: the chart refuses a stop timeout shorter than jobTimeout,
 # and the pod's grace period and the runner's shutdown_timeout follow it.
-if helm template forgejo-runner "$root/charts/forgejo-runner" "${keda_api[@]}" --set jobTimeout=1h30m \
+if helm template forgejo-runner "$root/charts/forgejo-runner" "${runner_instance[@]}" "${keda_api[@]}" --set jobTimeout=1h30m \
   --set warm.stopTimeoutSeconds=5399 > /dev/null 2>&1; then
   fail "the chart accepts a warm.stopTimeoutSeconds shorter than jobTimeout"
 fi
-helm template forgejo-runner "$root/charts/forgejo-runner" "${keda_api[@]}" --set jobTimeout=1h30m \
+helm template forgejo-runner "$root/charts/forgejo-runner" "${runner_instance[@]}" "${keda_api[@]}" --set jobTimeout=1h30m \
   --set warm.stopTimeoutSeconds=5400 > /dev/null || fail "the chart refuses a warm.stopTimeoutSeconds equal to jobTimeout"
 stop="$(yq '.warm.stopTimeoutSeconds' "$runner_values")"
 (( $(yq 'select(.kind == "StatefulSet") | .spec.template.spec.terminationGracePeriodSeconds' "$runner") > stop )) \
@@ -150,7 +154,7 @@ for key, value in need.items():
 ' "$(yq '.warm.maxRunners' "$runner_values")" "$(yq '.fresh.maxJobs' "$runner_values")"
 # Without KEDA in the cluster, the default mode (auto) falls back to the CronJob: one job at a time,
 # in a fresh pod, for every label.
-helm template forgejo-runner "$root/charts/forgejo-runner" --namespace forgejo-runner \
+helm template forgejo-runner "$root/charts/forgejo-runner" "${runner_instance[@]}" --namespace forgejo-runner \
   | yq '(select(.metadata != null and .metadata.namespace == null) | .metadata.namespace) = "forgejo-runner"' \
   > "$out/forgejo-runner-cron-all.txt"
 yq 'select(.kind == "CronJob")' "$out/forgejo-runner-cron-all.txt" > "$out/forgejo-runner-cronjob.yaml"
@@ -187,6 +191,53 @@ for role in main fresh; do
 done
 [[ "$(yq '.applications."forgejo-runner".namespaceLabels."pod-security.kubernetes.io/enforce"' "$root/apps/values.yaml")" == "privileged" ]] \
   || fail "the namespace forgejo-runner must be labelled privileged for the Docker-in-Docker sidecar"
+# The tools image comes from the forge's registry by default (docs/forge.md#the-tools-image), with
+# the pull Secret, on every runner pod; a fresh pod runs the Docker image instead, so that it
+# starts before the registry has a tools image. An instance may still set its own repository, and
+# the chart refuses to render without the forge's domain.
+pod_image() { yq "$2.spec.containers[] | select(.name == \"runner\") | .image" "$1"; }
+tools_ref="forge.example.com/factory/forge-runner:$(yq '.toolsImage.tag' "$runner_values")"
+dind_ref="$(yq '.dind.image.repository + ":" + .dind.image.tag' "$runner_values")"
+[[ "$(pod_image "$out/forgejo-runner-warm.txt" .spec.template)" == "$tools_ref" ]] \
+  || fail "the warm runners do not run $tools_ref from the forge's registry"
+[[ "$(pod_image "$out/forgejo-runner-cronjob.yaml" .spec.jobTemplate.spec.template)" == "$tools_ref" ]] \
+  || fail "the CronJob's pods do not run $tools_ref from the forge's registry"
+[[ "$(pod_image "$out/forgejo-runner-scaledjob-pod.yaml" .spec.template)" == "$dind_ref" ]] \
+  || fail "the fresh pods' runner does not run the Docker image ($dind_ref)"
+for template in "$out/forgejo-runner-scaledjob-pod.yaml:.spec.template" "$out/forgejo-runner-cronjob.yaml:.spec.jobTemplate.spec.template" \
+  "$out/forgejo-runner-warm.txt:.spec.template"; do
+  [[ "$(yq "${template#*:}.spec.imagePullSecrets[].name" "${template%%:*}")" == "forgejo-registry" ]] \
+    || fail "the runner pods of ${template%%:*} have no pull Secret forgejo-registry"
+done
+other="$(helm template forgejo-runner "$root/charts/forgejo-runner" --set toolsImage.repository=registry.example.com/tools \
+  --set registry.pullSecretName= "${keda_api[@]}" | yq 'select(.kind == "StatefulSet") | .spec.template.spec')"
+[[ "$(yq '.containers[] | select(.name == "runner") | .image' <<<"$other")" == "registry.example.com/tools:$(yq '.toolsImage.tag' "$runner_values")" ]] \
+  || fail "an instance cannot set its own toolsImage.repository"
+[[ "$(yq '.imagePullSecrets' <<<"$other")" == "null" ]] || fail "an empty registry.pullSecretName still renders a pull Secret"
+if helm template forgejo-runner "$root/charts/forgejo-runner" "${keda_api[@]}" > /dev/null 2>&1; then
+  fail "the runner renders without registry.host"
+fi
+if helm template forgejo-runner "$root/charts/forgejo-runner" "${keda_api[@]}" --set registry.host=https://forge.example.com > /dev/null 2>&1; then
+  fail "the runner accepts a URL as registry.host"
+fi
+# The pull Secret: a dockerconfigjson built by External Secrets from the store's two keys.
+helm template forgejo-runner-secrets "$root/charts/component-secrets" --namespace forgejo-runner \
+  --values "$root/values/forgejo-runner/external-secrets.yaml" "${keda_api[@]}" > "$out/runner-secrets.yaml"
+pull="$(yq 'select(.metadata.name == "forgejo-registry") | .spec' "$out/runner-secrets.yaml")"
+[[ "$(yq '.target.template.type' <<<"$pull")" == "kubernetes.io/dockerconfigjson" ]] \
+  || fail "the ExternalSecret forgejo-registry does not build a dockerconfigjson Secret"
+[[ "$(yq '[.data[].remoteRef.key] | sort | join(",")' <<<"$pull")" == "FORGE_REGISTRY_HOST,FORGE_REGISTRY_PULL_TOKEN" ]] \
+  || fail "the ExternalSecret forgejo-registry does not read FORGE_REGISTRY_HOST and FORGE_REGISTRY_PULL_TOKEN"
+# What External Secrets makes of the template, with Go's template engine standing in: a valid
+# dockerconfigjson whose auth is the token for the host.
+auth="$(printf 'registry:placeholder' | base64)"
+printf '%s' "$(yq '.target.template.data[".dockerconfigjson"]' <<<"$pull")" \
+  | sed -e 's/{{ \.host }}/forge.example.com/' -e "s/{{ printf \"registry:%s\" \\.token | b64enc }}/$auth/" \
+  | AUTH=$auth yq -p json -e '.auths["forge.example.com"].auth == strenv(AUTH)' > /dev/null \
+  || fail "the template of forgejo-registry is not the dockerconfigjson of the forge's host"
+# The registry account reads the organization's packages, nothing else.
+[[ "$(yq 'select(.kind == "ConfigMap" and .metadata.name == "forge-config") | .data["config.json"] | from_json | .accounts.registry.team | .permission + " " + (.units | to_entries | map(.key + "=" + .value) | join(","))' "$out/forge-config.yaml")" \
+  == "read repo.packages=read" ]] || fail "the registry account must read packages only"
 yq -e 'select(.kind == "CronJob" and .metadata.name == "forge-config")' "$out/forge-config.yaml" > /dev/null \
   || fail "forge-config renders no CronJob forge-config (technocomplex creates its Jobs from it)"
 yq -e 'select(.kind == "ConfigMap" and .metadata.name == "forge-config") | .data["config.json"] | from_json | .accounts.dev' \
@@ -305,6 +356,7 @@ bash "$root/test/forge/runner-janitor.sh"
 bash "$root/test/ci/changed.sh"
 "$root/test/forge/forge-volume.sh"
 bash "$root/test/ci/npm-ci-cached.sh"
+bash "$root/test/ci/publish-image.sh"
 
 echo "==> BuildKit certificates"
 "$root/scripts/forge/buildkit-certs.sh" "$out/certs" > /dev/null
