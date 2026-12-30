@@ -11,7 +11,12 @@
 #      and leaves the volume as it was, then replaces a volume's old content (lost+found kept) with
 #      the dump laid out, the same entries as forge-volume.sh `from-dump` writes (which refuses a
 #      cut dump too); a second Forgejo starts on that volume and holds the same repositories,
-#      branches, pull requests, issues, accounts, runners and package as the live one.
+#      branches, pull requests, issues, accounts, runners and package as the live one;
+#   4. a dump taken while CI creates an Actions task: forgejo dump reads each table on its own, so
+#      the export may hold a task's steps and output without the task. On Forgejo's own schema, the
+#      export imported as is makes the next task fail on its steps (as after the restore that
+#      stopped every runner); laid out by restore_layout.py, the orphaned rows are gone and a new
+#      task takes an id above the lost one.
 #
 # Requires: python3 (>= 3.12), curl, tar, sha256sum, yq (v4). Downloads Forgejo's binary (checked
 # against its pinned checksum) into FORGEJO_CACHE (default ~/.cache/forgejo-test).
@@ -236,5 +241,75 @@ curl -fsS -u "forge-admin:$admin_password" -o "$work/tool.back" \
   "http://127.0.0.1:$copy_port/api/packages/acme/generic/tool/1.0.0/tool.bin" || fail "the package's file is not in the copy"
 cmp -s "$work/tool.back" "$work/tool.bin" || fail "the package's file differs in the copy"
 echo "    the package's file: the same"
+
+echo "==> 4. A dump taken while CI creates a task"
+# The steps and output (and, from Forgejo 17, a step summary) of a task the export lacks, added to
+# the real export as a dump that read action_task before the task was created holds them.
+python3 -B - "$work/forgejo-forgejo.tar" "$work/busy.tar" "$root/scripts/forge" <<'PY'
+import io, sqlite3, sys, tarfile
+source, target, scripts = sys.argv[1:]
+sys.path.insert(0, scripts)
+from restore_layout import unistr  # noqa: E402
+with tarfile.open(source) as tar:
+    sql = tar.extractfile("forgejo-db.sql").read().decode()
+con = sqlite3.connect(":memory:")
+con.create_function("unistr", 1, unistr, deterministic=True)
+con.executescript(sql)
+lost = (con.execute("SELECT max(id) FROM action_task").fetchone()[0] or 0) + 1
+step = (con.execute("SELECT max(id) FROM action_task_step").fetchone()[0] or 0) + 1
+repo = con.execute("SELECT min(id) FROM repository").fetchone()[0]
+extra = (f"INSERT INTO `action_task_step` (`id`, `name`, `task_id`, `index`, `repo_id`, `status`) VALUES ({step}, 'Set up job', {lost}, 0, {repo}, 1);\n"
+         f"INSERT INTO `action_task_step` (`id`, `name`, `task_id`, `index`, `repo_id`, `status`) VALUES ({step + 1}, 'Build', {lost}, 1, {repo}, 1);\n"
+         f"INSERT INTO `action_task_output` (`task_id`, `output_key`, `output_value`) VALUES ({lost}, 'digest', 'sha256:0');\n")
+if con.execute("SELECT count(*) FROM sqlite_master WHERE name = 'action_task_step_summary'").fetchone()[0]:
+    extra += (f"INSERT INTO `action_task_step_summary` (`step_id`, `task_id`, `repo_id`, `content`) "
+              f"VALUES ({step}, {lost}, {repo}, 'summary');\n")
+con.executescript(extra)
+# What CreateTaskForRunner does next: a task, then its steps, in one transaction.
+try:
+    with con:
+        task = con.execute("INSERT INTO action_task (job_id, status) VALUES (1, 5)").lastrowid
+        con.execute("INSERT INTO action_task_step (name, task_id, `index`, repo_id, status) VALUES ('Set up job', ?, 0, ?, 5)", (task, repo))
+    sys.exit(f"FAIL: the busy export imported as is does not reproduce the failure (task {task})")
+except sqlite3.IntegrityError as error:
+    if "action_task_step.task_id" not in str(error):
+        sys.exit(f"FAIL: unexpected failure: {error}")
+    print(f"    imported as is: task {task} reuses the lost id {lost}: {error}")
+with tarfile.open(source) as src, tarfile.open(target, "w") as dst:
+    for member in src:
+        if member.name == "forgejo-db.sql":
+            data = (sql + extra).encode()
+            member.size = len(data)
+            dst.addfile(member, io.BytesIO(data))
+        else:
+            dst.addfile(member, src.extractfile(member) if member.isfile() else None)
+with open(target + ".lost", "w") as f:
+    f.write(str(lost))
+PY
+mkdir "$work/busy"
+FORGEJO_DATA_ROOT="$live" PYTHONDONTWRITEBYTECODE=1 python3 "$root/scripts/forge/restore_layout.py" "$work/busy.tar" "$work/busy" > "$work/busy.out" \
+  || { cat "$work/busy.out" >&2; fail "restore_layout.py refuses a dump taken while CI creates a task"; }
+sed 's/^/    /' "$work/busy.out"
+grep -q '^Deleted 2 rows of action_task_step whose action_task is not in the dump$' "$work/busy.out" || fail "the orphaned steps were not deleted"
+grep -q '^Deleted 1 rows of action_task_output whose action_task is not in the dump$' "$work/busy.out" || fail "the orphaned output was not deleted"
+busy_db="$(find "$work/busy" -name forgejo.db -print -quit)"
+python3 - "$busy_db" "$(cat "$work/busy.tar.lost")" <<'PY' || fail "a new task fails on the restored database"
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+for table in ("action_task_step", "action_task_output", "action_task_step_summary"):
+    if con.execute("SELECT count(*) FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]:
+        left = con.execute(f"SELECT count(*) FROM {table} WHERE task_id NOT IN (SELECT id FROM action_task)").fetchone()[0]
+        if left:
+            sys.exit(f"FAIL: {left} orphaned rows left in {table}")
+lost = int(sys.argv[2])
+repo = con.execute("SELECT min(id) FROM repository").fetchone()[0]
+with con:
+    task = con.execute("INSERT INTO action_task (job_id, status) VALUES (1, 5)").lastrowid
+    con.execute("INSERT INTO action_task_step (name, task_id, `index`, repo_id, status) VALUES ('Set up job', ?, 0, ?, 5)", (task, repo))
+    con.execute("INSERT INTO action_task_step (name, task_id, `index`, repo_id, status) VALUES ('Build', ?, 1, ?, 5)", (task, repo))
+if task <= lost:
+    sys.exit(f"FAIL: the new task takes id {task}, the lost task's or below ({lost})")
+print(f"    restored: a new task takes id {task}, above the lost {lost}, and its steps insert")
+PY
 
 echo "OK: Forgejo $version's backup command gives a dump that restores whole"
