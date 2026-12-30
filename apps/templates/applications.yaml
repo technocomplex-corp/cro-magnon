@@ -29,6 +29,11 @@ alone in its namespace and gets charts/mcp-network-policy as one more source: on
 `mcpServers.clientNamespaces` (with the labels `mcpServers.clientPodLabels`, when set) reach it. `kubernetes-mcp` needs `agent-reader`, whose ClusterRole it
 binds.
 
+An application with `instanceValueFiles` reads those files of the instance too, after its
+values.yaml, from the same directory, each one after the factory's file of the same name, which can
+reset what the files before it set (the agent gateway's access rules: only its access.yaml sets
+them).
+
 An application marked `pruneOnDisable: true` gets Argo CD's resources finalizer, so that turning
 it off deletes its resources; the others keep them. A cascading delete of the root application
 deletes those resources too (docs/values-contract.md#turn-a-component-off).
@@ -78,6 +83,20 @@ deletes those resources too (docs/values-contract.md#turn-a-component-off).
 {{- end }}
 {{- if not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.cloudflareaccess\\.com$" (toString $.Values.sso.cloudflareAccess.teamDomain)) }}
 {{- fail (printf "applications.%s: sso needs sso.cloudflareAccess.teamDomain, the team domain <team>.cloudflareaccess.com" $name) }}
+{{- end }}
+{{- end }}
+{{- if not (kindIs "invalid" $app.instanceValueFiles) }}
+{{- if not (kindIs "slice" $app.instanceValueFiles) }}
+{{- fail (printf "applications.%s.instanceValueFiles: a list of file names" $name) }}
+{{- end }}
+{{- if ne (len $app.instanceValueFiles) (len (uniq $app.instanceValueFiles)) }}
+{{- fail (printf "applications.%s.instanceValueFiles: a file is listed twice" $name) }}
+{{- end }}
+{{- end }}
+{{- range $app.instanceValueFiles }}
+{{- /* Not a file the Application already reads for another purpose. */}}
+{{- if or (not (regexMatch "^[a-z0-9][a-z0-9-]*\\.yaml$" (toString .))) (has (toString .) (list "values.yaml" "sso.yaml" "backup.yaml" "external-secrets.yaml")) }}
+{{- fail (printf "applications.%s.instanceValueFiles: %q is not the name of a value file of its own (a-z, 0-9, -, .yaml; not values, sso, backup nor external-secrets)" $name (toString .)) }}
 {{- end }}
 {{- end }}
 {{- $backup := eq (toString $app.backup) "true" }}
@@ -130,6 +149,13 @@ spec:
           {{- end }}
           {{- if $.Values.infra.enabled }}
           - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/values.yaml
+          {{- end }}
+          {{- /* Each one the factory's first, which can reset what the files before it set. */}}
+          {{- range $app.instanceValueFiles }}
+          - $factory/values/{{ $name }}/{{ . }}
+          {{- if $.Values.infra.enabled }}
+          - $infra/{{ $.Values.infra.valuesDir }}/{{ $name }}/{{ . }}
+          {{- end }}
           {{- end }}
     {{- if $sso }}
     # The tool's single sign-on Secret, before its pods (charts/sso).

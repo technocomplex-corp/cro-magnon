@@ -1,0 +1,6 @@
+# Read by the agent-gateway Application right before the instance's own access.yaml, after every
+# other value file (apps/values.yaml, instanceValueFiles). It drops any access rule set before it,
+# in the instance's values.yaml for example, which the owner does not protect: the rules come from
+# the instance's access.yaml only, and with no such file there is no rule at all (deny by default,
+# docs/agent-gateway.md#kept-in-a-file-only-the-owner-can-change).
+access: null

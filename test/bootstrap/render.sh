@@ -102,7 +102,7 @@ echo "==> Resources finalizer (pruneOnDisable)"
 # Exactly these Applications prune their resources when turned off: stateless or job-only
 # components (docs/values-contract.md#turn-a-component-off). Changing the list in apps/values.yaml
 # means changing it here too, on purpose.
-expected_prune="agent-reader buildkit factory-monitoring forge-config forge-mcp forgejo-runner grafana-mcp kubernetes-mcp renovate traefik-default-certificate"
+expected_prune="agent-gateway agent-reader buildkit factory-monitoring forge-config forge-mcp forgejo-runner grafana-mcp kubernetes-mcp renovate traefik-default-certificate"
 finalizer=resources-finalizer.argocd.argoproj.io
 with_finalizer() {
   yq -N "select(.kind == \"Application\") | select((.metadata.finalizers // []) | contains([\"$finalizer\"])) | .metadata.name" "$1" \

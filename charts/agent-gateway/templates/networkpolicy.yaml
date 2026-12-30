@@ -1,0 +1,37 @@
+{{- /*
+Who may reach the gateway: the pods of `clientNamespaces` only, on its MCP port, and nothing else
+(its metrics port included). No client namespace: no client at all. Egress is left open: the
+gateway reaches its backends and the fetcher the API server, whose address the policy cannot
+name portably.
+*/ -}}
+{{- range .Values.clientNamespaces }}
+{{- if not (regexMatch (include "agent-gateway.dnsLabel" $) (toString .)) }}
+{{- fail (printf "clientNamespaces: %q is not a namespace name" (toString .)) }}
+{{- end }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agent-gateway.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-gateway.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "agent-gateway.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  {{- if .Values.clientNamespaces }}
+  ingress:
+    - from:
+        {{- range .Values.clientNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . | quote }}
+        {{- end }}
+      ports:
+        - port: mcp
+          protocol: TCP
+  {{- else }}
+  ingress: []
+  {{- end }}

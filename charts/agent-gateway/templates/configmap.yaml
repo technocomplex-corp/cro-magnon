@@ -1,0 +1,55 @@
+{{- /*
+agentgateway's configuration (standalone mode, docs/agent-gateway.md#standalone-mode), and the
+JWKS fetcher's script. Every MCP backend is multiplexed behind one MCP endpoint, /mcp, with its tools
+prefixed by the backend's name. Every request must carry a ServiceAccount token of the gateway's
+audience; tools are then filtered and calls refused by the access rules, deny by default. Every
+request is logged as JSON on stdout (agent, method, backend, tool, status, reason of a refusal),
+which VictoriaLogs collects like every pod's logs.
+*/ -}}
+{{- $_ := include "agent-gateway.image" . }}
+{{- $backends := include "agent-gateway.backends" . | fromJson }}
+{{- $rules := list }}
+{{- range include "agent-gateway.rules" . | fromJsonArray }}
+{{- $rules = append $rules (dict "allow" .) }}
+{{- end }}
+{{- $targets := list }}
+{{- range $name := keys $backends | sortAlpha }}
+{{- $targets = append $targets (dict "name" $name "mcp" (dict "host" (get $backends $name))) }}
+{{- end }}
+{{- $config := dict
+  "config" (dict
+    "adminAddr" "off"
+    "statsAddr" "0.0.0.0:15020"
+    "readinessAddr" "0.0.0.0:15021"
+    "logging" (dict
+      "format" "json"
+      "fields" (dict "remove" (list "mcp.session.id")))
+  )
+  "gateways" (dict "agents" (dict "port" (int .Values.port)))
+  "mcp" (dict
+    "gateways" "agents"
+    "statefulMode" "stateless"
+    "prefixMode" "always"
+    "failureMode" "failOpen"
+    "targets" $targets
+    "policies" (dict
+      "jwtAuth" (dict
+        "mode" "strict"
+        "issuer" (required "auth.issuer is required" .Values.auth.issuer)
+        "audiences" (list "agent-gateway")
+        "jwks" (dict "file" "/jwks/jwks.json"))
+      "mcpAuthorization" (dict "rules" $rules))
+  )
+}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agent-gateway.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-gateway.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- toYaml $config | nindent 4 }}
+  fetch_jwks.py: |
+    {{- .Files.Get "files/fetch_jwks.py" | nindent 4 }}
