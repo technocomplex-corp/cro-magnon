@@ -323,6 +323,11 @@ pods, and Forgejo lets only an owner of the organization or an admin read that q
 ([actions runner](forge.md#actions-runner)). It needs no account of `forge-config`:
 `--runner-scaler-only` issues it alone, as `forge init` does before it waits for the runner.
 
+`FORGE_MCP_TOKEN` is the token of the forge MCP server's account `forge-mcp`
+([MCP servers](mcp-servers.md#forge)), which came after the others: while `forge-config` has not
+created that account yet, the run skips its token with a warning and issues the others; the next
+run issues it. `--replace forge-mcp` fails instead.
+
 The three GitHub tokens are created by the owner on GitHub, as the prompt says (the page and the
 permissions of each), and typed here (not shown; an empty answer skips one), before any forge token
 is issued. `--github-only` asks only for them: no forge token, no cluster. Account names come from the instance's

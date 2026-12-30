@@ -31,7 +31,7 @@ for name in kubernetes-mcp forge-mcp; do
     || fail "the namespace of $name must enforce Pod Security restricted"
   kyverno apply "$root/test/mcp/policies.yaml" --resource "$out/$name.yaml" --remove-color \
     > "$out/kyverno.txt" 2>&1 || { cat "$out/kyverno.txt" >&2; fail "$name's pods break Pod Security restricted"; }
-  summary="$(grep -E '^pass: [0-9]+, fail: [0-9]+' "$out/kyverno.txt" | tail -1)"
+  summary="$(grep -E '^pass: [0-9]+, fail: [0-9]+' "$out/kyverno.txt" | tail -1 || true)"
   echo "    $name: $summary"
   if [[ ! "$summary" =~ fail:\ 0,.*error:\ 0, ]] || [[ "$summary" =~ ^pass:\ 0, ]]; then
     cat "$out/kyverno.txt" >&2

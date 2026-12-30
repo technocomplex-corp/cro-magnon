@@ -6,7 +6,7 @@ this script only issues their tokens, through Forgejo's API with the forge's loc
 writes each one to a file for the caller to store in the secret store. It is generic: the
 instance's own command runs it with the owner's login to the store (docs/forge.md#tokens).
 
-Usage: forge-tokens.py --url URL --out DIR ROLE[=USERNAME]...
+Usage: forge-tokens.py --url URL --out DIR [--optional ROLE]... ROLE[=USERNAME]...
 
   ROLE      dev, ops, renovate, release, argocd or forge-mcp (the keys of the chart's `accounts`);
             USERNAME defaults to ROLE, as in the chart's defaults. Or runner-scaler: the token
@@ -15,6 +15,9 @@ Usage: forge-tokens.py --url URL --out DIR ROLE[=USERNAME]...
             with the scope read:organization only.
   --url     Forgejo's base URL, for example http://127.0.0.1:3000.
   --out     an existing directory: the token of ROLE is written to DIR/ROLE (mode 600).
+  --optional ROLE
+            when the account of ROLE does not exist yet, skip it (no DIR/ROLE) instead of
+            failing; repeatable.
 
 Environment: FORGEJO_ADMIN_USERNAME, FORGEJO_ADMIN_PASSWORD.
 
@@ -84,6 +87,7 @@ def main(argv):
     parser = argparse.ArgumentParser(description="Issue the forge tokens of the factory's accounts.")
     parser.add_argument("--url", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--optional", action="append", default=[], metavar="ROLE")
     parser.add_argument("roles", nargs="+", metavar="ROLE[=USERNAME]")
     args = parser.parse_args(argv)
     try:
@@ -109,15 +113,24 @@ def main(argv):
         base = args.url.rstrip("/")
         auth = "Basic " + base64.b64encode(f"{admin}:{password}".encode()).decode()
         # Every account is checked before any token is replaced.
+        missing = []
         for role, username in wanted:
             user = call(base, auth, "GET", f"/users/{urllib.parse.quote(username)}")
             if user is None and role == ADMIN_ROLE:
                 raise Fail("the local admin (FORGEJO_ADMIN_USERNAME) does not exist")
+            if user is None and role in args.optional:
+                # Skipped, not an error: a role added by a newer version, whose account the
+                # forge-config CronJob has not created yet.
+                print(f"skipped {role}: the account {username} does not exist yet (the forge-config "
+                      "CronJob creates it)")
+                missing.append(role)
+                continue
             if user is None:
                 raise Fail(f"the account {username} ({role}) does not exist yet: the forge-config "
                            "CronJob creates it (docs/forge.md#accounts-and-protections)")
             if role != ADMIN_ROLE and (user.get("is_admin") or username == admin):
                 raise Fail(f"{username} is an admin of the forge: no token is issued for it")
+        wanted = [(role, username) for role, username in wanted if role not in missing]
         for role, username in wanted:
             user_path = f"/users/{urllib.parse.quote(username)}/tokens"
             name = ADMIN_ROLE if role == ADMIN_ROLE else TOKEN_NAME

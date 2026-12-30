@@ -3,6 +3,11 @@
 {{- fail (printf "clientNamespaces: %v is not a namespace name" .) }}
 {{- end }}
 {{- end }}
+{{- range $key, $value := .Values.clientPodLabels }}
+{{- if not (and (regexMatch "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$" $key) (regexMatch "^([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?$" (toString $value))) }}
+{{- fail (printf "clientPodLabels: %s=%v is not a label" $key $value) }}
+{{- end }}
+{{- end }}
 # Only the clients' namespaces reach the MCP server, where the network plugin enforces
 # NetworkPolicies: the server acts with its own credential for any caller that reaches it.
 apiVersion: networking.k8s.io/v1
@@ -26,6 +31,10 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ . }}
+          {{- with $.Values.clientPodLabels }}
+          podSelector:
+            matchLabels: {{- toYaml . | nindent 14 }}
+          {{- end }}
         {{- end }}
   {{- else }}
   ingress: []

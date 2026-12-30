@@ -26,7 +26,7 @@ chart reads them (docs/backup.md#the-copy-before-an-upgrade).
 
 An application marked `mcpServer: true` (an MCP server of the agents, docs/mcp-servers.md) runs
 alone in its namespace and gets charts/mcp-network-policy as one more source: only the pods of
-`mcpServers.clientNamespaces` reach it. `kubernetes-mcp` needs `agent-reader`, whose ClusterRole it
+`mcpServers.clientNamespaces` (with the labels `mcpServers.clientPodLabels`, when set) reach it. `kubernetes-mcp` needs `agent-reader`, whose ClusterRole it
 binds.
 
 An application marked `pruneOnDisable: true` gets Argo CD's resources finalizer, so that turning
@@ -185,13 +185,9 @@ spec:
       targetRevision: {{ $.Values.factory.targetRevision | quote }}
       helm:
         releaseName: {{ $app.releaseName | default $name }}-network-policy
-        {{- with $.Values.mcpServers.clientNamespaces }}
-        parameters:
-          {{- range $i, $ns := . }}
-          - name: clientNamespaces[{{ $i }}]
-            value: {{ $ns | quote }}
-          {{- end }}
-        {{- end }}
+        valuesObject:
+          clientNamespaces: {{ $.Values.mcpServers.clientNamespaces | default list | toJson }}
+          clientPodLabels: {{ $.Values.mcpServers.clientPodLabels | default dict | toJson }}
     {{- end }}
     {{- if and $.Values.externalSecrets.enabled $app.externalSecrets }}
     - repoURL: {{ $.Values.factory.repoURL }}

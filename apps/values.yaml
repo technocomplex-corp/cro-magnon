@@ -57,6 +57,9 @@ backup:
 mcpServers:
   clientNamespaces:
     - agent-gateway
+  # When set, only the pods with these labels in those namespaces: the gateway's own pods, so that
+  # another workload of its namespace cannot reach the servers either. Empty: every pod there.
+  clientPodLabels: {}
 
 # pruneOnDisable (per application, default false): adds Argo CD's resources finalizer to the
 # Application, so that turning it off (`enabled: false`), which deletes the Application, also
@@ -426,7 +429,8 @@ applications:
     pruneOnDisable: true
     externalSecrets: true
     mcpServer: true
-    # After Forgejo, which it calls, and forge-config, which creates its account.
+    # After Forgejo, which it calls; with forge-config, which creates its account (the pod starts
+    # once that account's token is in its Secret).
     syncWave: 5
     namespace: forge-mcp
     namespaceLabels:

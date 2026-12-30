@@ -122,6 +122,7 @@ Set as Helm parameters on the root application, as above. See
 | `backup.store` | `platform` | Optional: the ClusterSecretStore of the services' backup repositories |
 | `applications.<name>.pruneOnDisable` | `true` for the stateless and job-only components listed in [turn a component off](#turn-a-component-off) | Optional; `false` to keep a component's resources when it is turned off |
 | `mcpServers.clientNamespaces` | `[agent-gateway]` | Optional: the namespaces whose pods may reach the MCP servers marked `mcpServer: true` (their NetworkPolicy, [MCP servers](mcp-servers.md#network)); empty lets nobody in |
+| `mcpServers.clientPodLabels` | Empty | Optional: the labels of the gateway's pods, to let only them in, not every pod of its namespace |
 | `applications.<name>.mcpServer` | `true` for `kubernetes-mcp` and `forge-mcp` | No: an MCP server runs alone in its namespace, behind that NetworkPolicy |
 | `project` | `default` | Optional |
 

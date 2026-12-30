@@ -292,8 +292,8 @@ done
 for name in $mcp_apps; do
   [[ "$(yq ".applications.\"$name\".namespaceLabels.\"pod-security.kubernetes.io/enforce\"" "$root/apps/values.yaml")" == "restricted" ]] \
     || { echo "FAIL: $name's namespace does not enforce Pod Security restricted" >&2; exit 1; }
-  policy="$(yq -N "select(.metadata.name == \"$name\") | .spec.sources[] | select(.path == \"charts/mcp-network-policy\") | .helm.parameters[] | .name + \"=\" + .value" "$out/apps-all.yaml" | xargs)"
-  [[ "$policy" == "clientNamespaces[0]=agent-gateway" ]] \
+  policy="$(yq -N -o=json -I=0 "select(.metadata.name == \"$name\") | .spec.sources[] | select(.path == \"charts/mcp-network-policy\") | .helm.valuesObject" "$out/apps-all.yaml")"
+  [[ "$policy" == '{"clientNamespaces":["agent-gateway"],"clientPodLabels":{}}' ]] \
     || { echo "FAIL: $name: its NetworkPolicy source lets in '$policy', expected the agent gateway's namespace" >&2; exit 1; }
 done
 # The NetworkPolicy: the client namespaces only, and nobody without one (an empty `from` would let
@@ -310,6 +310,23 @@ kubeconform_check "$out/mcp-network-policy.yaml" "$out/mcp-network-policy-none.y
   || { echo "FAIL: with no client namespace, the MCP servers' NetworkPolicy lets something in" >&2; exit 1; }
 if helm template x "$root/charts/mcp-network-policy" --set 'clientNamespaces[0]=Not_a_namespace' > /dev/null 2>&1; then
   echo "FAIL: charts/mcp-network-policy accepts a namespace that is not a name" >&2
+  exit 1
+fi
+# With the gateway's pod labels: those pods of those namespaces only, as the root application
+# passes them.
+helm template root "$root/apps" --namespace argocd --set applications.forge-mcp.enabled=true \
+  --set 'mcpServers.clientPodLabels.app\.kubernetes\.io/name=agent-gateway' > "$out/apps-mcp-labels.yaml"
+yq "select(.metadata.name == \"forge-mcp\") | .spec.sources[] | select(.path == \"charts/mcp-network-policy\") | .helm.valuesObject" \
+  "$out/apps-mcp-labels.yaml" > "$out/mcp-labels-values.yaml"
+helm template x "$root/charts/mcp-network-policy" --namespace forge-mcp --values "$out/mcp-labels-values.yaml" \
+  > "$out/mcp-network-policy-labels.yaml"
+kubeconform_check "$out/mcp-network-policy-labels.yaml"
+[[ "$(yq -o=json -I=0 '.spec.ingress' "$out/mcp-network-policy-labels.yaml")" == \
+   '[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"agent-gateway"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"agent-gateway"}}}]}]' ]] \
+  || { echo "FAIL: the MCP servers' NetworkPolicy does not keep to the gateway's pod labels" >&2; exit 1; }
+rm "$out/apps-mcp-labels.yaml" "$out/mcp-labels-values.yaml"
+if helm template x "$root/charts/mcp-network-policy" --set 'clientPodLabels.bad key=x' > /dev/null 2>&1; then
+  echo "FAIL: charts/mcp-network-policy accepts a label that is not one" >&2
   exit 1
 fi
 # A server alone in its namespace; kubernetes-mcp only with agent-reader, whose role it binds.

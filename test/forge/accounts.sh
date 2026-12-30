@@ -77,11 +77,13 @@ FORGEJO_ACCESS_TOKEN="$(cat "$out/forge-mcp-token")" docker run --detach --name 
 port="$(docker port "$name-mcp" "$mcp_port/tcp" | head -1 | sed 's/.*://')"
 mcp_url="http://127.0.0.1:$port/mcp"
 export MCP_HOST="forge-mcp.forge-mcp.svc:$mcp_port"
+# It listens once it has reached Forgejo.
+started=''
 for _ in $(seq 30); do
-  session="$(mcp_session "$mcp_url" 2> /dev/null)" && break
+  if session="$(mcp_session "$mcp_url" 2> /dev/null)"; then started=1; break; fi
   sleep 1
 done
-[[ -n "${session:-}" ]] || mcp_fail "no MCP session"
+[[ -n "$started" ]] || mcp_fail "the server does not answer"
 org="$(jq -r '.organization.name' "$out/config.json")"
 account="$(jq -r '.accounts["forge-mcp"].username' "$out/config.json")"
 call() { # TOOL ARGUMENTS: the tool's result object
@@ -101,10 +103,17 @@ answer="$(call create_issue "{\"owner\":\"$org\",\"repo\":\"app\",\"title\":\"wr
 [[ "$(jq -r '.isError // false' <<<"$answer")" == true || "$(jq -r '.code // ""' <<<"$answer")" != "" ]] \
   || mcp_fail "create_issue was not refused: $answer"
 echo "    reads as $account, writes refused"
-# A caller's own Authorization header goes to Forgejo instead of the server's token.
-# The server answers 401 to such a call, or an error.
-answer="$(MCP_AUTHORIZATION="token 0000000000000000000000000000000000000000" call get_my_user_info '{}' 2> /dev/null || true)"
-[[ "$answer" != *"$account"* ]] || mcp_fail "a caller's bad token still acts as $account: $answer"
+# A caller's own Authorization header goes to Forgejo instead of the server's token: the server
+# answers 401 to a bad one, never the server's account.
+session_header=()
+[[ -z "$session" ]] || session_header=(-H "Mcp-Session-Id: $session")
+status="$(curl -sS -o "$out/bad-token.txt" -w '%{http_code}' -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' -H "Host: $MCP_HOST" "${session_header[@]}" \
+  -H 'Authorization: token 0000000000000000000000000000000000000000' "$mcp_url" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_my_user_info","arguments":{}}}')"
+if [[ "$status" != 401 ]] || grep -q "$account" "$out/bad-token.txt"; then
+  mcp_fail "a caller's bad token answers $status, expected 401: $(head -c 300 "$out/bad-token.txt")"
+fi
 # Another Host name is refused (DNS rebinding protection).
 status="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' "$mcp_url" \

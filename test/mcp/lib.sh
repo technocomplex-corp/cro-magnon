@@ -17,7 +17,7 @@ render_app() {
         --namespace "$(yq '.namespace' <<<"$app")" --values "$root/values/$name/values.yaml"
     else
       helm template "$name" "oci://$repo/$chart" --version "$version" \
-        --namespace "$(yq '.namespace' <<<"$app")" --values "$root/values/$name/values.yaml" 2> /dev/null
+        --namespace "$(yq '.namespace' <<<"$app")" --values "$root/values/$name/values.yaml"
     fi
   else
     helm template "$name" "$root/$(yq '.path' <<<"$app")" \
@@ -44,15 +44,17 @@ mcp() {
     | sed -n 's/^data: //; /^{/p' | head -n 1
 }
 
-# mcp_session URL: initialize a session, print its id (empty for a stateless server).
+# mcp_session URL: initialize a session, print its id (empty for a stateless server). Fails when
+# the server does not answer, so that a caller can wait for it.
 mcp_session() {
-  local url=$1 session headers
+  local url=$1 response session headers
   mcp_headers
-  session="$(curl -fsS --max-time 30 -o /dev/null -D - "${headers[@]}" "$url" \
-    -d '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
-    | tr -d '\r' | sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d: //p')"
+  response="$(curl -fsS --max-time 30 -o /dev/null -D - "${headers[@]}" "$url" \
+    -d '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}')" \
+    || return 1
+  session="$(tr -d '\r' <<<"$response" | sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d: //p')"
   [[ -z "$session" ]] || headers+=(-H "Mcp-Session-Id: $session")
   curl -fsS --max-time 30 -o /dev/null "${headers[@]}" "$url" \
-    -d '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+    -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' || return 1
   printf '%s' "$session"
 }

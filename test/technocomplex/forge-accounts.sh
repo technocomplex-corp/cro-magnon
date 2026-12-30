@@ -106,7 +106,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != AUTH:
             return self.answer(401, {"message": "unauthorized"})
         parts = self.path.split("?")[0].strip("/").split("/")  # api v1 users NAME [tokens [NAME]]
-        if len(parts) < 4 or parts[:3] != ["api", "v1", "users"] or parts[3] not in USERS:
+        # The marker file stands for an instance whose forge-config has not created forge-mcp yet.
+        users = USERS - {"forge-mcp"} if os.path.exists("$work/no-forge-mcp") else USERS
+        if len(parts) < 4 or parts[:3] != ["api", "v1", "users"] or parts[3] not in users:
             return self.answer(404, {"message": "not found"})
         user = parts[3]
         if len(parts) == 4 and self.command == "GET":
@@ -197,6 +199,20 @@ run --replace dev </dev/null >"$work/out3" 2>&1 || { cat "$work/out3"; fail "rep
 grep -q 'Written to the Infisical project agents-dev-test (agents-dev): FORGE_DEV_TOKEN$' "$work/out3" \
   || fail "replace wrote more: $(cat "$work/out3")"
 no_value_printed "$work/out3"
+
+# 3b. The account forge-mcp does not exist yet (an instance upgraded before forge-config ran): the
+# other tokens are still issued, with a warning; asking for it fails; once it exists, it is issued.
+touch "$work/no-forge-mcp"
+rm "$store/id-platform/FORGE_MCP_TOKEN"
+old=$(value id-dev FORGE_DEV_TOKEN)
+run --replace dev </dev/null >"$work/out3b" 2>&1 || { cat "$work/out3b"; fail "a missing forge-mcp account stopped the run"; }
+[ "$(value id-dev FORGE_DEV_TOKEN)" != "$old" ] || fail "Dev's token was not replaced without the forge-mcp account"
+[ ! -e "$store/id-platform/FORGE_MCP_TOKEN" ] || fail "a forge-mcp token was written without its account"
+grep -q 'the forge account of forge-mcp does not exist yet' "$work/out3b" || fail "no warning: $(cat "$work/out3b")"
+if run --replace forge-mcp </dev/null >"$work/out3c" 2>&1; then fail "--replace forge-mcp succeeded without its account"; fi
+rm "$work/no-forge-mcp"
+run </dev/null >"$work/out3d" 2>&1 || { cat "$work/out3d"; fail "the run after forge-mcp's account was created failed"; }
+[ "$(value id-platform FORGE_MCP_TOKEN)" = "$(cat "$work/issued/forge-mcp")" ] || fail "forge-mcp's token once its account exists"
 
 # 4. A missing token with no admin login in the store: refused, nothing written.
 rm "$store/id-ops/FORGE_OPS_TOKEN" "$store/id-platform/FORGEJO_ADMIN_PASSWORD"

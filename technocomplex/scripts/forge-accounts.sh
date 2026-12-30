@@ -330,7 +330,10 @@ if [ "${#roles[@]}" -gt 0 ]; then
   done
   [ -n "$port" ] || fail "kubectl port-forward to Forgejo failed: $(head -c 300 "$work/forward.log")"
   mkdir "$work/tokens"
+  # The forge MCP server's account came with a later version than the others: until forge-config
+  # has created it, its token is skipped (and issued by the next run), unless it is asked for.
   args=()
+  in_list forge-mcp "${replace[@]}" || args+=(--optional forge-mcp)
   for role in "${roles[@]}"; do
     # The scaler's token is the admin's own: forge-tokens.py takes no account name for it.
     if [ "$role" = runner-scaler ]; then args+=("$role"); else args+=("$role=$(username "$role")"); fi
@@ -345,6 +348,10 @@ if [ "${#roles[@]}" -gt 0 ]; then
   for entry in "${forge_tokens[@]}"; do
     read -r role key store <<<"$entry"
     in_list "$role" "${roles[@]}" || continue
+    if [ "$role" = forge-mcp ] && [ ! -e "$work/tokens/$role" ] && ! in_list forge-mcp "${replace[@]}"; then
+      echo "warning: the forge account of forge-mcp does not exist yet: $key is not issued; run technocomplex forge-accounts again once forge-config has created it." >&2
+      continue
+    fi
     [[ $(cat "$work/tokens/$role") =~ ^[0-9a-f]{40}$ ]] || fail "no token was issued for $role"
     mv "$work/tokens/$role" "$work/values/$key"
     put "$store" "$key"

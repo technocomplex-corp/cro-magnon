@@ -27,9 +27,13 @@ image); Renovate proposes the next ones.
 their access. So they run each alone in a namespace at Pod Security `restricted`, and a
 NetworkPolicy ([`charts/mcp-network-policy`](../charts/mcp-network-policy/)) lets in only the pods
 of `mcpServers.clientNamespaces` (root application parameter, default `agent-gateway`, the
-gateway's namespace). An application marked `mcpServer: true` in `apps/values.yaml` gets it; the
-render fails when another enabled application shares its namespace. The policy holds where the
-cluster's network plugin enforces NetworkPolicies.
+gateway's namespace) and, when `mcpServers.clientPodLabels` is set, only those of its pods that
+carry these labels: the gateway's own, so that another workload of its namespace (a debug pod, a
+sidecar of another tool) cannot reach the servers either. Without the labels, the gateway's
+namespace must hold nothing but the gateway. An application marked `mcpServer: true` in
+`apps/values.yaml` gets the policy; the render fails when another enabled application shares its
+namespace. The policy holds only where the cluster's network plugin enforces NetworkPolicies: on a
+plugin that does not, any pod of the cluster reaches these servers.
 
 `grafana-mcp` stays in `monitoring`, where its Grafana is, and checks a bearer token itself
 (`server-token`, [monitoring](monitoring.md#grafana-mcp-server)): its caller sends
@@ -128,7 +132,8 @@ Once the forge's accounts are on (`forge-config`, [forge](forge.md#turn-the-acco
 
 1. Wait for `forge-config` to create the account `forge-mcp` (its next run, within five minutes of
    this version), then run `technocomplex forge-accounts`: it issues the account's token and stores
-   it as `FORGE_MCP_TOKEN` in the platform store ([tokens](forge.md#tokens)). With External Secrets,
+   it as `FORGE_MCP_TOKEN` in the platform store ([tokens](forge.md#tokens)). Before the account
+   exists, it skips that token with a warning and issues the others. With External Secrets,
    the Application creates the Secret `forge-mcp` from
    [`values/forge-mcp/external-secrets.yaml`](../values/forge-mcp/external-secrets.yaml).
 2. Set `applications.forge-mcp.enabled=true` on the root application.
