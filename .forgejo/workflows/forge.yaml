@@ -3,9 +3,8 @@ name: forge
 # Checks of the forge package (docs/forge.md#tests): rendering and policies, the permission tests of
 # the accounts against a throwaway Forgejo in a container, the runner's tools image, a test
 # build through rootless BuildKit and the runner's Docker-in-Docker sidecar in Docker, with the
-# runner's Docker daemon. Nothing runs on a cluster. Publishing the tools image to GHCR needs a
-# GitHub token, which the forge's Actions secrets would hand to any workflow of a branch: the
-# owner publishes a new VERSION (docs/forge.md, Turn it on in an instance, step 6).
+# runner's Docker daemon. Nothing runs on a cluster. The images workflow publishes the tools image
+# to the forge's registry once a new VERSION is on main (docs/forge.md#the-tools-image).
 
 on:
   pull_request:
@@ -82,7 +81,8 @@ env:
   KYVERNO_SHA256: 357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
   KUBECONFORM_VERSION: v0.8.0
   KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
-  TOOLS_IMAGE: ghcr.io/${{ github.repository_owner }}/forge-runner-tools
+  # A local name: the images workflow publishes the image (docs/forge.md#the-tools-image).
+  TOOLS_IMAGE: forge-runner
 
 jobs:
   check:
@@ -93,7 +93,7 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/ci/runner-tools.sh shellcheck python3 openssl yq helm
+      - run: scripts/ci/runner-tools.sh shellcheck python3 openssl yq helm jq
       - name: Install the Kyverno CLI
         run: |
           curl -fsSLo /tmp/kyverno.tar.gz \

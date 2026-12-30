@@ -51,7 +51,8 @@ docker exec "$name" gitea admin user create --admin --username forge-admin \
 
 echo "==> Permission tests"
 FORGE_URL="$url" FORGEJO_ADMIN_USERNAME=forge-admin FORGEJO_ADMIN_PASSWORD="$admin_password" \
-  FORGE_MCP_TOKEN_FILE="$out/forge-mcp-token" python3 "$root/test/forge/accounts_test.py" "$out/config.json"
+  FORGE_MCP_TOKEN_FILE="$out/forge-mcp-token" python3 "$root/test/forge/accounts_test.py" "$out/config.json" \
+  || { echo "==> Forgejo's log" >&2; docker logs --tail 80 "$name" >&2; exit 1; }
 
 echo "==> The forge's MCP server, with the token of forge-mcp (docs/mcp-servers.md#tests)"
 # The image and arguments that charts/forge-mcp renders, with this Forgejo's URL, on a network

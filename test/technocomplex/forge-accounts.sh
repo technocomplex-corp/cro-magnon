@@ -2,7 +2,8 @@
 # Test technocomplex/scripts/forge-accounts.sh (`technocomplex forge-accounts`) outside the toolbox,
 # with a test instance repository, against stubs: the Infisical CLI and API (one directory per
 # project, one file per key), and kubectl, whose port-forward starts a fake Forgejo API that issues
-# random tokens. scripts/forge/forge-tokens.py of this repository runs for real. Checks what is
+# random tokens, and whose exec answers for Forgejo's admin CLI. scripts/forge/forge-tokens.py and
+# forge-variable.py of this repository run for real. Checks what is
 # written where, that nothing existing is overwritten unless replaced, and that no value is printed.
 # Needs bash, yq and python3.
 set -euo pipefail
@@ -27,6 +28,12 @@ stores:
     infisical: {projectSlug: $platform_slug, environmentSlug: prod}
 EOF
 printf 'organization:\n  name: example\n' >"$instance/values/forge-config/values.yaml"
+mkdir -p "$instance/values/forgejo-runner"
+printf 'registry:\n  host: forge.example.com\n' >"$instance/values/forgejo-runner/values.yaml"
+# The factory's repository, as the clone names it: this repository's origin.
+factory_repo=$(git -C "$repo_root" remote get-url origin)
+factory_repo=${factory_repo%.git}
+factory_repo=${factory_repo##*/}
 cat >"$instance/values/forge-config/tokens.yaml" <<'EOF'
 projects:
   agents-dev: {projectSlug: agents-dev-test, environmentSlug: prod}
@@ -90,25 +97,64 @@ case \$url in
   *) echo "unexpected URL: \$url" >&2; exit 22 ;;
 esac
 EOF
-# A fake Forgejo API: three accounts and the admin, the admin's basic login, one token each.
+# A fake Forgejo API: the accounts and the admin, the admin's basic login, one token each; the
+# account `registry` created on request; the factory's repository (once $work/repo exists) and its
+# Actions variables (files of $work/variables).
+mkdir -p "$work/variables"
 cat >"$work/bin/fake-forgejo.py" <<EOF
 import base64, http.server, json, os, secrets, sys
 ISSUED = "$work/issued"
+WORK = "$work"
 AUTH = "Basic " + base64.b64encode(b"forge-admin:Admin-Password-0123456789").decode()
-USERS = {"dev", "ops", "renovate", "forge-mcp", "forge-admin"}
+USERS = {"dev", "ops", "renovate", "forge-mcp", "release", "forge-admin"}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def answer(self, code, body=None):
         data = json.dumps(body).encode() if body is not None else b""
         self.send_response(code); self.send_header("Content-Length", str(len(data))); self.end_headers()
         self.wfile.write(data)
+    def body(self):
+        return json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+    def users(self):
+        users = USERS | ({"registry"} if os.path.exists(os.path.join(WORK, "registry-account")) else set())
+        # The marker file stands for an instance whose forge-config has not created forge-mcp yet.
+        return users - {"forge-mcp"} if os.path.exists(os.path.join(WORK, "no-forge-mcp")) else users
     def route(self):
         if self.headers.get("Authorization") != AUTH:
             return self.answer(401, {"message": "unauthorized"})
-        parts = self.path.split("?")[0].strip("/").split("/")  # api v1 users NAME [tokens [NAME]]
-        # The marker file stands for an instance whose forge-config has not created forge-mcp yet.
-        users = USERS - {"forge-mcp"} if os.path.exists("$work/no-forge-mcp") else USERS
-        if len(parts) < 4 or parts[:3] != ["api", "v1", "users"] or parts[3] not in users:
+        parts = self.path.split("?")[0].strip("/").split("/")
+        if parts[:4] == ["api", "v1", "admin", "users"]:
+            if self.command == "POST" and len(parts) == 4:
+                body = self.body()
+                if body["username"] != "registry" or not body.get("restricted"):
+                    return self.answer(422, {"message": "unexpected account"})
+                open(os.path.join(WORK, "registry-account"), "w").close()
+                return self.answer(201, {"login": "registry"})
+            if self.command == "PATCH" and len(parts) == 5 and parts[4] in self.users():
+                if self.body().get("max_repo_creation") != 0:
+                    return self.answer(422, {"message": "no repository limit"})
+                return self.answer(200, {"login": parts[4]})
+            return self.answer(405)
+        if parts[:3] == ["api", "v1", "repos"] and len(parts) >= 5:
+            if parts[3] != "example" or not os.path.exists(os.path.join(WORK, "repo")):
+                return self.answer(404, {"message": "not found"})
+            if len(parts) == 5 and self.command == "GET":
+                return self.answer(200, {"full_name": parts[3] + "/" + parts[4]})
+            if parts[5:7] == ["actions", "variables"] and len(parts) == 8:
+                path = os.path.join(WORK, "variables", parts[7])
+                if self.command == "GET":
+                    if not os.path.exists(path):
+                        return self.answer(404, {"message": "not found"})
+                    return self.answer(200, {"name": parts[7], "data": open(path).read()})
+                if self.command in ("POST", "PUT"):
+                    if (self.command == "POST") == os.path.exists(path):
+                        return self.answer(409, {"message": "wrong method"})
+                    with open(path, "w") as f:
+                        f.write(self.body()["value"])
+                    return self.answer(201 if self.command == "POST" else 204)
+            return self.answer(405)
+        # api v1 users NAME [tokens [NAME]]
+        if len(parts) < 4 or parts[:3] != ["api", "v1", "users"] or parts[3] not in self.users():
             return self.answer(404, {"message": "not found"})
         user = parts[3]
         if len(parts) == 4 and self.command == "GET":
@@ -120,7 +166,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self.answer(204)
             return self.answer(404, {"message": "not found"})
         if len(parts) == 5 and self.command == "POST":
-            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            body = self.body()
             if os.path.exists(os.path.join(ISSUED, user)):
                 return self.answer(400, {"message": "access token name has been used already"})
             token = secrets.token_hex(20)
@@ -130,7 +176,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 f.write(" ".join(body["scopes"]))
             return self.answer(201, {"name": body["name"], "sha1": token})
         return self.answer(405)
-    do_GET = do_POST = do_DELETE = route
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = route
 server = http.server.HTTPServer(("127.0.0.1", 0), H)
 print(f"Forwarding from 127.0.0.1:{server.server_port} -> 3000", flush=True)
 server.serve_forever()
@@ -139,8 +185,15 @@ cat >"$work/bin/kubectl" <<EOF
 #!/usr/bin/env bash
 echo "\$*" >>"$work/kubectl.log"
 [[ " \$* " == *' --kubeconfig $work/kubeconfig '* ]] || { echo "no kubeconfig" >&2; exit 1; }
-[[ " \$* " == *' --namespace forgejo port-forward '*' service/forgejo-http :3000'* ]] || { echo "unexpected: \$*" >&2; exit 1; }
-exec python3 "$work/bin/fake-forgejo.py"
+case " \$* " in
+  *' --namespace forgejo port-forward '*' service/forgejo-http :3000 '*) exec python3 "$work/bin/fake-forgejo.py" ;;
+  *' --namespace forgejo get pod '*'--selector app.kubernetes.io/name=forgejo,app.kubernetes.io/instance=forgejo '*) echo pod/forgejo-abc ;;
+  *' --namespace forgejo exec pod/forgejo-abc --container forgejo -- forgejo admin user create-authorized-integration '*)
+    [ ! -e "$work/fail-exec" ] || { echo "user does not exist" >&2; exit 1; }
+    echo x >>"$work/integrations"
+    printf '{"message": "Authorized integration was successfully created.", "audience": "u:5:%s"}\n' "\$(wc -l <"$work/integrations" | tr -d ' ')" ;;
+  *) echo "unexpected: \$*" >&2; exit 1 ;;
+esac
 EOF
 chmod +x "$work/bin/infisical" "$work/bin/curl" "$work/bin/kubectl"
 
@@ -179,16 +232,59 @@ done
 [ "$(cat "$work/issued/forge-mcp.scopes")" = "read:repository read:issue read:user" ] || fail "the forge MCP server's scopes"
 [ "$(value id-platform FORGEJO_RUNNER_SCALER_TOKEN)" = "$(cat "$work/issued/forge-admin")" ] || fail "the scaler's token"
 [ "$(cat "$work/issued/forge-admin.scopes")" = "read:organization" ] || fail "the scaler's scopes"
+[ -e "$work/registry-account" ] || fail "the registry's account was not created"
+[ "$(value id-platform FORGE_REGISTRY_PULL_TOKEN)" = "$(cat "$work/issued/registry")" ] || fail "the registry's pull token"
+[ "$(cat "$work/issued/registry.scopes")" = "read:package" ] || fail "the registry's scopes"
+[ "$(value id-platform FORGE_REGISTRY_HOST)" = forge.example.com ] || fail "the registry's host"
+grep -q "example/$factory_repo is not on the forge yet" "$work/out1" || fail "no repository: $(cat "$work/out1")"
+[ ! -e "$work/integrations" ] || fail "an Authorized Integration was created without the repository"
 no_value_printed "$work/out1"
+
+# 1b. The factory's repository on the forge: the publication's Authorized Integration, of release,
+# for the images workflow on main or a version tag, write:package; its audience in the variable.
+touch "$work/repo"
+rm -f "$work/kubectl.log"
+run </dev/null >"$work/out1b" 2>&1 || { cat "$work/out1b"; fail "the run with the repository failed"; }
+[ "$(wc -l <"$work/integrations")" = 1 ] || fail "no Authorized Integration created"
+[ "$(cat "$work/variables/FORGE_PUBLISH_AUDIENCE")" = u:5:1 ] || fail "the audience is not in the variable"
+prefix="example/$factory_repo/.forgejo/workflows/images.yaml"
+for arg in "--username release" "--issuer urn:forgejo:authorized-integrations:actions" \
+  "--claim-eq repository=example/$factory_repo" "--claim-glob-in workflow_ref=$prefix@refs/heads/main,$prefix@refs/tags/v*" \
+  "--claim-glob-in ref=refs/heads/main,refs/tags/v*" "--claim-in event_name=push,workflow_dispatch" \
+  "--scope write:package --repo example/$factory_repo"; do
+  sed 's/$/ /' "$work/kubectl.log" | grep -qF -- " $arg " || fail "the Authorized Integration lacks $arg: $(grep exec "$work/kubectl.log")"
+done
+[ -f "$repo_root/.forgejo/workflows/images.yaml" ] || fail "the integration names a workflow that does not exist"
+grep -q 'Created the publication' "$work/out1b" || fail "not reported: $(cat "$work/out1b")"
 if grep -q 'Admin-Password' "$work/out1" "$work/kubectl.log"; then fail "the admin password was printed or passed"; fi
 
-# 2. Second run: nothing issued, nothing asked, no port-forward.
+# 2. Second run: nothing issued, nothing asked, nothing created (Forgejo's API only read).
 cp -r "$store" "$work/before"
 rm -f "$work/kubectl.log"
 run </dev/null >"$work/out2" 2>&1 || { cat "$work/out2"; fail "second run failed"; }
 diff -r "$work/before" "$store" >/dev/null || fail "the second run changed the store"
 grep -q 'Nothing to write' "$work/out2" || fail "second run: $(cat "$work/out2")"
-[ ! -e "$work/kubectl.log" ] || fail "the second run reached the cluster"
+! grep -q ' exec ' "$work/kubectl.log" || fail "the second run created an Authorized Integration"
+[ "$(wc -l <"$work/integrations")" = 1 ] || fail "the second run created an Authorized Integration"
+
+# 2b. --replace publish: a new integration, its audience in the variable; no token issued.
+cp -r "$store" "$work/before2b"
+run --replace publish </dev/null >"$work/out2b" 2>&1 || { cat "$work/out2b"; fail "--replace publish failed"; }
+[ "$(wc -l <"$work/integrations")" = 2 ] || fail "--replace publish created no integration"
+[ "$(cat "$work/variables/FORGE_PUBLISH_AUDIENCE")" = u:5:2 ] || fail "--replace publish did not update the variable"
+diff -r "$work/before2b" "$store" >/dev/null || fail "--replace publish changed the store"
+
+# 2c. The integration failing after a token was issued: the token is written all the same (issuing
+# revoked the previous one), and the run ends in an error.
+touch "$work/fail-exec"
+old=$(value id-dev FORGE_DEV_TOKEN)
+if run --replace dev --replace publish </dev/null >"$work/out2c" 2>&1; then fail "a failed integration did not fail the run"; fi
+if [ "$(value id-dev FORGE_DEV_TOKEN)" = "$old" ] || [ "$(value id-dev FORGE_DEV_TOKEN)" != "$(cat "$work/issued/dev")" ]; then
+  fail "the issued token was not written after the integration failed: $(cat "$work/out2c")"
+fi
+grep -q "creating the publication's Authorized Integration failed" "$work/out2c" || fail "no reason given: $(cat "$work/out2c")"
+[ "$(cat "$work/variables/FORGE_PUBLISH_AUDIENCE")" = u:5:2 ] || fail "the variable changed although the integration failed"
+rm "$work/fail-exec"
 
 # 3. --replace dev: only Dev's token changes, and the old one is revoked.
 old=$(value id-dev FORGE_DEV_TOKEN)
@@ -274,20 +370,25 @@ grep -q 'Nothing to write: the GitHub tokens are already in Infisical' "$work/ou
 no_value_printed "$work/out6c"
 run </dev/null >/dev/null 2>&1 || fail "the run that issues Ops's token again failed"
 
-# 6e. --runner-scaler-only: only the scaler's token, nothing asked, even with a forge token missing.
-rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN" "$store/id-ops/FORGE_OPS_TOKEN" "$store/id-platform/FORGE_GITHUB_READ_TOKEN"
-run --runner-scaler-only </dev/null >"$work/out6e" 2>&1 || { cat "$work/out6e"; fail "--runner-scaler-only failed"; }
-[ "$(value id-platform FORGEJO_RUNNER_SCALER_TOKEN)" = "$(cat "$work/issued/forge-admin")" ] || fail "--runner-scaler-only: the scaler's token"
-[ ! -e "$store/id-ops/FORGE_OPS_TOKEN" ] || fail "--runner-scaler-only issued another forge token"
-[ ! -e "$store/id-platform/FORGE_GITHUB_READ_TOKEN" ] || fail "--runner-scaler-only wrote a GitHub token"
+# 6e. --runner-only: only the runner's tokens and the registry's host, nothing asked, nothing
+# created, even with a forge token missing.
+rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN" "$store/id-ops/FORGE_OPS_TOKEN" "$store/id-platform/FORGE_GITHUB_READ_TOKEN" \
+  "$store/id-platform/FORGE_REGISTRY_PULL_TOKEN" "$store/id-platform/FORGE_REGISTRY_HOST" "$work/variables/FORGE_PUBLISH_AUDIENCE"
+run --runner-only </dev/null >"$work/out6e" 2>&1 || { cat "$work/out6e"; fail "--runner-only failed"; }
+[ "$(value id-platform FORGEJO_RUNNER_SCALER_TOKEN)" = "$(cat "$work/issued/forge-admin")" ] || fail "--runner-only: the scaler's token"
+[ "$(value id-platform FORGE_REGISTRY_PULL_TOKEN)" = "$(cat "$work/issued/registry")" ] || fail "--runner-only: the registry's token"
+[ "$(value id-platform FORGE_REGISTRY_HOST)" = forge.example.com ] || fail "--runner-only: the registry's host"
+[ ! -e "$work/variables/FORGE_PUBLISH_AUDIENCE" ] || fail "--runner-only created the Authorized Integration"
+[ ! -e "$store/id-ops/FORGE_OPS_TOKEN" ] || fail "--runner-only issued another forge token"
+[ ! -e "$store/id-platform/FORGE_GITHUB_READ_TOKEN" ] || fail "--runner-only wrote a GitHub token"
 no_value_printed "$work/out6e"
-run --runner-scaler-only </dev/null >"$work/out6f" 2>&1 || { cat "$work/out6f"; fail "--runner-scaler-only again failed"; }
-grep -q "Nothing to write: the runner scaler's token is already in Infisical" "$work/out6f" || fail "--runner-scaler-only again: $(cat "$work/out6f")"
+run --runner-only </dev/null >"$work/out6f" 2>&1 || { cat "$work/out6f"; fail "--runner-only again failed"; }
+grep -q "Nothing to write: the runner's tokens and the registry's host are already in Infisical" "$work/out6f" || fail "--runner-only again: $(cat "$work/out6f")"
 printf '%s\n' "$read_github" | run >/dev/null 2>&1 || fail "the run that issues Ops's token again failed"
 
 # 7. Options are checked.
 if run --replace FORGE_DEV_TOKEN </dev/null >/dev/null 2>&1; then fail "unknown --replace accepted"; fi
-if run --github-only --runner-scaler-only </dev/null >/dev/null 2>&1; then fail "--github-only with --runner-scaler-only accepted"; fi
+if run --github-only --runner-only </dev/null >/dev/null 2>&1; then fail "--github-only with --runner-only accepted"; fi
 if HOME=$work/home FORGE_ACCOUNTS_TEST=1 KUBECONFIG=$work/kubeconfig TECHNOCOMPLEX_CONTEXT='a b' PATH="$work/bin:$PATH" \
   "$script" "$instance" "$repo_root" </dev/null >/dev/null 2>&1; then fail "a context with a space accepted"; fi
 
@@ -300,20 +401,20 @@ grep -q 'no Infisical project slug for agents-dev yet' "$work/out8" || fail "pla
 diff -r "$work/before8" "$store" >/dev/null || fail "the refused run changed the store"
 # --github-only reads the platform project only: the agents' slugs do not matter to it.
 run --github-only </dev/null >"$work/out8b" 2>&1 || { cat "$work/out8b"; fail "--github-only needed the agents' projects"; }
-run --runner-scaler-only </dev/null >"$work/out8c" 2>&1 || { cat "$work/out8c"; fail "--runner-scaler-only needed the agents' projects"; }
+run --runner-only </dev/null >"$work/out8c" 2>&1 || { cat "$work/out8c"; fail "--runner-only needed the agents' projects"; }
 
 # 9. An instance without the token projects is refused.
 rm "$instance/values/forge-config/tokens.yaml"
 if run </dev/null >"$work/out9" 2>&1; then fail "ran without tokens.yaml"; fi
 grep -q 'has no values/forge-config/tokens.yaml' "$work/out9" || fail "no tokens.yaml: $(cat "$work/out9")"
-# --runner-scaler-only needs neither tokens.yaml nor the agents' projects, but needs the cluster.
+# --runner-only needs neither tokens.yaml nor the agents' projects, but needs the cluster.
 rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN"
-run --runner-scaler-only </dev/null >"$work/out9b" 2>&1 || { cat "$work/out9b"; fail "--runner-scaler-only needed tokens.yaml"; }
-[ -s "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN" ] || fail "--runner-scaler-only without tokens.yaml issued nothing"
+run --runner-only </dev/null >"$work/out9b" 2>&1 || { cat "$work/out9b"; fail "--runner-only needed tokens.yaml"; }
+[ -s "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN" ] || fail "--runner-only without tokens.yaml issued nothing"
 rm -f "$store/id-platform/FORGEJO_RUNNER_SCALER_TOKEN"
 if HOME=$work/home FORGE_ACCOUNTS_TEST=1 KUBECONFIG='' PATH="$work/bin:$PATH" \
-  "$script" "$instance" "$repo_root" --runner-scaler-only </dev/null >"$work/out9c" 2>&1; then
-  fail "--runner-scaler-only succeeded without a kubeconfig"
+  "$script" "$instance" "$repo_root" --runner-only </dev/null >"$work/out9c" 2>&1; then
+  fail "--runner-only succeeded without a kubeconfig"
 fi
-grep -q "no kubeconfig: the runner scaler's token cannot be issued" "$work/out9c" || fail "no kubeconfig: $(cat "$work/out9c")"
+grep -q "no kubeconfig: the runner's tokens cannot be issued" "$work/out9c" || fail "no kubeconfig: $(cat "$work/out9c")"
 echo "forge-accounts: all tests passed"

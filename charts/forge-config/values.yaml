@@ -117,6 +117,18 @@ accounts:
         repo.releases: write
         repo.packages: write
         repo.actions: read
+  # The cluster's pull Secret of the forge's registry (docs/forge.md#the-tools-image): reads the
+  # organization's packages (container images), nothing else. Its token (read:package) is issued
+  # by `technocomplex forge-accounts`, which creates the account first when the runner needs it
+  # before the accounts are turned on.
+  registry:
+    username: registry
+    fullName: Registry pull
+    repositories: ["*"]
+    team:
+      permission: read
+      units:
+        repo.packages: read
   # Argo CD: reads every repository of the organization, new ones on creation, so that the
   # projects ApplicationSet finds them. Its token is issued by `technocomplex install`.
   argocd:

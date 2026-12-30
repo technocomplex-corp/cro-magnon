@@ -23,6 +23,22 @@ gives Helm the cluster's API versions), `cronJob` before.
 {{- end -}}
 
 {{/*
+The tools image: toolsImage.repository, or the forge's registry by default,
+<registry.host>/<keda.organization>/forge-runner (lowercase, as the registry names it).
+*/}}
+{{- define "forgejo-runner.toolsImage" -}}
+{{- $repository := .Values.toolsImage.repository -}}
+{{- if not $repository -}}
+{{- $host := required "registry.host is required: the forge's domain, whose registry serves the tools image (docs/forge.md#the-tools-image)" .Values.registry.host -}}
+{{- if not (regexMatch "^[a-z0-9.-]+(:[0-9]+)?$" $host) -}}
+{{- fail (printf "registry.host must be a host name, optionally with a port, not %s" $host) -}}
+{{- end -}}
+{{- $repository = printf "%s/%s/forge-runner" $host (lower .Values.keda.organization) -}}
+{{- end -}}
+{{- printf "%s:%s" $repository (toString .Values.toolsImage.tag) -}}
+{{- end -}}
+
+{{/*
 jobTimeout in seconds: a Go duration of hours, minutes and seconds (`3h`, `90m`, `1h30m`).
 */}}
 {{- define "forgejo-runner.jobTimeoutSeconds" -}}
@@ -112,6 +128,11 @@ spec:
   {{- end }}
   automountServiceAccountToken: false
   enableServiceLinks: false
+  {{- with $values.registry.pullSecretName }}
+  # The forge's registry requires a login (docs/forge.md#the-tools-image).
+  imagePullSecrets:
+    - name: {{ . }}
+  {{- end }}
   # Non-root everywhere but in the Docker daemon, which runs as root and privileged.
   securityContext:
     {{- if not $warm }}
@@ -203,7 +224,15 @@ spec:
           mountPath: /tmp
   containers:
     - name: runner
-      image: {{ printf "%s:%s" $values.toolsImage.repository $values.toolsImage.tag | quote }}
+      {{- if eq $tier "fresh" }}
+      # A fresh pod takes `fresh` jobs only, whose steps all run in job containers: its runner
+      # needs a shell and the Docker client, not the tools image. The Docker image does, so that a
+      # fresh pod starts on a forge whose registry has no tools image yet, and publishes it
+      # (docs/forge.md#the-tools-image).
+      image: {{ printf "%s:%s" $values.dind.image.repository $values.dind.image.tag | quote }}
+      {{- else }}
+      image: {{ include "forgejo-runner.toolsImage" $root | quote }}
+      {{- end }}
       {{- if $warm }}
       # Waits for the daemon (two minutes at most); removes what a job of a previous runner
       # process may have left running (none of it can belong to a job any more); then takes one
@@ -222,7 +251,7 @@ spec:
       # answers fails the pod (the runner cannot start), and a new pod takes its place (KEDA at
       # its next poll, the CronJob a minute later), rather than a pod stuck waiting.
       command:
-        - /bin/bash
+        - /bin/sh
         - -ec
         - |
           for _ in $(seq 120); do docker version > /dev/null 2>&1 && break; sleep 1; done

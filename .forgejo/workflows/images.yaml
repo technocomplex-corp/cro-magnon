@@ -1,0 +1,56 @@
+name: images
+
+# Publishes the images of images/ to the forge's container registry (docs/forge.md#the-tools-image),
+# each at its VERSION, when one changes on main; a version already published is left as it is.
+# Started by hand too (workflow_dispatch, on main), for the first image of a new forge. Its checks
+# run on pull requests in their own workflows (the tools image: forge.yaml).
+#
+# No secret: the job logs in to the registry with its OpenID Connect token, which the forge
+# accepts for the `release` account's Authorized Integration only from this workflow, of this
+# repository, on main or a version tag (created by `technocomplex forge-accounts`). The workflows
+# of a branch or a pull request get a token too, which the registry refuses. Renaming this file
+# breaks the integration: run `technocomplex forge-accounts --replace publish` after.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - images/**
+      - scripts/ci/publish-image.sh
+      - .forgejo/workflows/images.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  # Never cancel a publication.
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish the images
+    if: github.ref == 'refs/heads/main'
+    # A fresh pod: an empty Docker daemon, nothing a previous job left (docs/forge.md#actions-runner).
+    runs-on: fresh
+    timeout-minutes: 60
+    enable-openid-connect: true
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-tools.sh docker jq
+      - name: Publish each image at its VERSION
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REGISTRY_OWNER: ${{ github.repository_owner }}
+          PUBLISH_AUDIENCE: ${{ vars.FORGE_PUBLISH_AUDIENCE }}
+        run: |
+          # The forge's host is its registry's.
+          REGISTRY=${SERVER_URL#*://}
+          export REGISTRY=${REGISTRY%%/*}
+          for dir in images/*/; do
+            [ -f "$dir/VERSION" ] || continue
+            scripts/ci/publish-image.sh "$dir"
+          done

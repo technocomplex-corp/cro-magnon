@@ -18,4 +18,10 @@ externalSecrets: {}
 #     refreshInterval: 1h      # optional, default `refreshInterval`
 #     requiresApi: example.com/v1/Kind  # optional: rendered only when the cluster serves it
 #     data:
-#       api-token: MY_COMPONENT_API_TOKEN
+#       token: MY_COMPONENT_API_TOKEN
+#     # Optional: the Secret is built from `data` with External Secrets' template (engine v2),
+#     # each key of `data` read as {{ .key }}; only the keys of template.data are in the Secret.
+#     template:
+#       type: Opaque           # optional, default Opaque
+#       data:
+#         config.json: '{"token": "{{ .token }}"}'

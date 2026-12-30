@@ -62,30 +62,26 @@ Step 7 of the migration. In this order:
    domain (`gitea.config.server.DOMAIN`, `ROOT_URL`), the ingress or route of the instance's
    access path, the admin's e-mail (`gitea.admin.email`), the volume size if 10 GiB is not
    enough. Nothing else is required: every other default is generic. In
-   `forgejo-runner/values.yaml`: `keda.organization`, the organization's name (the same as
-   `forge-config`'s `organization.name`), and `warm.maxRunners` with `quota` if two warm runners
-   are not right for the node ([Actions runner](#actions-runner)).
-6. **The tools image** `ghcr.io/technocomplex-corp/forge-runner-tools` (label `host`): the `forge`
-   workflow builds and tests it, and the owner publishes each new `VERSION` from a clone of `main`,
-   with a GitHub token that may write the package (CI does not: on Forgejo, a GitHub token in the
-   Actions secrets would reach every workflow of a branch):
-
-   ```sh
-   version=$(cat images/forge-runner/VERSION)
-   docker build --file images/forge-runner/Dockerfile --tag "ghcr.io/technocomplex-corp/forge-runner-tools:$version" .
-   docker login ghcr.io   # a token with write:packages
-   docker push "ghcr.io/technocomplex-corp/forge-runner-tools:$version"
-   ```
-
-   The package must be public on GHCR (package settings), or the runner needs an image pull
-   secret.
+   `forgejo-runner/values.yaml`: `registry.host`, the forge's domain (the same as `DOMAIN`), whose
+   registry serves the tools image ([the tools image](#the-tools-image)); `keda.organization`, the
+   organization's name (the same as `forge-config`'s `organization.name`); and `warm.maxRunners`
+   with `quota` if two warm runners are not right for the node ([Actions runner](#actions-runner)).
+6. **The tools image** (label `host`) comes from the forge's own registry, published by the
+   `images` workflow ([the tools image](#the-tools-image)); nothing to do here. Until the forge has
+   published it (item 8 below), the checks on `host` and `docker` wait, while the fresh pods, which do not
+   need it, already run.
 7. **Turn it on**, in one pull request of the infra repository: the Helm parameters
    `applications.forgejo.enabled=true`, `applications.buildkit.enabled=true`,
    `applications.keda.enabled=true` and `applications.forgejo-runner.enabled=true` on the root
    application, and for its [backup](#backup) `applications.forgejo.backup=true` with
    `applications.k8up.enabled=true` (see [values-contract.md](values-contract.md#root-application-patch)).
    `forge-config` and `renovate` wait for step 8 ([turn the accounts on](#turn-the-accounts-on)).
-8. **Check**: run a backup ([a backup now](#a-backup-now)), then [try the restore once](#try-it-once),
+8. **The first tools image**, once the accounts are on ([turn the accounts on](#turn-the-accounts-on))
+   and the factory's repository is on the forge ([repositories move](#repositories-move)):
+   `technocomplex forge-accounts` creates the publication's Authorized Integration, then start the
+   `images` workflow of the factory's repository on `main` (*Actions > images > Run workflow*, as an
+   owner). It publishes the tools image, and the warm runners start with it.
+9. **Check**: run a backup ([a backup now](#a-backup-now)), then [try the restore once](#try-it-once),
    before any repository moves. `K8upBackupMissing` clears after the first backup. `technocomplex
    forge init` neither needs nor checks the backup (it passes `--without-backup`): the owner adds
    its keys with `technocomplex forge-secrets` and turns `k8up` and `forgejo.backup` on when the
@@ -118,6 +114,7 @@ instance without a store can still provide them itself.
 | `FORGE_BACKUP_ACCESS_KEY_ID`, `FORGE_BACKUP_SECRET_ACCESS_KEY` | `k8up-repo` (`forgejo`) | The bucket's API token | Yes |
 | `RENOVATE_FORGE_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | `renovate` (`renovate`) | Renovate's forge token ([tokens](#tokens)); a read-only GitHub token for release notes and the shared preset | No: the forge issues the token again |
 | `FORGE_MCP_TOKEN` | `forge-mcp` (`forge-mcp`) | The read-only token of the forge's MCP server ([tokens](#tokens), [MCP servers](mcp-servers.md#forge)) | No: the forge issues it again |
+| `FORGE_REGISTRY_PULL_TOKEN`, `FORGE_REGISTRY_HOST` | `forgejo-registry` (`forgejo-runner`), of type `kubernetes.io/dockerconfigjson` | The pull Secret of the tools image: the `registry` account's `read:package` token, and the forge's domain, copied from the runner's `registry.host` ([the tools image](#the-tools-image)) | No: the forge issues it again |
 | `FORGE_DEV_TOKEN`, `FORGE_OPS_TOKEN` | None in the cluster while the agents run outside it | The agents' forge tokens ([tokens](#tokens)), each in the store of its agent's scope, which only that agent reads | No: the forge issues them again |
 | `FORGE_MIRROR_GITHUB_TOKEN` | None: `technocomplex forge migrate` gives it to each push mirror, which Forgejo keeps encrypted with `FORGEJO_SECRET_KEY` | The GitHub token of the mirrors: Contents and Workflows write on the mirror repositories only ([repositories move](#repositories-move)). GitHub creates it; the owner types it | No: GitHub issues it again |
 | `FORGE_GITHUB_READ_TOKEN` | None: read by `technocomplex forge migrate` (Forgejo's migration), later by `forge-rescue` | Read-only GitHub token on the same repositories: Contents, Issues and Pull requests read | No: GitHub issues it again |
@@ -172,6 +169,7 @@ owners, and the repositories whose checks are required yet.
 | `release` | Code, releases, packages: write; Actions: read | The default branch (the release commit) | `v*` | `write:repository`, `write:package`, `read:user` |
 | `argocd` | Code: read, every repository, new ones on creation | None | None | `read:repository`, issued by `technocomplex install` |
 | `forge-mcp` | Code, issues, pull requests, releases, wiki, Actions: read, every repository, new ones on creation | None | None | `read:repository`, `read:issue`, `read:user`: the forge's MCP server ([MCP servers](mcp-servers.md#forge)) |
+| `registry` | Packages: read, every repository, new ones on creation | None | None | `read:package`: the cluster's pull Secret of the forge's registry ([the tools image](#the-tools-image)) |
 
 The mirror identity has no forge account: it is a GitHub token
 (`FORGE_MIRROR_GITHUB_TOKEN`, [secrets](#secrets)). Every account is a restricted, non-admin
@@ -257,9 +255,10 @@ does not have ([factory command](factory-command.md#technocomplex-forge-accounts
 | `ops` | `FORGE_OPS_TOKEN` | Ops's scope |
 | `renovate` | `RENOVATE_FORGE_TOKEN` | The platform's (`renovate` reads it) |
 | `forge-mcp` | `FORGE_MCP_TOKEN` | The platform's (the ExternalSecret `forge-mcp` reads it, [MCP servers](mcp-servers.md#forge)) |
-| `release` | Not issued yet: the release job comes to the forge at step 9 | |
+| `release` | None: its publications use an Authorized Integration, not a token ([the tools image](#the-tools-image)) | |
 | `argocd` | None: `technocomplex install` issues it and applies it directly (step 11) | |
 | `runner-scaler` | `FORGEJO_RUNNER_SCALER_TOKEN` | The platform's (the ExternalSecret `forgejo-runner-scaler` reads it) |
+| `registry` | `FORGE_REGISTRY_PULL_TOKEN` | The platform's (the ExternalSecret `forgejo-registry` reads it) |
 
 **The runner scaler's token** is the one token held by an admin account. KEDA reads the
 organization's CI queue (`GET /api/v1/orgs/{org}/actions/runners/jobs`), which Forgejo shows only to
@@ -268,8 +267,8 @@ Owners team. So it is a token of the forge's local admin, named `runner-scaler`,
 `read:organization` only: it cannot read code, write anything, or use the admin API (the
 [tests](#tests) check it). It lives in the runner's namespace, but only the KEDA operator reads
 it (TriggerAuthentication); no runner pod mounts it, so a CI job cannot reach it.
-With the `keda` Application on, `technocomplex forge init` issues it as soon as Forgejo runs,
-before it waits for the runner (`forge-accounts --runner-scaler-only`).
+`technocomplex forge init` issues it as soon as Forgejo runs, before it waits for the runner, with
+the registry's pull token (`forge-accounts --runner-only`).
 
 ### Job logs through the API
 
@@ -482,8 +481,7 @@ exists only once the cluster serves KEDA's API (`requiresApi` of
 and with it a job it may be running: switch while CI is idle. In order:
 
 1. the scaler's token in the store, while the runner still runs its CronJob:
-   `technocomplex forge-accounts --runner-scaler-only` (`technocomplex forge init` issues it too,
-   but only once `keda` is on, so CI would stop until it runs);
+   `technocomplex forge-accounts --runner-only` (`technocomplex forge init` issues it too);
 2. `keda.organization` in the instance's `forgejo-runner/values.yaml`;
 3. `applications.keda.enabled=true`.
 
@@ -674,6 +672,75 @@ Only while the optional `buildkit` Application is on. Checked on 2026-12-26 agai
   kernel has both; the CI test runs BuildKit with AppArmor unconfined, see [Tests](#tests)). If
   one of them fails, the fallback is the namespace `buildkit` at Pod Security `privileged` with
   `Unconfined` seccomp, still without a privileged pod, which needs the owner's decision.
+
+## The tools image
+
+The runner's tools image ([`images/forge-runner`](../images/forge-runner/), label `host`) lives in
+the forge's own container registry, `<forge domain>/<organization>/forge-runner:<VERSION>`, the
+default of `charts/forgejo-runner` (`registry.host` and `keda.organization`; an instance may set
+its own `toolsImage.repository`). Nobody pushes it by hand, and no workflow holds a token.
+
+**Publication.** The [`images`](../.forgejo/workflows/images.yaml) workflow runs on a push to
+`main` that touches `images/`, or when an owner starts it (`workflow_dispatch`, on `main`). On a
+`fresh` pod, for each directory of `images/`, it builds the image at its `VERSION` and pushes it
+([`scripts/ci/publish-image.sh`](../scripts/ci/publish-image.sh)), unless the registry already has
+that tag: a published version is never rebuilt. The forge's pull request checks (`forge`
+workflow) refuse a change of the directory without a new `VERSION`.
+
+**Its login: an Authorized Integration, no secret** (Forgejo 16 and later). The job asks Forgejo
+for its OpenID Connect token (`enable-openid-connect`), and logs in to the registry with it. The
+forge accepts that token for the integration of the `release` account only when its claims match
+the integration's rules, all of them:
+
+| Claim | Rule |
+| --- | --- |
+| `repository` | `<organization>/<factory repository>` |
+| `workflow_ref` | `<organization>/<factory repository>/.forgejo/workflows/images.yaml@refs/heads/main`, or `@refs/tags/v*` |
+| `ref` | `refs/heads/main` or `refs/tags/v*` |
+| `event_name` | `push` or `workflow_dispatch` |
+
+It grants `write:package` only. Every job of every branch can ask for a token, but a token of
+another branch, workflow, repository or pull request matches no rule and the registry refuses it;
+only the owners push `main` and the tags `v*` (with `release`), so only a merged workflow
+publishes. A change of `images.yaml` by Dev runs on its branch, where its token is refused.
+
+`technocomplex forge-accounts` creates the integration once the accounts exist and the factory's
+repository is on the forge, with `forgejo admin user create-authorized-integration` in Forgejo's
+pod, and stores its audience (which integration the token is for; not a secret) in the
+repository's Actions variable `FORGE_PUBLISH_AUDIENCE`, which the workflow reads. It creates it
+only when that variable is missing; `--replace publish` creates a new one (after renaming the
+workflow, for example; the previous integration stays in the `release` account's settings until
+the forge's admin deletes it). Without the variable, the workflow fails and says so.
+
+**Pull.** The organization is private and the forge requires a login to read anything, so the
+cluster pulls with a Secret: `forgejo-registry`, of type `kubernetes.io/dockerconfigjson`, built by
+External Secrets from `FORGE_REGISTRY_PULL_TOKEN` (the `read:package` token of the account
+`registry`, whose team reads the organization's packages and nothing else) and
+`FORGE_REGISTRY_HOST` (the runner's `registry.host`), both written by `technocomplex
+forge-accounts`; every runner pod names it (`registry.pullSecretName`, empty for a registry that
+needs no login). `forge init` writes them as soon as Forgejo runs (`forge-accounts
+--runner-only`), creating the account `registry` first when the accounts are not on yet;
+`forge-config` gives it its team later. The nodes pull from the forge's domain over https: they
+must resolve it and trust its certificate (the forge's access path, with the factory's
+certificates, [certificates.md](certificates.md)), with no insecure registry setting; a path that
+needs a login in front of Forgejo (Cloudflare Access) must let `/v2/` through.
+
+**A forge with an empty registry.** A fresh pod runs its runner from the Docker image of its
+daemon, not from the tools image, since its jobs run in containers: so the `images` workflow runs
+on a forge whose registry has no tools image yet, and publishes it (step 8 of
+[turn it on](#turn-it-on-in-an-instance)). Until then, the `host` and `docker` jobs wait (the
+warm runners cannot pull their image; in `cronJob` mode, every job waits, since its pods all run
+the tools image: turn KEDA on first).
+
+**From the GHCR image** (an instance turned on before this change): in this order,
+
+1. `technocomplex update`, then `technocomplex forge-accounts`: the pull token, the registry's host
+   (the forge's `DOMAIN` while the instance has no `registry.host` yet) and the Authorized
+   Integration;
+2. start the `images` workflow on `main` (*Actions > images > Run workflow*): it publishes the
+   current `VERSION`;
+3. in the instance repository, in one pull request: `registry.host` in
+   `forgejo-runner/values.yaml`, and the pin of the factory's release that brings this change.
 
 ## Upgrade
 
