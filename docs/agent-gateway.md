@@ -124,8 +124,12 @@ backends:
   grafana:
     url: http://grafana-mcp.monitoring.svc:8000/mcp
   kubernetes:
-    url: http://kubernetes-mcp.example.svc:8080/mcp
+    url: http://kubernetes-mcp.kubernetes-mcp.svc:8080/mcp
+  forge:
+    url: http://forge-mcp.forge-mcp.svc:8080/mcp
 ```
+
+The factory's servers, their URLs and their tools are listed in [MCP servers](mcp-servers.md).
 
 The gateway multiplexes them behind its single `/mcp`: each tool is named `<backend>_<tool>`
 (always prefixed, so that names do not change when a backend is added). A backend that does not
@@ -138,9 +142,11 @@ An agent may therefore publish an MCP server (a pull request that adds its deplo
 entry here) without being able to use it.
 
 The gateway controls only what goes through it. Each MCP server must also refuse every other
-client: its component gives it a NetworkPolicy that lets in the gateway's namespace
-(`agent-gateway`) only, so that an agent cannot call the server directly, with the server's own
-credentials, outside the rules and the audit log. A backend without one is not listed.
+client, so that an agent cannot call it directly, with the server's own credentials, outside the
+rules and the audit log: the factory's servers let in only the gateway's namespace, `agent-gateway`
+(`mcpServers.clientNamespaces`, [MCP servers](mcp-servers.md)); set
+`mcpServers.clientPodLabels` to `app.kubernetes.io/name: agent-gateway`, the label of the
+gateway's pods, to narrow it to them. A server without such a policy is not listed.
 
 ## Access rules
 
