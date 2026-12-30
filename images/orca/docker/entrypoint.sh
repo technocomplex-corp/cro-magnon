@@ -34,7 +34,7 @@ uid="$(id -u)"; gid="$(id -g)"
 
 # An unusable home makes Orca die inside Electron with "Failed to get 'userData'
 # path" (exit 132), which names no permission. Stop here with the actual cause.
-[ -n "${HOME:-}" ] && [ -d "$HOME" ] || fail "home directory '${HOME:-}' does not exist."
+if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then fail "home directory '${HOME:-}' does not exist."; fi
 if [ ! -x "$HOME" ] || [ ! -w "$HOME" ]; then
   fail "'${HOME}' is owned by $(stat -c '%u:%g mode %a' "$HOME") and uid ${uid} cannot write it.
        A root owner usually means Docker created the bind-mount source itself because
@@ -45,7 +45,7 @@ fi
 for pair in "ORCA_PORT:${ORCA_PORT}" "ORCA_HOST_PORT:${ORCA_HOST_PORT}"; do
   name="${pair%%:*}"; value="${pair#*:}"
   case "$value" in ''|*[!0-9]*) fail "${name} must be numeric (got '${value}')" ;; esac
-  [ "$value" -ge 1 ] && [ "$value" -le 65535 ] || fail "${name} must be between 1 and 65535 (got '${value}')"
+  if [ "$value" -lt 1 ] || [ "$value" -gt 65535 ]; then fail "${name} must be between 1 and 65535 (got '${value}')"; fi
 done
 
 for dir in "${HOME}/.config" "${HOME}/orca/workspaces" "${HOME}/projects"; do
@@ -204,7 +204,8 @@ log "starting Orca $(cat /opt/orca/VERSION 2>/dev/null || echo '?')"
 log "  listen port     : ${ORCA_PORT} (published as ${ORCA_HOST_PORT})"
 log "  pairing address : ${ORCA_PAIRING_ADDRESS}"
 log "  extra args      : ${ORCA_EXTRA_ARGS:-none}"
-log "  sandbox         : $([ "$ORCA_NO_SANDBOX" = "true" ] && echo 'disabled (the container is the boundary)' || echo enabled)"
+if [ "$ORCA_NO_SANDBOX" = "true" ]; then sandbox='disabled (the container is the boundary)'; else sandbox=enabled; fi
+log "  sandbox         : ${sandbox}"
 log "  Chromium logs D-Bus / keyring errors below: expected in a container, harmless."
 log "  Pair a client from the console, or run orca-pair in this container."
 

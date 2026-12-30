@@ -14,7 +14,7 @@ set -euo pipefail
 dockerfile="$(cd "$(dirname "$0")" && pwd)/Dockerfile"
 fail() { echo "error: $*" >&2; exit 1; }
 command -v jq >/dev/null || fail "jq is required"
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || fail "usage: $0 orca|claude-code [VERSION]"
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then fail "usage: $0 orca|claude-code [VERSION]"; fi
 
 set_arg() { # NAME VALUE: the ARG's default, which must be on a line of its own
   grep -qE "^ARG $1=" "$dockerfile" || fail "no ARG $1 in $dockerfile"

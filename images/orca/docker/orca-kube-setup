@@ -41,7 +41,7 @@ fi
 [ -n "${INFISICAL_CLIENT_ID:-}" ] || fail "no Infisical machine identity (INFISICAL_CLIENT_ID): cannot read ${secret_name}"
 
 mkdir -p "$dir" 2>/dev/null || true
-[ -d "$dir" ] && [ -w "$dir" ] || fail "'${dir}' is not writable (is its tmpfs mounted?)"
+if [ ! -d "$dir" ] || [ ! -w "$dir" ]; then fail "'${dir}' is not writable (is its tmpfs mounted?)"; fi
 chmod 700 "$dir"
 if [ "$(stat -f -c %T "$dir")" != tmpfs ]; then
   log "WARNING: '${dir}' is not a tmpfs: the cluster token is written to the container's disk."

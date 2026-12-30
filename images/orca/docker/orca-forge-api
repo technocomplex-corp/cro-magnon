@@ -12,8 +12,10 @@
 set -eu
 dir="${ORCA_FORGE_RUN_DIR:-/run/orca-forge}"
 [ $# -ge 2 ] || { sed -n '6,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
-[ -r "${dir}/token" ] && [ -r "${dir}/url" ] \
-  || { echo "orca-forge-api: the forge is not configured in this container (no token in ${dir})." >&2; exit 1; }
+if [ ! -r "${dir}/token" ] || [ ! -r "${dir}/url" ]; then
+  echo "orca-forge-api: the forge is not configured in this container (no token in ${dir})." >&2
+  exit 1
+fi
 method=$1 path=$2 body=${3:-}
 case "$path" in /*) ;; *) path="/${path}" ;; esac
 set -- -sS --fail-with-body --max-time 30 -X "$method" -H 'Accept: application/json'

@@ -26,6 +26,9 @@ trap cleanup EXIT
 
 as_chart=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --shm-size 1g)
 docker volume create "$name-home" >/dev/null
+# The volume's root to the pod's user, as the pod's fsGroup does (docs/dev.md#the-home).
+docker run --rm --user 0 --mount "type=volume,source=$name-home,target=/srv/orca" \
+  --entrypoint chown "$image" 1000:1000 /srv/orca
 echo "==> The runtime starts and its health check passes"
 docker run --detach --name "$name" "${as_chart[@]}" \
   --mount "type=volume,source=$name-home,target=/srv/orca" \
