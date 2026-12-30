@@ -1,0 +1,17 @@
+{{- /* Inside the cluster only: a ClusterIP Service, no Ingress, and the NetworkPolicy's clients. */ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agent-gateway.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-gateway.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "agent-gateway.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: mcp
+      port: {{ .Values.port }}
+      targetPort: mcp
+      appProtocol: http

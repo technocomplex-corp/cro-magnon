@@ -72,6 +72,17 @@
       ],
       "groupName": "Forgejo",
       "pinDigests": false
+    },
+    {
+      "description": "agentgateway's image (charts/agent-gateway/values.yaml) moves with the binary that the agent-gateway workflow tests, pinned by version and checksum there and bumped by hand in the same pull request (the test fails until it is, docs/agent-gateway.md#version). Never a pre-release: the gateway runs a released version only.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "ghcr.io/agentgateway/agentgateway"
+      ],
+      "groupName": "agentgateway",
+      "ignoreUnstable": true
     }
   ]
 }

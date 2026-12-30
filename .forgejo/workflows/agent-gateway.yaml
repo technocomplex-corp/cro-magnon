@@ -1,0 +1,61 @@
+name: agent-gateway
+
+# Checks of the agent gateway (docs/agent-gateway.md#tests): its rendering (Application, chart,
+# access rules, refused values), then agentgateway's own binary, at the chart's version, with the
+# rendered configuration in front of a small fake MCP server, and the chart's JWKS fetcher against
+# a fake API server: deny by default, an allowed tool, refused tokens, a rotation of the keys and
+# the audit log. Nothing runs on a cluster.
+
+on:
+  pull_request:
+    paths:
+      - apps/**
+      - charts/agent-gateway/**
+      - test/agent-gateway/**
+      - .forgejo/workflows/agent-gateway.yaml
+      - scripts/ci/**
+  push:
+    branches: [main]
+    paths:
+      - apps/**
+      - charts/agent-gateway/**
+      - test/agent-gateway/**
+      - .forgejo/workflows/agent-gateway.yaml
+      - scripts/ci/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-gateway-${{ github.ref }}
+  # Never cancel runs on main: every merged commit is validated.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The chart's agentgateway (charts/agent-gateway/values.yaml, checked by gateway.sh), updated by
+  # hand together with its checksum (agentgateway-linux-amd64.sha256 of the release).
+  AGENTGATEWAY_VERSION: v1.8.1
+  AGENTGATEWAY_SHA256: 69ed119d794b772eaeab84e7384043a8557c3b336c7a1988284ad682549bb191
+
+jobs:
+  check:
+    name: Rendering, deny by default, tokens and audit
+    runs-on: docker
+    timeout-minutes: 15
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-tools.sh shellcheck python3 openssl yq helm
+      - name: Install agentgateway
+        run: |
+          curl -fsSLo /tmp/agentgateway \
+            "https://github.com/agentgateway/agentgateway/releases/download/${AGENTGATEWAY_VERSION}/agentgateway-linux-amd64"
+          echo "${AGENTGATEWAY_SHA256}  /tmp/agentgateway" | sha256sum -c -
+          install -m 0755 /tmp/agentgateway /usr/local/bin/agentgateway
+      - name: Shellcheck
+        run: shellcheck test/agent-gateway/*.sh
+      - name: Rendering
+        run: test/agent-gateway/render.sh
+      - name: agentgateway with a fake MCP server
+        run: test/agent-gateway/gateway.sh

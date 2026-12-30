@@ -15,8 +15,9 @@ dashboards and scrape targets of [`factory-monitoring`](factory-monitoring/), se
 its copy before an upgrade, [`backup`](backup/), see [docs/backup.md](../docs/backup.md), and the
 agents' read-only access to the cluster, [`agent-reader`](agent-reader/), see
 [docs/agent-reader.md](../docs/agent-reader.md), Dev, the Orca server, [`dev`](dev/), see
-[docs/dev.md](../docs/dev.md), and the agents' MCP servers: the forge's,
+[docs/dev.md](../docs/dev.md), the agents' MCP servers: the forge's,
 [`forge-mcp`](forge-mcp/), and the NetworkPolicy of each, [`mcp-network-policy`](mcp-network-policy/),
-see [docs/mcp-servers.md](../docs/mcp-servers.md)). Third-party tools use their official charts with
+see [docs/mcp-servers.md](../docs/mcp-servers.md), and the agents' gateway to the MCP servers,
+[`agent-gateway`](agent-gateway/), see [docs/agent-gateway.md](../docs/agent-gateway.md)). Third-party tools use their official charts with
 values from [`values/`](../values/); there is no single umbrella chart, so each component is
 deployed and upgraded on its own.

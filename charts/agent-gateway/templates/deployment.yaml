@@ -1,0 +1,128 @@
+{{- /*
+The gateway: agentgateway with its rendered configuration, and the JWKS fetcher that keeps the
+cluster's signing keys in a file for it (files/fetch_jwks.py): once before the gateway starts, so
+that it never runs without keys, then every jwksFetcher.refreshSeconds. Only the fetcher gets an
+API token (its own, to read the keys); the gateway holds no credential. Pod Security `restricted`.
+A change of the configuration (backends, rules) restarts the pod.
+*/ -}}
+{{- $fetcherImage := printf "%s:%s" .Values.jwksFetcher.image.repository .Values.jwksFetcher.image.tag }}
+{{- $fetcherEnv := list (dict "name" "PYTHONDONTWRITEBYTECODE" "value" "1") (dict "name" "JWKS_REFRESH_SECONDS" "value" (.Values.jwksFetcher.refreshSeconds | int | toString)) }}
+{{- $fetcherMounts := list (dict "name" "scripts" "mountPath" "/scripts" "readOnly" true) (dict "name" "jwks" "mountPath" "/jwks") (dict "name" "api-token" "mountPath" "/var/run/secrets/tokens/api" "readOnly" true) }}
+{{- $restricted := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "runAsNonRoot" true "capabilities" (dict "drop" (list "ALL")) }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agent-gateway.name" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agent-gateway.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      {{- include "agent-gateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agent-gateway.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "agent-gateway.name" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        # agentgateway's image user; the fetcher runs as the same, to share the keys' volume.
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: jwks
+          image: {{ $fetcherImage | quote }}
+          command: [python3, /scripts/fetch_jwks.py, once, {{ .Values.auth.issuer | quote }}, /jwks/jwks.json]
+          env: {{- toYaml $fetcherEnv | nindent 12 }}
+          securityContext: {{- toYaml $restricted | nindent 12 }}
+          resources: {{- toYaml .Values.jwksFetcher.resources | nindent 12 }}
+          volumeMounts: {{- toYaml $fetcherMounts | nindent 12 }}
+      containers:
+        - name: agentgateway
+          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          args: [-f, /config/config.yaml]
+          ports:
+            - name: mcp
+              containerPort: {{ .Values.port }}
+            - name: metrics
+              containerPort: 15020
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 15021
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /healthz/ready
+              port: 15021
+            periodSeconds: 1
+            failureThreshold: 60
+          securityContext: {{- toYaml $restricted | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: jwks
+              mountPath: /jwks
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+        - name: jwks-refresh
+          image: {{ $fetcherImage | quote }}
+          command: [python3, /scripts/fetch_jwks.py, loop, {{ .Values.auth.issuer | quote }}, /jwks/jwks.json]
+          env: {{- toYaml $fetcherEnv | nindent 12 }}
+          securityContext: {{- toYaml $restricted | nindent 12 }}
+          resources: {{- toYaml .Values.jwksFetcher.resources | nindent 12 }}
+          volumeMounts: {{- toYaml $fetcherMounts | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "agent-gateway.name" . }}
+            items:
+              - key: config.yaml
+                path: config.yaml
+        - name: scripts
+          configMap:
+            name: {{ include "agent-gateway.name" . }}
+            items:
+              - key: fetch_jwks.py
+                path: fetch_jwks.py
+        - name: jwks
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        # The fetcher's token, for the API server only (the default audience), and the cluster's CA.
+        - name: api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

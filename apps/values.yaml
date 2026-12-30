@@ -73,6 +73,11 @@ mcpServers:
 # sso (per application, default false; only on the tools that have a `values/<name>/sso.yaml`,
 # forgejo today): single sign-on of the tool, see `sso` above.
 #
+# instanceValueFiles (per application, default none): more value files of the instance, read from
+# `<infra.valuesDir>/<name>/` after its values.yaml, in this order, so that they override it. For
+# values the instance keeps in a file of their own, for example to protect it on the forge (the
+# agent gateway's access rules, docs/agent-gateway.md#access-rules).
+#
 # backup (per application, default false; only on the services that declare their backup in a
 # `values/<name>/backup.yaml`, forgejo and dev today): the service's K8up backup to its own R2 bucket
 # (docs/backup.md). The service's chart takes that file on top of its defaults (its consistent
@@ -436,6 +441,24 @@ applications:
     namespaceLabels:
       pod-security.kubernetes.io/enforce: restricted
     path: charts/forge-mcp
+
+  # The agents' single entry point to the factory's MCP servers (charts/agent-gateway,
+  # docs/agent-gateway.md): agentgateway in standalone mode, agents identified by their
+  # ServiceAccount token, every tool denied until an access rule allows it, every call logged.
+  # Inside the cluster only. Off by default. The instance lists the backends in its values.yaml and
+  # the access rules in its own access.yaml (instanceValueFiles), which only the owner can change.
+  agent-gateway:
+    enabled: false
+    # Stateless: a Deployment, its ConfigMap, Service, ServiceAccount and NetworkPolicy.
+    pruneOnDisable: true
+    # With the MCP servers it fronts; it starts without them and lists their tools once they answer.
+    syncWave: 5
+    namespace: agent-gateway
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    path: charts/agent-gateway
+    instanceValueFiles:
+      - access.yaml
 
   # Self-hosted Renovate on the forge's repositories, as a CronJob (docs/renovate.md). Off until
   # its forge account and token exist (step 8 of the migration).

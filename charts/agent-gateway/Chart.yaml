@@ -1,0 +1,8 @@
+apiVersion: v2
+name: agent-gateway
+description: >-
+  The agents' single entry point to the factory's MCP servers: agentgateway in standalone mode,
+  agents authenticated by their Kubernetes ServiceAccount token, every tool denied until an access
+  rule allows it, every call logged.
+type: application
+version: 0.1.0
