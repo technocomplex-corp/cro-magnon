@@ -44,7 +44,7 @@ spec:
     - name: runtime
       port: {{ .Values.pairingService.port }}
       targetPort: runtime
-      {{- if and .Values.pairingService.nodePort (eq .Values.pairingService.type "NodePort") }}
-      nodePort: {{ .Values.pairingService.nodePort }}
+      {{- if eq .Values.pairingService.type "NodePort" }}
+      nodePort: {{ include "dev.pairingPort" . }}
       {{- end }}
 {{- end }}

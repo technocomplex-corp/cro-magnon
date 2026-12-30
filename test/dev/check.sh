@@ -89,19 +89,25 @@ refused "without the runtime's image" --set runtime.pairingAddress=orca.example.
 refused "without the preview's image" "${instance[@]}" --set images.preview.repository=
 refused "an image tagged latest" "${instance[@]}" --set images.runtime.tag=latest
 refused "without a pairing address" "${instance[@]}" --set runtime.pairingAddress=
+refused "a NodePort pairing Service without its node port" "${instance[@]}" --set pairingService.enabled=true \
+  --set pairingService.type=NodePort
 render default.yaml "${instance[@]}"
-render backup.yaml "${instance[@]}" --values "$root/values/dev/backup.yaml"
+render backup.yaml "${instance[@]}" --values "$root/values/dev/backup.yaml" --set 'homeBackup.excludes[0]=./.cache' \
+  --set 'homeBackup.excludes[1]=node_modules' --set 'homeBackup.excludes[2]=./scratch'
+
 render full.yaml "${instance[@]}" --set ingress.enabled=true --set ingress.hosts.runtime=orca.example.com \
   --set ingress.hosts.console=orca-console.example.com --set ingress.hosts.preview=orca-preview.example.com \
   --set pairingService.enabled=true --set pairingService.port=16768 --set forge.externalURL=https://forge.example.com/ \
   --set images.console.repository=r.example.com/console --set images.console.tag=2 \
   --set images.runtime.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 \
   --set 'imagePullSecrets[0].name=forge-registry'
+render nodeport.yaml "${instance[@]}" --set pairingService.enabled=true --set pairingService.type=NodePort \
+  --set pairingService.nodePort=30768
 render minimal.yaml "${instance[@]}" --set console.enabled=false --set preview.enabled=false --set forge.enabled=false \
   --set ingress.enabled=true --set ingress.hosts.console=orca-console.example.com --set ingress.hosts.preview=orca-preview.example.com
-kubeconform_check "$out"/default.yaml "$out"/backup.yaml "$out"/full.yaml "$out"/minimal.yaml
+kubeconform_check "$out"/default.yaml "$out"/backup.yaml "$out"/full.yaml "$out"/nodeport.yaml "$out"/minimal.yaml
 python3 "$root/test/lib/pod_rules.py" --self-test
-for file in default backup full minimal; do yq -o=json -I=0 '.' "$out/$file.yaml"; done > "$out/all.json"
+for file in default backup full nodeport minimal; do yq -o=json -I=0 '.' "$out/$file.yaml"; done > "$out/all.json"
 python3 "$root/test/lib/pod_rules.py" "$out/all.json" || fail "a pod template breaks a rule of the Kubernetes API"
 
 kinds="$(yq -N '.kind' "$out/default.yaml" | sort | xargs)"
@@ -120,6 +126,9 @@ kinds="$(yq -N '.kind' "$out/default.yaml" | sort | xargs)"
 # the console, and the HOME of both.
 [[ "$(yq 'select(.kind == "PersistentVolumeClaim") | .metadata.annotations."helm.sh/resource-policy"' "$out/default.yaml")" == keep ]] \
   || fail "the home's claim is not kept when the release is deleted"
+# Argo CD deploys through `helm template`: it reads its own annotation, not Helm's.
+[[ "$(yq 'select(.kind == "PersistentVolumeClaim") | .metadata.annotations."argocd.argoproj.io/sync-options"' "$out/default.yaml")" == Prune=false,Delete=false ]] \
+  || fail "Argo CD may prune or delete the home's claim"
 claim="$(yq 'select(.kind == "PersistentVolumeClaim") | .metadata.name' "$out/default.yaml")"
 [[ "$(pod ".volumes[] | select(.persistentVolumeClaim.claimName == \"$claim\") | .name" default.yaml)" == home ]] \
   || fail "the pod does not mount the home's claim"
@@ -159,6 +168,13 @@ pairing="$(yq -N 'select(.kind == "Service" and .metadata.name == "dev-pairing")
 [[ "$(yq '.spec.type' <<<"$pairing")" == LoadBalancer && "$(yq '.spec.ports | length' <<<"$pairing")" == 1 \
   && "$(yq '.spec.ports[0].targetPort' <<<"$pairing")" == runtime ]] || fail "the pairing Service must expose the runtime only"
 [[ -z "$(yq -N 'select(.metadata.name == "dev-pairing") | .kind' "$out/default.yaml")" ]] || fail "a pairing Service is rendered by default"
+# A NodePort is dialled on its node port.
+[[ "$(env_of runtime ORCA_HOST_PORT nodeport.yaml)" == 30768 \
+  && "$(yq 'select(.metadata.name == "dev-pairing") | .spec.ports[0].nodePort' "$out/nodeport.yaml")" == 30768 ]] \
+  || fail "the pairing port of a NodePort Service must be its node port"
+# The console reads its Access settings at its start only: the pod waits for them.
+[[ "$(container console '.env[] | select(.valueFrom.secretKeyRef) | .valueFrom.secretKeyRef.optional // false' default.yaml | sort -u | xargs)" == false ]] \
+  || fail "the console starts without its Cloudflare Access settings"
 # The forge, through its Service.
 forge_api="$(env_of runtime ORCA_GITEA_API_BASE_URL default.yaml)"
 [[ "$forge_api" == "$(yq '.forge.url' "$chart/values.yaml")/api/v1" && "$forge_api" == http://forgejo-http.forgejo.svc.* ]] \
@@ -167,7 +183,7 @@ forge_api="$(env_of runtime ORCA_GITEA_API_BASE_URL default.yaml)"
 
 echo "==> 3. Pod Security restricted"
 # The pod of each render, under its own name (Kyverno refuses two resources of the same name).
-for file in default backup full minimal; do
+for file in default backup full nodeport minimal; do
   FILE=$file yq 'select(.kind == "Deployment") | .metadata.name = "dev-" + strenv(FILE)' "$out/$file.yaml"
   echo ---
 done > "$out/all.yaml"
@@ -239,15 +255,25 @@ yq 'select(.kind == "ConfigMap") | .data."home-tar.sh"' "$out/backup.yaml" > "$o
 # A Helm template in the chart: checked as rendered.
 shellcheck -s sh "$out/home-tar.sh" || fail "the rendered backup script breaks shellcheck"
 h="$out/orca-home"
-mkdir -p "$h/projects/app/.git" "$h/projects/app/node_modules/x" "$h/.cache/big" "$h/.ssh" "$h/projects/app/target"
+mkdir -p "$h/projects/app/.git" "$h/projects/app/node_modules/x" "$h/.cache/big" "$h/.ssh" "$h/projects/app/target" "$h/scratch"
+echo tmp > "$h/scratch/file"  # an instance's own exclude (homeBackup.excludes)
 echo code > "$h/projects/app/main.rs"; echo key > "$h/.ssh/id_ed25519"; chmod 600 "$h/.ssh/id_ed25519"
 echo dep > "$h/projects/app/node_modules/x/index.js"; echo cached > "$h/.cache/big/blob"
 printf 'Signature: 8a477f597d28d172789f06886806bc55\n' > "$h/projects/app/target/CACHEDIR.TAG"; echo obj > "$h/projects/app/target/out"
 HOME="$h" sh "$out/home-tar.sh" > "$out/home.tar" || fail "the backup script failed on a home"
 listing="$(tar -tf "$out/home.tar" | sort | xargs)"
 for want in ./projects/app/main.rs ./.ssh/id_ed25519; do [[ " $listing " == *" $want "* ]] || fail "the backup lacks $want: $listing"; done
-for skip in node_modules/x/index.js .cache/big/blob target/out; do [[ " $listing " != *"$skip "* ]] || fail "the backup holds the cache $skip"; done
-# tar's exit status: 1 (a file changed while read) is a success, 2 is a failure.
+# A file it cannot read fails the backup (a root user reads every file: then the option is checked).
+grep -q -- '--ignore-failed-read' "$out/home-tar.sh" && fail "the backup script succeeds on files it cannot read"
+if [[ "$(id -u)" != 0 ]]; then
+  echo secret > "$h/unreadable"; chmod 000 "$h/unreadable"
+  # To a file: GNU tar reads no file when its archive is /dev/null.
+  rc=0; HOME="$h" sh "$out/home-tar.sh" > "$out/unreadable.tar" 2> /dev/null || rc=$?
+  [[ "$rc" == 2 ]] || fail "the backup script exits $rc on a file it cannot read"
+  rm -f "$h/unreadable"
+fi
+for skip in node_modules/x/index.js .cache/big/blob target/out scratch/file; do [[ " $listing " != *"$skip "* ]] || fail "the backup holds the cache $skip"; done
+# tar's exit status: 1 (a file changed while read) is a success, 2 (an unreadable file, ...) is a failure.
 mkdir -p "$out/bin"
 for status in 1 2; do
   printf '#!/bin/sh\ncat > /dev/null </dev/null\nexit %s\n' "$status" > "$out/bin/tar"; chmod +x "$out/bin/tar"

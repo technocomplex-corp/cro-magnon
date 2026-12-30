@@ -44,8 +44,16 @@ registry); a digest pins it by content too. The console falls back to the runtim
 {{- end -}}
 
 {{- /* The port the native clients dial, appended to a pairing address without one. */ -}}
+{{- /* A NodePort is reached on its node port, from outside the cluster. */ -}}
 {{- define "dev.pairingPort" -}}
-{{- if .Values.pairingService.enabled }}{{ .Values.pairingService.port }}{{ else }}{{ .Values.runtime.port }}{{ end }}
+{{- $s := .Values.pairingService }}
+{{- if and $s.enabled (eq $s.type "NodePort") }}
+{{- required "pairingService.nodePort is required with the type NodePort: the port the native clients dial" $s.nodePort }}
+{{- else if $s.enabled }}
+{{- $s.port }}
+{{- else }}
+{{- .Values.runtime.port }}
+{{- end }}
 {{- end -}}
 
 {{- /* The environment the runtime and the console share. */ -}}

@@ -1,5 +1,6 @@
 # Defaults of the dev chart: Dev, the factory's builder agent, as the Orca server in the cluster
-# (docs/dev.md). The factory's defaults are in values/dev/values.yaml; the instance sets its own in
+# (docs/dev.md). Its release name stays `dev` (the Application's): its backup declaration selects the
+# pod by it, and its restore reads the snapshots of the namespace `dev`. The factory's defaults are in values/dev/values.yaml; the instance sets its own in
 # its dev/values.yaml (images, host names, pairing address, sizes).
 
 # The images, built and published by the factory to the forge's registry (one per part). Their
@@ -125,6 +126,7 @@ pairingService:
   enabled: false
   type: LoadBalancer
   port: 6768
+  # With the type NodePort: the node port, which the native clients dial (required).
   nodePort: null
   annotations: {}
   loadBalancerSourceRanges: []
@@ -132,7 +134,8 @@ pairingService:
 # The nightly backup of the home (values/dev/backup.yaml): K8up runs this script in the runtime's
 # container, which prints a tar of the home. Paths left out (GNU tar patterns, relative to the
 # home): caches the agents rebuild. Directories with a CACHEDIR.TAG (Cargo's target/) are left out too.
-backup:
+# Set in the instance's dev/values.yaml (not its dev/backup.yaml, which only charts/backup reads).
+homeBackup:
   excludes:
     - ./.cache
     - node_modules

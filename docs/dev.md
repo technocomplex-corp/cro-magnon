@@ -23,7 +23,7 @@ pause process is PID 1 and reaps what the agents leave behind, as Docker's `init
 | Resource | Role |
 | --- | --- |
 | Deployment `dev` | The pod, one replica, replaced with `Recreate` (its volume is `ReadWriteOnce`) |
-| PersistentVolumeClaim `dev-home` | Orca's home ([below](#the-home)); kept when the release or the Application is deleted |
+| PersistentVolumeClaim `dev-home` | Orca's home ([below](#the-home)); kept when the release or the Application is deleted, never pruned by Argo CD (`Prune=false,Delete=false`) |
 | Service `dev` | The three ports, for the Ingresses |
 | Ingresses `dev-runtime`, `dev-console`, `dev-preview` | One per host the instance sets ([access](#access)) |
 | Service `dev-pairing` (optional) | The runtime only, for the native clients ([access](#access)) |
@@ -88,7 +88,7 @@ Secrets itself.
 | --- | --- | --- |
 | `FORGE_DEV_TOKEN` | `dev-forge`, key `token` | Dev's forge token ([forge.md](forge.md#tokens)): Orca's forge integration and git. Required: the pod waits for it |
 | `DEV_CONSOLE_CF_ACCESS_TEAM_DOMAIN` | `dev-console`, key `team-domain` | The console's Cloudflare Access team domain, `https://<team>.cloudflareaccess.com` |
-| `DEV_CONSOLE_CF_ACCESS_AUD` | `dev-console`, key `aud` | The audience (AUD) tag of the console's Access application. Without these two, the console refuses every request |
+| `DEV_CONSOLE_CF_ACCESS_AUD` | `dev-console`, key `aud` | The audience (AUD) tag of the console's Access application. Required with the console: the pod waits for them, which the console reads at its start only |
 
 **Claude Code's login stays on the volume**, as before: sign in once from a terminal in Orca
 (`claude`, then the login link). An instance that prefers a token in the store adds it itself: an
@@ -158,9 +158,10 @@ runtime:
   `https://<ingress.hosts.runtime>`).
 - **The native clients** (desktop app, Orca Mobile) dial `runtime.pairingAddress` (required), a LAN
   or VPN address, never published on the internet. To reach the runtime there, the instance
-  turns on `pairingService` (a `LoadBalancer`, or a `NodePort`, on the runtime's port only;
-  `loadBalancerSourceRanges` limits who connects), or routes its own way; without a port in the
-  address, the pairing Service's port is appended. A pairing link grants full access to the
+  turns on `pairingService` (a `LoadBalancer`, or a `NodePort` with its `nodePort`, on the
+  runtime's port only; `loadBalancerSourceRanges` limits who connects), or routes its own way;
+  without a port in the address, the pairing Service's port (the node port of a `NodePort`) is
+  appended. A pairing link grants full access to the
   runtime: treat it as a password.
 - **The console** checks the Access token itself (`Cf-Access-Jwt-Assertion`): reached without it,
   it answers `401`; without its team domain and AUD, `503`. The proxy keeps the `Host` header, which
@@ -207,7 +208,8 @@ own pods run as another user, which cannot read the home's private files (the gi
 mode 0600). Orca keeps running: a file that changes while it is read is copied as `tar` found it
 (a live home: a worktree in the middle of a write comes back as it was then, git's objects do not
 change once written). Left out: the caches the agents rebuild, `./.cache`, every `node_modules`, and
-every directory with a `CACHEDIR.TAG` (Cargo's `target/`); `backup.excludes` changes the list.
+every directory with a `CACHEDIR.TAG` (Cargo's `target/`); `homeBackup.excludes`, in the instance's
+`dev/values.yaml`, changes the list. A file the script cannot read fails the backup (`K8upJobFailed`).
 
 **Its repository**: its own R2 bucket and token, as [backups](backup.md#turn-it-on-in-an-instance)
 describes, under the store keys `DEV_BACKUP_S3_ENDPOINT`, `DEV_BACKUP_S3_BUCKET`,
@@ -301,7 +303,9 @@ loses what Dev did since. Tried once when the backup is turned on.
            - name: tmp
              emptyDir: {sizeLimit: 2Gi}
    EOF
-   kubectl -n dev wait --for=condition=complete job/dev-restore --timeout 3h; kubectl -n dev logs job/dev-restore
+   # Until it succeeds or fails, then its log.
+   until [ -n "$(kubectl -n dev get job dev-restore -o jsonpath='{.status.succeeded}{.status.failed}')" ]; do sleep 10; done
+   kubectl -n dev logs job/dev-restore
    ```
 
    On a failure, the home is unchanged until the line `Home restored`: read the log, fix the cause,
@@ -326,7 +330,8 @@ SSH key, come back with it.
 3. **Cloudflare Access**: one self-hosted application per host, the owner's Allow policy; the
    console's AUD into the store.
 4. **The home**: moved in from the former host, if any ([the home](#the-home)), Dev stopped there.
-5. **Turn it on**: `applications.dev.enabled=true` on the root application. Dev syncs in the agents'
+5. **Turn it on**: `applications.dev.enabled=true` on the root application (keep its release name,
+   `dev`: the backup selects the pod by it). Dev syncs in the agents'
    wave, after the forge.
 6. **Backup**: its bucket and keys in the store, then `applications.dev.backup=true` (with
    `applications.k8up.enabled`); a backup now, then the restore, tried once ([restore](#restore)).
@@ -336,7 +341,8 @@ SSH key, come back with it.
 ## Turn it off
 
 `applications.dev.enabled=false`. The Application has no `pruneOnDisable`: its resources keep
-running, and the home's claim is kept even when they are deleted (`helm.sh/resource-policy: keep`).
+running, and the home's claim is kept even when they are deleted (`helm.sh/resource-policy: keep`,
+and Argo CD's `Prune=false,Delete=false`).
 To stop Dev, delete its Deployment by hand once the Application is gone; delete the claim only
 after its last snapshot is checked.
 

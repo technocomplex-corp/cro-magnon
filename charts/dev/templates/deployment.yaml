@@ -105,19 +105,18 @@ spec:
             {{- include "dev.commonEnv" . | nindent 12 }}
             - name: ORCA_CONSOLE_PORT
               value: {{ .Values.console.port | quote }}
-            # Its Cloudflare Access application. Without them, the console refuses every request.
+            # Its Cloudflare Access application. Required: the pod waits for the Secret, since the
+            # console reads them at its start only (without them, it refuses every request).
             - name: CF_ACCESS_TEAM_DOMAIN
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.console.accessSecret }}
                   key: team-domain
-                  optional: true
             - name: CF_ACCESS_AUD
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.console.accessSecret }}
                   key: aud
-                  optional: true
           {{- with .Values.extraEnvFrom }}
           envFrom: {{- toYaml . | nindent 12 }}
           {{- end }}
