@@ -1,0 +1,10 @@
+# Values of the mcp-network-policy chart (docs/mcp-servers.md#network). The app-of-apps chart sets
+# both from its own `mcpServers` for every application marked `mcpServer: true`; each of those runs
+# alone in its namespace.
+
+# Namespaces whose pods may open a connection to the MCP server. Empty: no ingress at all.
+clientNamespaces: []
+
+# When set, only the pods with these labels in those namespaces (the gateway's own pods). Empty:
+# every pod of those namespaces.
+clientPodLabels: {}

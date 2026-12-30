@@ -1,0 +1,9 @@
+apiVersion: v2
+name: forge-mcp
+description: >-
+  The forge's MCP server for the factory's agents (forgejo-mcp), read-only through its own forge
+  account, reachable inside the cluster only.
+type: application
+version: 0.1.0
+# The forgejo-mcp version of the default image (values.yaml).
+appVersion: v3.7.1

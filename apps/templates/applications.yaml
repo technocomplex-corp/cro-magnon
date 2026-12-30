@@ -24,6 +24,11 @@ file, then the instance's `<name>/backup.yaml`; and, when the declaration names 
 version, its copy before an upgrade, from the service's own values read in the same order as its
 chart reads them (docs/backup.md#the-copy-before-an-upgrade).
 
+An application marked `mcpServer: true` (an MCP server of the agents, docs/mcp-servers.md) runs
+alone in its namespace and gets charts/mcp-network-policy as one more source: only the pods of
+`mcpServers.clientNamespaces` (with the labels `mcpServers.clientPodLabels`, when set) reach it. `kubernetes-mcp` needs `agent-reader`, whose ClusterRole it
+binds.
+
 An application marked `pruneOnDisable: true` gets Argo CD's resources finalizer, so that turning
 it off deletes its resources; the others keep them. A cascading delete of the root application
 deletes those resources too (docs/values-contract.md#turn-a-component-off).
@@ -37,6 +42,19 @@ deletes those resources too (docs/values-contract.md#turn-a-component-off).
 {{- end }}
 {{- $_ := set $backupNamespaces (toString $app.namespace) $name }}
 {{- end }}
+{{- end }}
+{{- /* An MCP server runs alone in its namespace: its NetworkPolicy selects every pod there. */}}
+{{- range $name, $app := .Values.applications }}
+{{- if and $app.enabled (eq (toString $app.mcpServer) "true") }}
+{{- range $other, $o := $.Values.applications }}
+{{- if and $o.enabled (ne $other $name) (eq (toString $o.namespace) (toString $app.namespace)) }}
+{{- fail (printf "applications.%s: an MCP server runs alone in its namespace, and %s is in %s too" $name $other $app.namespace) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and (dig "kubernetes-mcp" "enabled" false .Values.applications) (not (dig "agent-reader" "enabled" false .Values.applications)) }}
+{{- fail "applications.kubernetes-mcp needs applications.agent-reader.enabled: it reads the cluster with agent-reader's ClusterRole" }}
 {{- end }}
 {{- range $name, $app := .Values.applications }}
 {{- if $app.enabled }}
@@ -159,6 +177,17 @@ spec:
             value: {{ $.Values.externalSecrets.enabled | toString | quote }}
           - name: store
             value: {{ $.Values.backup.store | default "platform" | quote }}
+    {{- end }}
+    {{- if eq (toString $app.mcpServer) "true" }}
+    # Only the agent gateway reaches an MCP server (charts/mcp-network-policy).
+    - repoURL: {{ $.Values.factory.repoURL }}
+      path: charts/mcp-network-policy
+      targetRevision: {{ $.Values.factory.targetRevision | quote }}
+      helm:
+        releaseName: {{ $app.releaseName | default $name }}-network-policy
+        valuesObject:
+          clientNamespaces: {{ $.Values.mcpServers.clientNamespaces | default list | toJson }}
+          clientPodLabels: {{ $.Values.mcpServers.clientPodLabels | default dict | toJson }}
     {{- end }}
     {{- if and $.Values.externalSecrets.enabled $app.externalSecrets }}
     - repoURL: {{ $.Values.factory.repoURL }}

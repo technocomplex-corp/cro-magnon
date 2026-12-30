@@ -260,6 +260,35 @@ def main(config_path):
     status, _ = argocd.api("POST", f"/repos/{other}/issues", {"title": "x"})
     check("argocd", "open an issue refused", status >= 400, str(status))
 
+    print("==> The forge's MCP server (forge-mcp): reads, never writes")
+    mcp = clients["forge-mcp"]
+    for path in (f"/repos/{app}", f"/repos/{app}/issues", f"/repos/{app}/issues/{issue_number}/comments",
+                 f"/repos/{app}/pulls", f"/repos/{app}/pulls/{pr_number}/files", f"/repos/{app}/actions/runs",
+                 f"/repos/{app}/contents/README.md", f"/repos/{other}/releases", "/user"):
+        status, _ = mcp.api("GET", path)
+        check("forge-mcp", f"read {path}", status == 200, str(status))
+    code, _ = git(tempfile.mkdtemp(), "clone", "-q", mcp.remote(other), ".")
+    check("forge-mcp", "read the code", code == 0)
+    ok, out = push(mcp, work, other, "HEAD:refs/heads/feat/1-mcp")
+    check("forge-mcp", "push refused", not ok, out)
+    for method, path, body in (
+            ("POST", f"/repos/{app}/issues", {"title": "x"}),
+            ("POST", f"/repos/{app}/issues/{issue_number}/comments", {"body": "x"}),
+            ("PATCH", f"/repos/{app}/issues/{issue_number}", {"state": "closed"}),
+            ("POST", f"/repos/{app}/pulls/{pr_number}/reviews", {"event": "APPROVED", "body": "ok"}),
+            ("POST", f"/repos/{app}/pulls/{pr_number}/merge", {"Do": "squash"}),
+            ("POST", f"/repos/{app}/labels", {"name": "x", "color": "#000000"}),
+            ("POST", f"/repos/{app}/forks", {}),
+            ("POST", f"/repos/{app}/releases", {"tag_name": "v0.0.1-mcp"}),
+            ("PUT", f"/repos/{app}/actions/secrets/X", {"data": "x"}),
+            ("DELETE", f"/repos/{app}", None)):
+        status, _ = mcp.api(method, path, body)
+        check("forge-mcp", f"{method} {path} refused", status >= 400, str(status))
+    # The forge MCP server's smoke test (test/forge/accounts.sh) runs it with this token.
+    if os.environ.get("FORGE_MCP_TOKEN_FILE"):
+        with open(os.environ["FORGE_MCP_TOKEN_FILE"], "w", encoding="utf-8") as f:
+            f.write(mcp.secret)
+
     print("==> Merging: the owner's approval and the required checks")
 
     def merge(number):

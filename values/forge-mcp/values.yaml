@@ -1,0 +1,6 @@
+# Instance-free defaults of the forge-mcp chart (charts/forge-mcp/values.yaml holds the rest): the
+# forge's MCP server for the agents, read-only, reachable only from the agent gateway. See
+# docs/mcp-servers.md#forge.
+tokenSecret:
+  name: forge-mcp
+  key: token

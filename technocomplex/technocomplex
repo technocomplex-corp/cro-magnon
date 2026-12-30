@@ -108,7 +108,7 @@ Commands:
                        kubeconfig and context of the configuration). Asks for the GitHub tokens of
                        the mirrors, the read-only one and Renovate's (Enter skips them; --github-only
                        asks only these). Writes only what is missing: --replace NAME issues or asks
-                       one again (dev, ops, renovate, runner-scaler, MIRROR, READ, RENOVATE_GITHUB).
+                       one again (dev, ops, renovate, forge-mcp, runner-scaler, MIRROR, READ, RENOVATE_GITHUB).
                        Never prints a value.
   agent-kubeconfig [--server URL]
                        Create or renew the read-only kubeconfig of the agents outside the cluster

@@ -112,15 +112,18 @@ Set as Helm parameters on the root application, as above. See
 | `infra.repoURL` | Placeholder | Yes |
 | `infra.targetRevision` | `main` | Optional |
 | `infra.valuesDir` | `values` | Optional |
-| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it, and `traefik-default-certificate` (transitional), which needs its certificate in it ([certificates](certificates.md)), for `keda` with the forge ([forge](forge.md#actions-runner)), for `agent-reader`, the agents' read access to the cluster ([agent-reader](agent-reader.md)), and for `dev`, the Orca server ([Dev](dev.md#turn-it-on-in-an-instance)) | Optional, to turn a component on or off |
+| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it, and `traefik-default-certificate` (transitional), which needs its certificate in it ([certificates](certificates.md)), for `keda` with the forge ([forge](forge.md#actions-runner)), for `agent-reader`, the agents' read access to the cluster ([agent-reader](agent-reader.md)), for `dev`, the Orca server ([Dev](dev.md#turn-it-on-in-an-instance)), and for the agents' MCP servers `kubernetes-mcp` and `forge-mcp` ([MCP servers](mcp-servers.md)) | Optional, to turn a component on or off |
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
-| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, `traefik-default-certificate`, the forge's, `dev`) | Optional, `false` to keep one component on its SOPS Secret |
+| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `forge-mcp`, `cluster-issuers`, `traefik-default-certificate`, the forge's, `dev`) | Optional, `false` to keep one component on its SOPS Secret |
 | `sso.cloudflareAccess.teamDomain` | Empty | With single sign-on: the Cloudflare Zero Trust team domain, `<team>.cloudflareaccess.com` ([single sign-on](single-sign-on.md)) |
 | `sso.store` | `platform` | Optional: the ClusterSecretStore of the tools' single sign-on clients |
 | `applications.<name>.sso` | `false` (only `forgejo` supports it) | Optional, `true` once the tool's client is in the store ([single sign-on](single-sign-on.md#forgejo)) |
 | `applications.<name>.backup` | `false` (`forgejo` and `dev` declare one) | Optional, `true` once the service's R2 bucket and token are in the store and `applications.k8up.enabled` is on ([backup](backup.md#turn-it-on-in-an-instance)) |
 | `backup.store` | `platform` | Optional: the ClusterSecretStore of the services' backup repositories |
 | `applications.<name>.pruneOnDisable` | `true` for the stateless and job-only components listed in [turn a component off](#turn-a-component-off) | Optional; `false` to keep a component's resources when it is turned off |
+| `mcpServers.clientNamespaces` | `[agent-gateway]` | Optional: the namespaces whose pods may reach the MCP servers marked `mcpServer: true` (their NetworkPolicy, [MCP servers](mcp-servers.md#network)); empty lets nobody in |
+| `mcpServers.clientPodLabels` | Empty | Optional: the labels of the gateway's pods, to let only them in, not every pod of its namespace |
+| `applications.<name>.mcpServer` | `true` for `kubernetes-mcp` and `forge-mcp` | No: an MCP server runs alone in its namespace, behind that NetworkPolicy |
 | `project` | `default` | Optional |
 
 ### Turn a component off
@@ -152,6 +155,8 @@ cluster-scoped.
 | `buildkit` | `true` | Stateless: its build cache is an `emptyDir`, lost at every restart anyway |
 | `renovate` | `true` | Job-only: its state lives in the repositories (pull requests, dependency dashboard). Its chart's cache volume is off; an instance that turns it on loses only a cache |
 | `grafana-mcp` | `true` | Stateless: a Deployment and its Service |
+| `forge-mcp` | `true` | Stateless: a Deployment and its Service; its token stays in the secret store |
+| `kubernetes-mcp` | `true` | No data: a Deployment, its Service, ConfigMap and ServiceAccount, and its binding to agent-reader's ClusterRole, whose deletion revokes its access ([MCP servers](mcp-servers.md#turn-them-off)); the one binding allowed besides agent-reader's own |
 | `factory-monitoring` | `true` | Dashboards and scrape targets: the metrics and logs stay in the monitoring stack |
 | `agent-reader` | `true` | No data: its role, binding and ServiceAccount; deleting them revokes the agents' access ([agent-reader](agent-reader.md#turn-it-off)). The one component allowed cluster-scoped kinds, its own ClusterRole and ClusterRoleBinding |
 | `traefik-default-certificate` | `true` | Transitional: a TLSStore and its Secret; the certificate stays in the secret store, and Traefik goes back to its self-signed default |

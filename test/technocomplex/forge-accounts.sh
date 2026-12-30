@@ -95,7 +95,7 @@ cat >"$work/bin/fake-forgejo.py" <<EOF
 import base64, http.server, json, os, secrets, sys
 ISSUED = "$work/issued"
 AUTH = "Basic " + base64.b64encode(b"forge-admin:Admin-Password-0123456789").decode()
-USERS = {"dev", "ops", "renovate", "forge-admin"}
+USERS = {"dev", "ops", "renovate", "forge-mcp", "forge-admin"}
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def answer(self, code, body=None):
@@ -106,7 +106,9 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != AUTH:
             return self.answer(401, {"message": "unauthorized"})
         parts = self.path.split("?")[0].strip("/").split("/")  # api v1 users NAME [tokens [NAME]]
-        if len(parts) < 4 or parts[:3] != ["api", "v1", "users"] or parts[3] not in USERS:
+        # The marker file stands for an instance whose forge-config has not created forge-mcp yet.
+        users = USERS - {"forge-mcp"} if os.path.exists("$work/no-forge-mcp") else USERS
+        if len(parts) < 4 or parts[:3] != ["api", "v1", "users"] or parts[3] not in users:
             return self.answer(404, {"message": "not found"})
         user = parts[3]
         if len(parts) == 4 and self.command == "GET":
@@ -160,11 +162,12 @@ mirror=github_pat_11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz0123456789
 renovate_github=github_pat_11ZYXWVUT0123456789_zyxwvutsrqponmlkjihgfedcba9876543210
 read_github=github_pat_11READREAD0123456789_readonlyreadonlyreadonlyreadonly012345
 
-# 1. First run: the four forge tokens, each in its project, and the three GitHub tokens.
+# 1. First run: the five forge tokens, each in its project, and the three GitHub tokens.
 printf '%s\n' "$mirror" "$read_github" "$renovate_github" | run >"$work/out1" 2>&1 || { cat "$work/out1"; fail "first run failed"; }
 [ "$(value id-dev FORGE_DEV_TOKEN)" = "$(cat "$work/issued/dev")" ] || fail "Dev's token is not the one issued"
 [ "$(value id-ops FORGE_OPS_TOKEN)" = "$(cat "$work/issued/ops")" ] || fail "Ops's token is not the one issued"
 [ "$(value id-platform RENOVATE_FORGE_TOKEN)" = "$(cat "$work/issued/renovate")" ] || fail "Renovate's token"
+[ "$(value id-platform FORGE_MCP_TOKEN)" = "$(cat "$work/issued/forge-mcp")" ] || fail "the forge MCP server's token"
 [ "$(value id-platform FORGE_MIRROR_GITHUB_TOKEN)" = "$mirror" ] || fail "mirror token"
 [ "$(value id-platform RENOVATE_GITHUB_COM_TOKEN)" = "$renovate_github" ] || fail "Renovate's GitHub token"
 [ "$(value id-platform FORGE_GITHUB_READ_TOKEN)" = "$read_github" ] || fail "read-only GitHub token"
@@ -173,6 +176,7 @@ for f in id-dev/FORGE_OPS_TOKEN id-ops/FORGE_DEV_TOKEN id-platform/FORGE_DEV_TOK
 done
 [ "$(cat "$work/issued/dev.scopes")" = "write:repository write:issue read:user" ] || fail "Dev's scopes"
 [ "$(cat "$work/issued/ops.scopes")" = "read:repository write:issue read:user" ] || fail "Ops's scopes"
+[ "$(cat "$work/issued/forge-mcp.scopes")" = "read:repository read:issue read:user" ] || fail "the forge MCP server's scopes"
 [ "$(value id-platform FORGEJO_RUNNER_SCALER_TOKEN)" = "$(cat "$work/issued/forge-admin")" ] || fail "the scaler's token"
 [ "$(cat "$work/issued/forge-admin.scopes")" = "read:organization" ] || fail "the scaler's scopes"
 no_value_printed "$work/out1"
@@ -195,6 +199,20 @@ run --replace dev </dev/null >"$work/out3" 2>&1 || { cat "$work/out3"; fail "rep
 grep -q 'Written to the Infisical project agents-dev-test (agents-dev): FORGE_DEV_TOKEN$' "$work/out3" \
   || fail "replace wrote more: $(cat "$work/out3")"
 no_value_printed "$work/out3"
+
+# 3b. The account forge-mcp does not exist yet (an instance upgraded before forge-config ran): the
+# other tokens are still issued, with a warning; asking for it fails; once it exists, it is issued.
+touch "$work/no-forge-mcp"
+rm "$store/id-platform/FORGE_MCP_TOKEN"
+old=$(value id-dev FORGE_DEV_TOKEN)
+run --replace dev </dev/null >"$work/out3b" 2>&1 || { cat "$work/out3b"; fail "a missing forge-mcp account stopped the run"; }
+[ "$(value id-dev FORGE_DEV_TOKEN)" != "$old" ] || fail "Dev's token was not replaced without the forge-mcp account"
+[ ! -e "$store/id-platform/FORGE_MCP_TOKEN" ] || fail "a forge-mcp token was written without its account"
+grep -q 'the forge account of forge-mcp does not exist yet' "$work/out3b" || fail "no warning: $(cat "$work/out3b")"
+if run --replace forge-mcp </dev/null >"$work/out3c" 2>&1; then fail "--replace forge-mcp succeeded without its account"; fi
+rm "$work/no-forge-mcp"
+run </dev/null >"$work/out3d" 2>&1 || { cat "$work/out3d"; fail "the run after forge-mcp's account was created failed"; }
+[ "$(value id-platform FORGE_MCP_TOKEN)" = "$(cat "$work/issued/forge-mcp")" ] || fail "forge-mcp's token once its account exists"
 
 # 4. A missing token with no admin login in the store: refused, nothing written.
 rm "$store/id-ops/FORGE_OPS_TOKEN" "$store/id-platform/FORGEJO_ADMIN_PASSWORD"

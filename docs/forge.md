@@ -117,6 +117,7 @@ instance without a store can still provide them itself.
 | `FORGE_BACKUP_RESTIC_PASSWORD` | `k8up-repo` (`forgejo`) | Encrypts the snapshots: without it, no snapshot can be read | Yes |
 | `FORGE_BACKUP_ACCESS_KEY_ID`, `FORGE_BACKUP_SECRET_ACCESS_KEY` | `k8up-repo` (`forgejo`) | The bucket's API token | Yes |
 | `RENOVATE_FORGE_TOKEN`, `RENOVATE_GITHUB_COM_TOKEN` | `renovate` (`renovate`) | Renovate's forge token ([tokens](#tokens)); a read-only GitHub token for release notes and the shared preset | No: the forge issues the token again |
+| `FORGE_MCP_TOKEN` | `forge-mcp` (`forge-mcp`) | The read-only token of the forge's MCP server ([tokens](#tokens), [MCP servers](mcp-servers.md#forge)) | No: the forge issues it again |
 | `FORGE_DEV_TOKEN`, `FORGE_OPS_TOKEN` | None in the cluster while the agents run outside it | The agents' forge tokens ([tokens](#tokens)), each in the store of its agent's scope, which only that agent reads | No: the forge issues them again |
 | `FORGE_MIRROR_GITHUB_TOKEN` | None: `technocomplex forge migrate` gives it to each push mirror, which Forgejo keeps encrypted with `FORGEJO_SECRET_KEY` | The GitHub token of the mirrors: Contents and Workflows write on the mirror repositories only ([repositories move](#repositories-move)). GitHub creates it; the owner types it | No: GitHub issues it again |
 | `FORGE_GITHUB_READ_TOKEN` | None: read by `technocomplex forge migrate` (Forgejo's migration), later by `forge-rescue` | Read-only GitHub token on the same repositories: Contents, Issues and Pull requests read | No: GitHub issues it again |
@@ -170,6 +171,7 @@ owners, and the repositories whose checks are required yet.
 | `renovate` | Code, issues, pull requests: write; releases, packages, Actions: read | `renovate/*` | None | `write:repository`, `write:issue`, `read:user`, `read:organization` |
 | `release` | Code, releases, packages: write; Actions: read | The default branch (the release commit) | `v*` | `write:repository`, `write:package`, `read:user` |
 | `argocd` | Code: read, every repository, new ones on creation | None | None | `read:repository`, issued by `technocomplex install` |
+| `forge-mcp` | Code, issues, pull requests, releases, wiki, Actions: read, every repository, new ones on creation | None | None | `read:repository`, `read:issue`, `read:user`: the forge's MCP server ([MCP servers](mcp-servers.md#forge)) |
 
 The mirror identity has no forge account: it is a GitHub token
 (`FORGE_MIRROR_GITHUB_TOKEN`, [secrets](#secrets)). Every account is a restricted, non-admin
@@ -254,6 +256,7 @@ does not have ([factory command](factory-command.md#technocomplex-forge-accounts
 | `dev` | `FORGE_DEV_TOKEN` | Dev's scope: Dev reads it, the cluster does not |
 | `ops` | `FORGE_OPS_TOKEN` | Ops's scope |
 | `renovate` | `RENOVATE_FORGE_TOKEN` | The platform's (`renovate` reads it) |
+| `forge-mcp` | `FORGE_MCP_TOKEN` | The platform's (the ExternalSecret `forge-mcp` reads it, [MCP servers](mcp-servers.md#forge)) |
 | `release` | Not issued yet: the release job comes to the forge at step 9 | |
 | `argocd` | None: `technocomplex install` issues it and applies it directly (step 11) | |
 | `runner-scaler` | `FORGEJO_RUNNER_SCALER_TOKEN` | The platform's (the ExternalSecret `forgejo-runner-scaler` reads it) |
