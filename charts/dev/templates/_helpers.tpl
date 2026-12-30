@@ -1,0 +1,108 @@
+{{- define "dev.labels" -}}
+{{ include "dev.selectorLabels" . }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+{{- end -}}
+
+{{- /* Also the labels of the home's claim: K8up's Schedule selects the pod and the claim by them. */ -}}
+{{- define "dev.selectorLabels" -}}
+app.kubernetes.io/name: dev
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- /*
+An image of `images`: (list $ "runtime"). Its repository and tag are required (the instance's
+registry); a digest pins it by content too. The console falls back to the runtime's image.
+*/ -}}
+{{- define "dev.image" -}}
+{{- $root := index . 0 }}
+{{- $part := index . 1 }}
+{{- $image := get $root.Values.images $part }}
+{{- if and (eq $part "console") (not $image.repository) }}
+{{- $part = "runtime" }}
+{{- $image = $root.Values.images.runtime }}
+{{- end }}
+{{- $repository := required (printf "images.%s.repository is required: the image in the instance's registry (docs/dev.md#images)" $part) $image.repository }}
+{{- $tag := required (printf "images.%s.tag is required: a pinned version, never latest (docs/dev.md#images)" $part) (toString $image.tag) }}
+{{- if eq $tag "latest" }}
+{{- fail (printf "images.%s.tag: latest is not a pinned version" $part) }}
+{{- end }}
+{{- if $image.digest }}
+{{- printf "%s:%s@%s" $repository $tag $image.digest }}
+{{- else }}
+{{- printf "%s:%s" $repository $tag }}
+{{- end }}
+{{- end -}}
+
+{{- /* The public address of the browser client. */ -}}
+{{- define "dev.publicAddress" -}}
+{{- if .Values.runtime.publicAddress }}
+{{- .Values.runtime.publicAddress }}
+{{- else if and .Values.ingress.enabled .Values.ingress.hosts.runtime }}
+{{- printf "https://%s" .Values.ingress.hosts.runtime }}
+{{- end }}
+{{- end -}}
+
+{{- /* The port the native clients dial, appended to a pairing address without one. */ -}}
+{{- define "dev.pairingPort" -}}
+{{- if .Values.pairingService.enabled }}{{ .Values.pairingService.port }}{{ else }}{{ .Values.runtime.port }}{{ end }}
+{{- end -}}
+
+{{- /* The environment the runtime and the console share. */ -}}
+{{- define "dev.commonEnv" -}}
+- name: HOME
+  value: {{ .Values.home.path | quote }}
+- name: ORCA_PORT
+  value: {{ .Values.runtime.port | quote }}
+- name: ORCA_HOST_PORT
+  value: {{ include "dev.pairingPort" . | quote }}
+- name: ORCA_PAIRING_ADDRESS
+  value: {{ required "runtime.pairingAddress is required: the address the native clients dial (docs/dev.md#access)" .Values.runtime.pairingAddress | quote }}
+- name: ORCA_PUBLIC_ADDRESS
+  value: {{ include "dev.publicAddress" . | quote }}
+{{- if .Values.forge.enabled }}
+{{- $url := trimSuffix "/" (required "forge.url is required with forge.enabled" .Values.forge.url) }}
+# Orca's forge integration (Gitea and Forgejo), through the forge's Service.
+- name: ORCA_GITEA_API_BASE_URL
+  value: {{ printf "%s/api/v1" $url | quote }}
+- name: ORCA_GITEA_TOKEN
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.forge.tokenSecret }}
+      key: token
+# git: Dev's token for the forge's Service, from the environment, never written to disk (the empty
+# helper first drops any other helper for that address, such as a store a login configured); with
+# the forge's external address, its remotes rewritten to the Service.
+- name: GIT_CONFIG_COUNT
+  value: {{ ternary "4" "3" (not (empty .Values.forge.externalURL)) | quote }}
+- name: GIT_CONFIG_KEY_0
+  value: {{ printf "credential.%s/.username" $url | quote }}
+- name: GIT_CONFIG_VALUE_0
+  value: {{ .Values.forge.username | quote }}
+- name: GIT_CONFIG_KEY_1
+  value: {{ printf "credential.%s/.helper" $url | quote }}
+- name: GIT_CONFIG_VALUE_1
+  value: ""
+- name: GIT_CONFIG_KEY_2
+  value: {{ printf "credential.%s/.helper" $url | quote }}
+- name: GIT_CONFIG_VALUE_2
+  value: {{ "!f() { test \"$1\" = get && echo \"password=${ORCA_GITEA_TOKEN}\"; }; f" | quote }}
+{{- with .Values.forge.externalURL }}
+- name: GIT_CONFIG_KEY_3
+  value: {{ printf "url.%s/.insteadOf" $url | quote }}
+- name: GIT_CONFIG_VALUE_3
+  value: {{ printf "%s/" (trimSuffix "/" .) | quote }}
+{{- end }}
+{{- end }}
+{{- with .Values.extraEnv }}
+{{ toYaml . }}
+{{- end }}
+{{- end -}}
+
+{{- /* Pod Security `restricted`, for every container. */ -}}
+{{- define "dev.containerSecurityContext" -}}
+allowPrivilegeEscalation: false
+capabilities:
+  drop: [ALL]
+runAsNonRoot: true
+{{- end -}}

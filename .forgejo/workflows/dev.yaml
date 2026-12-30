@@ -1,0 +1,74 @@
+name: dev
+
+# Checks of Dev's package (docs/dev.md#tests): the dev Application, charts/dev rendered and
+# validated with its main values, Pod Security `restricted`, its Secrets, git with the pod's
+# environment, and its backup command run on a home. Nothing runs on a cluster.
+
+on:
+  pull_request:
+    paths:
+      - apps/**
+      - charts/dev/**
+      - charts/component-secrets/**
+      - charts/backup/**
+      - values/dev/**
+      - test/dev/**
+      - test/bootstrap/values/dev.yaml
+      - test/lib/**
+      - .forgejo/workflows/dev.yaml
+      - scripts/ci/**
+  push:
+    branches: [main]
+    paths:
+      - apps/**
+      - charts/dev/**
+      - charts/component-secrets/**
+      - charts/backup/**
+      - values/dev/**
+      - test/dev/**
+      - test/bootstrap/values/dev.yaml
+      - test/lib/**
+      - .forgejo/workflows/dev.yaml
+      - scripts/ci/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-${{ github.ref }}
+  # Never cancel runs on main: every merged commit is validated.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Versions paired with a checksum are updated by hand, together with their checksum; the same
+  # versions as forge.yaml.
+  KYVERNO_VERSION: v1.19.2
+  KYVERNO_SHA256: 357eaf1df8bc24ddd5a73979fadeaae6a032e8710f11af264229756e4956bf4a
+  KUBECONFORM_VERSION: v0.8.0
+  KUBECONFORM_SHA256: 9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883
+
+jobs:
+  check:
+    name: Render, policies and backup
+    runs-on: docker
+    timeout-minutes: 10
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-tools.sh shellcheck python3 yq helm
+      - name: Install the Kyverno CLI
+        run: |
+          curl -fsSLo /tmp/kyverno.tar.gz \
+            "https://github.com/kyverno/kyverno/releases/download/${KYVERNO_VERSION}/kyverno-cli_${KYVERNO_VERSION}_linux_x86_64.tar.gz"
+          echo "${KYVERNO_SHA256}  /tmp/kyverno.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kyverno.tar.gz -C /usr/local/bin kyverno
+      - name: Install kubeconform
+        run: |
+          curl -fsSLo /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
+      - run: shellcheck -x test/dev/*.sh
+      - name: Check Dev's package
+        run: test/dev/check.sh

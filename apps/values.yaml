@@ -63,7 +63,7 @@ backup:
 # forgejo today): single sign-on of the tool, see `sso` above.
 #
 # backup (per application, default false; only on the services that declare their backup in a
-# `values/<name>/backup.yaml`, forgejo today): the service's K8up backup to its own R2 bucket
+# `values/<name>/backup.yaml`, forgejo and dev today): the service's K8up backup to its own R2 bucket
 # (docs/backup.md). The service's chart takes that file on top of its defaults (its consistent
 # copy, for example the annotation of a dump command), and charts/backup, as one more source,
 # renders its Schedule, the PodConfig of its jobs and, with External Secrets, the ExternalSecret
@@ -367,6 +367,21 @@ applications:
       # No pod runs in it.
       pod-security.kubernetes.io/enforce: restricted
     path: charts/agent-reader
+
+  # Dev, the builder agent: the Orca server with its console and preview proxy (charts/dev,
+  # docs/dev.md), on one home volume, reaching the forge through its Service. Off by default: the
+  # instance turns it on once its images are published and its secrets are in the store of Dev's
+  # scope. In the agents' wave, after the forge it works on.
+  dev:
+    enabled: false
+    externalSecrets: true
+    # Its K8up backup (values/dev/backup.yaml), once its R2 bucket and token are in the store.
+    backup: false
+    syncWave: 10
+    namespace: dev
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    path: charts/dev
 
   # Self-hosted Renovate on the forge's repositories, as a CronJob (docs/renovate.md). Off until
   # its forge account and token exist (step 8 of the migration).

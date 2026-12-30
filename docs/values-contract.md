@@ -112,13 +112,13 @@ Set as Helm parameters on the root application, as above. See
 | `infra.repoURL` | Placeholder | Yes |
 | `infra.targetRevision` | `main` | Optional |
 | `infra.valuesDir` | `values` | Optional |
-| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it, and `traefik-default-certificate` (transitional), which needs its certificate in it ([certificates](certificates.md)), for `keda` with the forge ([forge](forge.md#actions-runner)), and for `agent-reader`, the agents' read access to the cluster ([agent-reader](agent-reader.md)) | Optional, to turn a component on or off |
+| `applications.<name>.enabled` | `true`; `false` for `grafana-mcp`, which needs a Secret first ([monitoring](monitoring.md#turn-it-on-in-an-instance)), for `external-secrets` and `secret-stores`, which need a store ([secrets](secrets.md)), and for `cert-manager` and `cluster-issuers`, which need a DNS API token in it, and `traefik-default-certificate` (transitional), which needs its certificate in it ([certificates](certificates.md)), for `keda` with the forge ([forge](forge.md#actions-runner)), for `agent-reader`, the agents' read access to the cluster ([agent-reader](agent-reader.md)), and for `dev`, the Orca server ([Dev](dev.md#turn-it-on-in-an-instance)) | Optional, to turn a component on or off |
 | `externalSecrets.enabled` | `false` | `true` to take the Secrets of the components from the store ([secrets](secrets.md#for-a-factory-component)) |
-| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, `traefik-default-certificate`, the forge's) | Optional, `false` to keep one component on its SOPS Secret |
+| `applications.<name>.externalSecrets` | `true` for the components that can read the store (`grafana-mcp`, `cluster-issuers`, `traefik-default-certificate`, the forge's, `dev`) | Optional, `false` to keep one component on its SOPS Secret |
 | `sso.cloudflareAccess.teamDomain` | Empty | With single sign-on: the Cloudflare Zero Trust team domain, `<team>.cloudflareaccess.com` ([single sign-on](single-sign-on.md)) |
 | `sso.store` | `platform` | Optional: the ClusterSecretStore of the tools' single sign-on clients |
 | `applications.<name>.sso` | `false` (only `forgejo` supports it) | Optional, `true` once the tool's client is in the store ([single sign-on](single-sign-on.md#forgejo)) |
-| `applications.<name>.backup` | `false` (only `forgejo` declares one) | Optional, `true` once the service's R2 bucket and token are in the store and `applications.k8up.enabled` is on ([backup](backup.md#turn-it-on-in-an-instance)) |
+| `applications.<name>.backup` | `false` (`forgejo` and `dev` declare one) | Optional, `true` once the service's R2 bucket and token are in the store and `applications.k8up.enabled` is on ([backup](backup.md#turn-it-on-in-an-instance)) |
 | `backup.store` | `platform` | Optional: the ClusterSecretStore of the services' backup repositories |
 | `applications.<name>.pruneOnDisable` | `true` for the stateless and job-only components listed in [turn a component off](#turn-a-component-off) | Optional; `false` to keep a component's resources when it is turned off |
 | `project` | `default` | Optional |
@@ -155,7 +155,7 @@ cluster-scoped.
 | `factory-monitoring` | `true` | Dashboards and scrape targets: the metrics and logs stay in the monitoring stack |
 | `agent-reader` | `true` | No data: its role, binding and ServiceAccount; deleting them revokes the agents' access ([agent-reader](agent-reader.md#turn-it-off)). The one component allowed cluster-scoped kinds, its own ClusterRole and ClusterRoleBinding |
 | `traefik-default-certificate` | `true` | Transitional: a TLSStore and its Secret; the certificate stays in the secret store, and Traefik goes back to its self-signed default |
-| `forgejo`, `monitoring` | `false` | Persistent volumes: the forge's data, the metrics and logs |
+| `forgejo`, `monitoring`, `dev` | `false` | Persistent volumes: the forge's data, the metrics and logs, Dev's home |
 | `argocd`, `local-path-provisioner`, `traefik` | `false` | Foundations: Argo CD itself, the volumes of every component, the only way in |
 | `external-secrets`, `secret-stores` | `false` | Foundations: deleting their CRDs or stores deletes or stalls the Secrets of every component |
 | `cert-manager`, `cluster-issuers` | `false` | Foundations: deleting cert-manager's CRDs deletes every certificate, and without the issuers no certificate renews |

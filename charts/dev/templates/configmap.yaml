@@ -1,0 +1,11 @@
+# The home's backup command (values/dev/backup.yaml): K8up runs it in the runtime's container and
+# streams what it prints into restic.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-backup-script
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "dev.labels" . | nindent 4 }}
+data:
+  home-tar.sh: |
+    {{- tpl (.Files.Get "files/home-tar.sh") . | trim | nindent 4 }}

@@ -1,0 +1,225 @@
+{{- /*
+One pod: the Orca runtime, its console and its preview proxy share its network and its home volume,
+as the three containers of a single host did. Pod Security `restricted` (docs/dev.md#pod-security).
+*/ -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "dev.labels" . | nindent 4 }}
+spec:
+  # One Orca: its home is a ReadWriteOnce volume, and two runtimes would share its state.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "dev.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "dev.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/backup-script: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      # No Kubernetes credential: the agents read the cluster as they do outside it
+      # (docs/agent-reader.md); their gateway to the factory comes later.
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The pod's pause process is PID 1 and reaps the processes the agents leave behind, as the
+      # init process of a container did (Docker's `init: true`).
+      shareProcessNamespace: true
+      # Orca stops its agents' sessions on SIGTERM.
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        # The home holds many files: change their group only when the volume's root is not
+        # already the pod's (its first start), never at every start.
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: runtime
+          image: {{ include "dev.image" (list . "runtime") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            {{- include "dev.commonEnv" . | nindent 12 }}
+            - name: ORCA_JSON
+              value: "true"
+            # No user namespaces in a pod at Pod Security `restricted`: Chromium's sandbox is off,
+            # and the pod is the boundary.
+            - name: ORCA_NO_SANDBOX
+              value: "true"
+            - name: ORCA_EXTRA_ARGS
+              value: {{ .Values.runtime.extraArgs | quote }}
+          {{- with .Values.extraEnvFrom }}
+          envFrom: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: runtime
+              containerPort: {{ .Values.runtime.port }}
+          # The image's healthcheck: Orca reported it is ready, and its port accepts connections.
+          startupProbe:
+            exec:
+              command: {{- toYaml .Values.runtime.healthCommand | nindent 16 }}
+            periodSeconds: 10
+            timeoutSeconds: 10
+            # Up to 5 minutes for a first start on a large home.
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command: {{- toYaml .Values.runtime.healthCommand | nindent 16 }}
+            periodSeconds: 15
+            timeoutSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command: {{- toYaml .Values.runtime.healthCommand | nindent 16 }}
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 6
+          securityContext: {{- include "dev.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.runtime.resources | nindent 12 }}
+          volumeMounts:
+            - name: home
+              mountPath: {{ .Values.home.path }}
+            - name: shm
+              mountPath: /dev/shm
+            - name: backup-script
+              mountPath: /etc/dev-backup
+              readOnly: true
+        {{- if .Values.console.enabled }}
+        - name: console
+          image: {{ include "dev.image" (list . "console") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          command: {{- toYaml .Values.console.command | nindent 12 }}
+          env:
+            {{- include "dev.commonEnv" . | nindent 12 }}
+            - name: ORCA_CONSOLE_PORT
+              value: {{ .Values.console.port | quote }}
+            # Its Cloudflare Access application. Without them, the console refuses every request.
+            - name: CF_ACCESS_TEAM_DOMAIN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.console.accessSecret }}
+                  key: team-domain
+                  optional: true
+            - name: CF_ACCESS_AUD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.console.accessSecret }}
+                  key: aud
+                  optional: true
+          {{- with .Values.extraEnvFrom }}
+          envFrom: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: console
+              containerPort: {{ .Values.console.port }}
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: console
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: console
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 6
+          securityContext: {{- include "dev.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.console.resources | nindent 12 }}
+          volumeMounts:
+            # The console runs Orca's CLI against the runtime, and writes the agents' gh login into
+            # the home.
+            - name: home
+              mountPath: {{ .Values.home.path }}
+        {{- end }}
+        {{- if .Values.preview.enabled }}
+        - name: preview
+          image: {{ include "dev.image" (list . "preview") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ORCA_PREVIEW_PORT
+              value: {{ .Values.preview.port | quote }}
+            - name: ORCA_PREVIEW_TARGET_PORT
+              value: {{ .Values.preview.targetPort | quote }}
+            # Caddy writes a little state even with TLS off.
+            - name: XDG_DATA_HOME
+              value: /tmp/caddy/data
+            - name: XDG_CONFIG_HOME
+              value: /tmp/caddy/config
+          ports:
+            - name: preview
+              containerPort: {{ .Values.preview.port }}
+          # Answered by Caddy itself (its Caddyfile), whether a dev server runs or not.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: preview
+              httpHeaders:
+                - name: X-Orca-Preview-Health
+                  value: "1"
+            periodSeconds: 30
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /
+              port: preview
+              httpHeaders:
+                - name: X-Orca-Preview-Health
+                  value: "1"
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            # Caddy's binary carries the file capability cap_net_bind_service: executing it fails
+            # unless the capability is in the container's bounding set. The one capability
+            # Pod Security `restricted` allows.
+            capabilities:
+              drop: [ALL]
+              add: [NET_BIND_SERVICE]
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+          resources: {{- toYaml .Values.preview.resources | nindent 12 }}
+          volumeMounts:
+            - name: preview-tmp
+              mountPath: /tmp
+        {{- end }}
+      volumes:
+        - name: home
+          persistentVolumeClaim:
+            claimName: {{ .Values.persistence.claimName }}
+        - name: shm
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ .Values.shmSize }}
+        - name: backup-script
+          configMap:
+            name: {{ .Release.Name }}-backup-script
+            defaultMode: 0555
+        {{- if .Values.preview.enabled }}
+        - name: preview-tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

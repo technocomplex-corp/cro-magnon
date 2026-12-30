@@ -1,0 +1,43 @@
+{{- /*
+One Ingress per part whose host is set: the browser client (the runtime, WebSockets included), the
+console, the preview. Each host goes behind Cloudflare Access (docs/dev.md#access).
+*/ -}}
+{{- if .Values.ingress.enabled }}
+{{- $parts := list (list "runtime" .Values.runtime.port true) (list "console" .Values.console.port .Values.console.enabled) (list "preview" .Values.preview.port .Values.preview.enabled) }}
+{{- range $parts }}
+{{- $part := index . 0 }}
+{{- $host := get $.Values.ingress.hosts $part }}
+{{- if and $host (index . 2) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $.Release.Name }}-{{ $part }}
+  namespace: {{ $.Release.Namespace }}
+  labels: {{- include "dev.labels" $ | nindent 4 }}
+  {{- with $.Values.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with $.Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if $.Values.ingress.tls }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ $.Release.Name }}-{{ $part }}-tls
+  {{- end }}
+  rules:
+    - host: {{ $host | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $.Release.Name }}
+                port:
+                  name: {{ $part }}
+{{- end }}
+{{- end }}
+{{- end }}

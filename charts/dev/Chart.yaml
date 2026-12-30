@@ -1,0 +1,7 @@
+apiVersion: v2
+name: dev
+description: >-
+  Dev, the factory's builder agent: the Orca server (`orca-ide serve`) with its operator console and
+  preview proxy, on one persistent home volume (docs/dev.md).
+type: application
+version: 0.1.0

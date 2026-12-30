@@ -1,0 +1,22 @@
+# Dev's backup declaration (docs/backup.md, docs/dev.md#backup), layered on top of values.yaml when
+# the instance sets `applications.dev.backup: true`. The app of apps reads this one file twice:
+# charts/dev takes `podAnnotations`, charts/backup its `backup` section.
+
+# The home, copied by a command rather than as files: K8up's own pods run as another user, which
+# cannot read the home's private files (the git key, the logins, mode 0600). K8up runs the script
+# in the runtime's container, as Orca's user, and streams the tar it prints into restic, as one
+# file /dev-runtime.tar. Orca keeps running; the caches the agents rebuild are left out
+# (charts/dev `backup.excludes`).
+podAnnotations:
+  k8up.io/backupcommand: /bin/sh /etc/dev-backup/home-tar.sh
+  k8up.io/backupcommand-container: runtime
+  k8up.io/file-extension: .tar
+
+backup:
+  # Its keys in the store: DEV_BACKUP_S3_ENDPOINT, _S3_BUCKET, _ACCESS_KEY_ID, _SECRET_ACCESS_KEY,
+  # _RESTIC_PASSWORD (docs/dev.md#backup).
+  storePrefix: DEV_BACKUP
+  # Dev's pod.
+  podSelector:
+    app.kubernetes.io/name: dev
+    app.kubernetes.io/instance: dev

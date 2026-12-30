@@ -179,6 +179,7 @@ Components that can take their Secret from the store:
 | `forgejo` (with `applications.forgejo.sso`) | `forgejo-oidc`, from [`charts/sso`](../charts/sso/) | `key`, `secret` and `discoveryURL`, built from `FORGEJO_SSO_CLIENT_ID` and `FORGEJO_SSO_CLIENT_SECRET` ([single sign-on](single-sign-on.md#forgejo)) |
 | `grafana-mcp` | `grafana-mcp` | `grafana-token`: `GRAFANA_MCP_GRAFANA_TOKEN`; `server-token`: `GRAFANA_MCP_SERVER_TOKEN` ([monitoring](monitoring.md#turn-it-on-in-an-instance)) |
 | `cluster-issuers` | `cloudflare-dns-api-token` (namespace `cert-manager`) | `api-token`: `CLOUDFLARE_DNS_API_TOKEN` ([certificates](certificates.md#turn-it-on-in-an-instance)) |
+| `dev` | `dev-forge` and `dev-console` (namespace `dev`), store `dev` | `token`: `FORGE_DEV_TOKEN`; `team-domain`: `DEV_CONSOLE_CF_ACCESS_TEAM_DOMAIN`; `aud`: `DEV_CONSOLE_CF_ACCESS_AUD` ([Dev](dev.md#secrets)) |
 | `traefik-default-certificate` (transitional) | `traefik-default-certificate` (namespace `traefik`) | `tls.crt`: `TRAEFIK_DEFAULT_TLS_CERT`; `tls.key`: `TRAEFIK_DEFAULT_TLS_KEY` ([certificates](certificates.md#fixed-default-certificate-transitional)) |
 
 ### For a project

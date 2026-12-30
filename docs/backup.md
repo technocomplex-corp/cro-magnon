@@ -4,7 +4,8 @@ The factory's backup tool is [K8up](https://k8up.io/) (Apache-2.0), an operator 
 [restic](https://restic.net/). Every service that keeps data declares its backup the same way, in
 one file of its own, versioned in Git and deployed by Argo CD, to **its own Cloudflare R2 bucket**
 with **its own token** limited to that bucket. The forge is the first service declared this way,
-and nothing in the factory treats it differently ([forge.md](forge.md#backup)).
+and nothing in the factory treats it differently ([forge.md](forge.md#backup)); Dev's home is the
+second ([dev.md](dev.md#backup)).
 
 Decided by the owner on 2026-12-28: scenario B of transformation 002 (one standard tool for every
 backup to R2, instead of a home-made backup per service); scenarios A (keep the home-made backup)
