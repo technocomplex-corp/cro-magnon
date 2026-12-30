@@ -1,0 +1,55 @@
+#!/bin/sh
+#
+# orca-pair — `orca-ide pair` with the right advertised address.
+#
+# Inside a container, `orca-ide pair` without --address advertises the Docker
+# bridge IP (e.g. 172.20.0.2), which no client can reach. This wrapper defaults
+# --address to ORCA_PAIRING_ADDRESS, the address clients dial.
+#
+# Usage (any other `orca-ide pair` flag passes through):
+#   orca-pair                 # Orca app on the LAN  -> ws://<ORCA_PAIRING_ADDRESS>
+#   orca-pair --public        # browser client       -> wss://<ORCA_PUBLIC_ADDRESS>
+#   orca-pair --mobile        # Orca Mobile (QR + link, LAN)
+#   orca-pair --rotate        # replace the unused link
+#   orca-pair devices         # list paired devices
+#   orca-pair revoke <id>     # revoke one
+#
+# The operator console does the same from a browser.
+# A pairing link grants full access to this runtime: treat it like a password.
+
+set -eu
+
+ORCA_IDE=/opt/orca/bin/orca-ide
+
+case "${1:-}" in
+  devices) exec "$ORCA_IDE" pair "$@" ;;
+  revoke)
+    shift
+    case "${1:-}" in
+      ''|-*) exec "$ORCA_IDE" pair revoke "$@" ;;          # flags passed as is
+      *) id="$1"; shift; exec "$ORCA_IDE" pair revoke --device-id "$id" "$@" ;;
+    esac ;;
+esac
+
+address="${ORCA_PAIRING_ADDRESS:-}"
+explicit=false
+for arg in "$@"; do
+  case "$arg" in --address|--address=*) explicit=true ;; esac
+done
+
+# Rebuild the argument list without --public, preserving every other argument as is.
+first=true
+for arg in "$@"; do
+  if $first; then set --; first=false; fi
+  if [ "$arg" = "--public" ]; then
+    address="${ORCA_PUBLIC_ADDRESS:?--public needs ORCA_PUBLIC_ADDRESS (e.g. https://orca.example.com)}"
+  else
+    set -- "$@" "$arg"
+  fi
+done
+
+if $explicit; then
+  exec "$ORCA_IDE" pair "$@"
+fi
+: "${address:?ORCA_PAIRING_ADDRESS must be set (the address clients dial)}"
+exec "$ORCA_IDE" pair --address "$address" "$@"

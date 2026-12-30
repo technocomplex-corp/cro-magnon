@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+#
+# Write the agents' read-only kubeconfig, at container start.
+#
+# Run by the entrypoint when the Infisical machine identity is configured, next to
+# orca-forge-setup. It reads the secret ORCA_KUBECONFIG_SECRET (default
+# AGENT_KUBECONFIG) from the same Infisical project, environment and path as the
+# forge token, and writes it to ORCA_KUBE_RUN_DIR (default /run/orca-kube, a
+# tmpfs):
+#
+#   kubeconfig   the kubeconfig (0600, the Orca user's: Orca and its agents)
+#
+# The secret holds the kubeconfig base64-encoded on one line, as written by the
+# factory's `technocomplex` command (technocomplex/cro-magnon#126). Its token is a
+# read-only ServiceAccount's: no Secrets, no exec, no write (docs/kube.md).
+#
+# Rotation: rerun the `technocomplex` command, then restart Orca, or rewrite the
+# file in place without a restart: `docker exec orca orca-kube-setup`.
+# An empty ORCA_KUBECONFIG_SECRET turns cluster access off.
+#
+# Exit status: 0 the kubeconfig is written; 3 the secret does not exist (yet) in
+# Infisical, and any previous kubeconfig is removed; 1 any other failure, which
+# leaves a previous kubeconfig in place (a rerun during an Infisical outage keeps
+# working access). At start the tmpfs is empty, so a failure means no kubeconfig.
+# The entrypoint only warns: Orca starts without cluster access.
+
+set -euo pipefail
+umask 077
+
+log() { printf '[kube] %s\n' "$*" >&2; }
+fail() { printf '[kube] ERROR: %s\n' "$*" >&2; exit 1; }
+
+dir="${ORCA_KUBE_RUN_DIR:-/run/orca-kube}"
+secret_name="${ORCA_KUBECONFIG_SECRET-AGENT_KUBECONFIG}"
+file="${dir}/kubeconfig"
+
+if [ -z "$secret_name" ]; then
+  rm -f "$file" 2>/dev/null || true
+  fail "ORCA_KUBECONFIG_SECRET is empty: cluster access is off"
+fi
+[ -n "${INFISICAL_CLIENT_ID:-}" ] || fail "no Infisical machine identity (INFISICAL_CLIENT_ID): cannot read ${secret_name}"
+
+mkdir -p "$dir" 2>/dev/null || true
+[ -d "$dir" ] && [ -w "$dir" ] || fail "'${dir}' is not writable (is its tmpfs mounted?)"
+chmod 700 "$dir"
+if [ "$(stat -f -c %T "$dir")" != tmpfs ]; then
+  log "WARNING: '${dir}' is not a tmpfs: the cluster token is written to the container's disk."
+fi
+rm -f "${dir}"/.kubeconfig.*
+tmp=$(mktemp "${dir}/.kubeconfig.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+
+rc=0
+encoded=$(/usr/local/bin/orca-infisical-secret "$secret_name") || rc=$?
+case "$rc" in
+  0) ;;
+  3) rm -f "$file"
+     log "${secret_name} is not in Infisical yet: no cluster access."
+     log "  Once the factory's command has stored it, restart Orca (or run orca-kube-setup in the container)."
+     exit 3 ;;
+  *) fail "${secret_name} could not be read from Infisical (see the [infisical] line above)" ;;
+esac
+
+# One line of base64; whitespace a copy-paste may add is tolerated. The decoded
+# value goes straight to the private file, never through a variable or a log.
+printf '%s' "$encoded" | tr -d ' \t\r\n' | base64 -d >"$tmp" 2>/dev/null \
+  || fail "${secret_name} is not valid base64 (expected the kubeconfig, base64-encoded on one line)"
+unset encoded
+# Shape only (YAML or JSON); kubectl itself reports anything finer.
+if ! grep -q 'apiVersion' "$tmp" || ! grep -q 'clusters' "$tmp" || ! grep -q 'users' "$tmp"; then
+  fail "${secret_name} does not decode to a kubeconfig (no apiVersion, clusters and users)"
+fi
+
+chmod 600 "$tmp"
+mv -f "$tmp" "$file"
+trap - EXIT
+# The API server's address is not a secret; it tells which cluster this is.
+server=$(awk '$1 == "server:" {print $2; exit}' "$file")
+log "kubeconfig: ${secret_name} from Infisical -> ${file} (API server ${server:-?})"
+exit 0

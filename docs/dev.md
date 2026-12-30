@@ -33,10 +33,14 @@ The namespace `dev` enforces Pod Security `restricted`.
 
 ## Images
 
-Built and published to the forge's registry by the factory (one image for the runtime and the
-console, one for the preview proxy), with Orca's and Claude Code's versions pinned by their
-SHA-256 and their update paths blocked. The chart takes them from the instance's values, with no
-default, since the registry is the instance's:
+Built and published to the forge's registry by the factory with each release (one image for the
+runtime and the console, [`images/orca`](../images/orca/), one for the preview proxy,
+[`images/orca-preview`](../images/orca-preview/)): a release tag `v<version>` publishes
+`<forge domain>/<organization>/orca:<version>` and `.../orca-preview:<version>`
+([images](../images/README.md)). Orca's and Claude Code's versions are pinned with their SHA-256 (the
+build fails on a mismatch) and their update paths blocked; [bump them](../images/orca/README.md#bump-orca-or-claude-code)
+in a pull request, which builds and smoke-tests the images. The chart takes them from the instance's
+values, with no default, since the registry is the instance's:
 
 ```yaml
 # <infra>/values/dev/values.yaml
@@ -53,6 +57,8 @@ imagePullSecrets:
   - name: forge-registry       # when the registry needs a login to pull
 ```
 
+The forge's registry requires a login: the pull Secret is a `kubernetes.io/dockerconfigjson` with a
+`read:package` token, as the runner's (`forgejo-registry`, [the tools image](forge.md#the-tools-image)).
 The render fails without a repository or a tag, or with `latest`. An Orca or Claude Code upgrade
 is a new tag here; Claude Code can still be overridden from inside, in `~/.local/bin` on the home
 volume, as before.
