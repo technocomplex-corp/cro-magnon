@@ -326,6 +326,16 @@ expect "usage: technocomplex secrets"
 run_line=$(grep '^run ' "$STUB_STATE/docker.log" | tail -n 1)
 grep -qF -- "/run/technocomplex/ai-factory/technocomplex/scripts/secrets.sh /run/technocomplex/instance /run/technocomplex/ai-factory" \
   <<<"$run_line" || fail "secrets: docker run lacks its script: $run_line"
+# agent-kubeconfig: with the session and the cluster (test/technocomplex/agent-kubeconfig.sh tests the script).
+if tc agent-kubeconfig --bogus </dev/null >"$out" 2>&1; then fail "agent-kubeconfig accepted --bogus"; fi
+run_line=$(grep '^run ' "$STUB_STATE/docker.log" | tail -n 1)
+for part in "dst=/run/technocomplex/instance,readonly" "KUBECONFIG=/run/technocomplex/kubeconfig" \
+  "TECHNOCOMPLEX_CONTEXT=test" "INFISICAL_SESSION_DIR=" \
+  "/run/technocomplex/ai-factory/technocomplex/scripts/agent-kubeconfig.sh /run/technocomplex/instance /run/technocomplex/ai-factory --bogus"; do
+  grep -qF -- "$part" <<<"$run_line" || fail "agent-kubeconfig: docker run lacks $part: $run_line"
+done
+if tc agent-kubeconfig --kubeconfig "$work/missing" </dev/null >"$out" 2>&1; then fail "agent-kubeconfig ran without a kubeconfig"; fi
+expect "agent-kubeconfig needs the cluster"
 rm -rf "$instance/values/secret-stores"
 
 echo "==> the kubeconfig read from Infisical, with the session kept on this machine"

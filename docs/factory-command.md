@@ -369,6 +369,24 @@ These three commands run in the toolbox with `/tmp` (its `HOME`) on a tmpfs, so 
 value stay in memory; the instance repository, the ai-factory clone and the kubeconfig are mounted
 read-only under `/run/technocomplex/`.
 
+### technocomplex agent-kubeconfig
+
+Creates or renews the read-only kubeconfig of the agents that run outside the cluster, for the
+ServiceAccount of [`agent-reader`](agent-reader.md) (turned on in the instance), with the owner's
+own Infisical login and the cluster's kubeconfig:
+
+| Key | Infisical project |
+| --- | --- |
+| `AGENT_KUBECONFIG` | `agents-dev` of the instance's `values/forge-config/tokens.yaml`, as `FORGE_DEV_TOKEN`; the kubeconfig base64-encoded on one line |
+
+Each run creates a new long-lived token, checks the kubeconfig with the cluster (it must list
+pods, and must not read Secrets, exec, create or delete), writes it, then revokes the previous
+token: running it again renews it. A failure before the write keeps the previous token. `--server
+URL` sets the API server's address as the agents reach it; by default, the one of the kubeconfig
+already stored, else the owner's, unless that one is an address of this machine only
+(`127.0.0.1`, `localhost`: a tunnel). It never prints the token. See
+[agents outside the cluster](agent-reader.md#agents-outside-the-cluster).
+
 ### technocomplex rollback
 
 ```sh
@@ -422,6 +440,10 @@ Renovate updates the pinned versions.
   stubbed Infisical CLI and API and a stubbed Cloudflare API: a token refused, one that cannot find
   the zone, or Cloudflare down writes nothing; Enter skips; a good token is checked, then written;
   a second run asks nothing; `--replace`; no value printed. It needs yq.
+- [`test/technocomplex/agent-kubeconfig.sh`](../test/technocomplex/agent-kubeconfig.sh) runs
+  `agent-kubeconfig` against a stubbed cluster and Infisical: a new token at each run, the
+  kubeconfig checked and written base64 on one line, the previous token revoked, failures that
+  keep it, and no token printed nor on a command line. It needs yq.
 - [`test/technocomplex/forge-migrate.sh`](../test/technocomplex/forge-migrate.sh) runs
   `forge migrate` and `scripts/forge/forge-migrate.py` against a fake Forgejo API and a fake GitHub
   API ([`fake-forge-github.py`](../test/technocomplex/fake-forge-github.py)) whose Git repositories

@@ -353,8 +353,9 @@ applications:
 
   # Read-only access of the factory's agents to the cluster (charts/agent-reader,
   # docs/agent-reader.md): the agents' read ClusterRole (get, list and watch on the whole cluster
-  # but Secrets; no exec, no port-forward, no write), a ServiceAccount `agent-reader`, and the
-  # binding, which also takes the agents' own ServiceAccounts (`extraSubjects` of its values).
+  # but Secrets; no exec, no port-forward, no write), a ServiceAccount `agent-reader`, whose token
+  # `technocomplex agent-kubeconfig` creates for the agents outside the cluster, and the binding,
+  # which also takes the agents' own ServiceAccounts (`extraSubjects` of its values).
   # Off by default: an instance turns it on.
   agent-reader:
     enabled: false
