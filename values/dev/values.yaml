@@ -1,0 +1,10 @@
+# Defaults of the dev Application: Dev, the Orca server, in the cluster (charts/dev, docs/dev.md).
+# The instance sets in its dev/values.yaml: the images (repository and tag in its forge's
+# registry), the native clients' pairing address, the host names of its Ingresses and the
+# resources of its agents (docs/dev.md#turn-it-on-in-an-instance).
+
+# Each host listed gets a Let's Encrypt certificate from cert-manager, when the instance runs it
+# (docs/certificates.md); without cert-manager, this annotation does nothing.
+ingress:
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod

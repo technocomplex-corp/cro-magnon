@@ -1,0 +1,10 @@
+# Values an instance must provide to render charts/dev (test/bootstrap/render.sh): placeholders.
+images:
+  runtime:
+    repository: registry.example.com/example-org/orca
+    tag: 0.0.0
+  preview:
+    repository: registry.example.com/example-org/orca-preview
+    tag: 0.0.0
+runtime:
+  pairingAddress: orca.example.com

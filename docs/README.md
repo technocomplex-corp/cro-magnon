@@ -32,5 +32,8 @@ content: documentation specific to one installation lives in the private infra r
 - [Agents' read access to the cluster](agent-reader.md): `agent-reader`, the agents' read-only
   role (no Secrets, no exec, no write), their kubeconfig in Infisical for the agents outside the
   cluster, their own ServiceAccounts for those inside; how to renew and revoke.
+- [Dev in the cluster](dev.md): the `dev` component, Orca with its console and preview proxy on
+  one home volume, its secrets, access through Cloudflare Access, the forge through its Service,
+  its nightly backup and restore; how to turn it on.
 - [Incidents and lessons](incidents.md): where the agents record incidents and what they
   learn, and the rules they follow.

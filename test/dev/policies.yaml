@@ -1,0 +1,21 @@
+# Policy Dev's pod must pass (test/dev/check.sh), applied offline with the Kyverno CLI to the
+# rendered manifests: the namespace `dev` enforces Pod Security `restricted` (apps/values.yaml), so
+# every pod template charts/dev renders must meet that level. Kyverno extends the rule to the pod
+# templates of Deployments. Cluster-side policies stay in policies/.
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: dev-pod-security-restricted
+spec:
+  validationFailureAction: Enforce
+  background: false
+  rules:
+    - name: restricted
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+      validate:
+        podSecurity:
+          level: restricted
+          version: latest

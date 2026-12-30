@@ -1,0 +1,156 @@
+# Defaults of the dev chart: Dev, the factory's builder agent, as the Orca server in the cluster
+# (docs/dev.md). Its release name stays `dev` (the Application's): its backup declaration selects the
+# pod by it, and its restore reads the snapshots of the namespace `dev`. The factory's defaults are in values/dev/values.yaml; the instance sets its own in
+# its dev/values.yaml (images, host names, pairing address, sizes).
+
+# The images, built and published by the factory to the forge's registry (one per part). Their
+# registry is the instance's, so there is no default: the instance sets each repository and tag
+# (the factory release that published them). A digest, when set, pins the image by content too.
+images:
+  # The Orca runtime (`orca-ide serve`), with Claude Code and the console's app.
+  runtime:
+    repository: ""
+    tag: ""
+    digest: ""
+  # The operator console. Empty repository: the runtime's image, which carries it.
+  console:
+    repository: ""
+    tag: ""
+    digest: ""
+  # The preview proxy (Caddy and its Caddyfile).
+  preview:
+    repository: ""
+    tag: ""
+    digest: ""
+  pullPolicy: IfNotPresent
+# Secrets of the forge's registry, when the instance's registry needs a login to pull.
+imagePullSecrets: []
+
+# Orca's home: one volume holding everything Orca owns (projects, worktrees, chats, the agents'
+# memory and tools, Claude Code's login, the git identity). Mounted at the image's home, which its
+# /etc/passwd names: change both together.
+home:
+  path: /srv/orca
+persistence:
+  # The claim, kept when the release is deleted (helm.sh/resource-policy: keep).
+  claimName: dev-home
+  size: 50Gi
+  # Empty: the cluster's default storage class.
+  storageClass: ""
+  accessModes: [ReadWriteOnce]
+  annotations: {}
+
+# The Orca runtime: its port, and the address the native clients (desktop app, Orca Mobile) dial.
+runtime:
+  port: 6768
+  # The address the native clients reach the runtime at (a LAN or VPN address or name, with the
+  # port of the pairing Service below when it is not the runtime's): written into pairing links.
+  # Required: the instance's.
+  pairingAddress: ""
+  # The public https:// address of the browser client, for browser pairing links (a page served
+  # over https cannot open ws://). Empty: https://<ingress.hosts.runtime> when that host is set.
+  publicAddress: ""
+  # Extra flags of `orca-ide serve`, word-split (for example --allow-public, when the clients
+  # reach it from a public address; check the runtime's log for refused connections first).
+  extraArgs: ""
+  # The command that tells the runtime is ready (the image's healthcheck).
+  healthCommand: [/usr/local/bin/orca-healthcheck]
+  resources:
+    requests:
+      cpu: "2"
+      memory: 8Gi
+    limits:
+      memory: 16Gi
+
+# The operator console: pairing links, paired devices, the git SSH key, Claude Code's version.
+# It checks the Cloudflare Access token of every request itself, with the team domain and the
+# audience (AUD) of its Access application from the Secret below; without them it refuses all.
+console:
+  enabled: true
+  port: 8093
+  # The console's command in its image.
+  command: [python3, /opt/orca-console/app.py]
+  # The Secret with `team-domain` (https://<team>.cloudflareaccess.com) and `aud`.
+  accessSecret: dev-console
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+# The preview proxy: whatever listens on `targetPort` in the pod (a dev server an agent runs),
+# through `port`. It does not authenticate: put its host behind Cloudflare Access.
+preview:
+  enabled: true
+  port: 8094
+  targetPort: 8080
+  resources:
+    requests:
+      cpu: 20m
+      memory: 32Mi
+    limits:
+      memory: 256Mi
+
+# The forge, reached through its Service inside the cluster: no external address, no pinned
+# certificate. Orca's forge integration reads the API's address and Dev's token; git authenticates
+# with the same token (a credential helper on `url`), and, with `externalURL`, rewrites the
+# forge's external address to the Service, so that existing remotes keep working.
+forge:
+  enabled: true
+  # Forgejo's HTTP Service (the forgejo Application).
+  url: http://forgejo-http.forgejo.svc.cluster.local:3000
+  # The forge's external address (https://<forge host>), rewritten to `url` for git. Empty: none.
+  externalURL: ""
+  # Dev's forge account (charts/forge-config).
+  username: dev
+  # The Secret with Dev's forge token, key `token`.
+  tokenSecret: dev-forge
+
+# Ingresses of the browser client, the console and the preview, each rendered when its host is
+# set. Put each host behind Cloudflare Access (docs/dev.md#access).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    runtime: ""
+    console: ""
+    preview: ""
+  # A TLS Secret per host, dev-<part>-tls (cert-manager fills it in with its annotation).
+  tls: true
+
+# A second Service for the native clients' pairing address, when they reach the runtime outside
+# the cluster's ingress (a LoadBalancer or NodePort on the LAN or VPN). Only the runtime's port.
+pairingService:
+  enabled: false
+  type: LoadBalancer
+  port: 6768
+  # With the type NodePort: the node port, which the native clients dial (required).
+  nodePort: null
+  annotations: {}
+  loadBalancerSourceRanges: []
+
+# The nightly backup of the home (values/dev/backup.yaml): K8up runs this script in the runtime's
+# container, which prints a tar of the home. Paths left out (GNU tar patterns, relative to the
+# home): caches the agents rebuild. Directories with a CACHEDIR.TAG (Cargo's target/) are left out too.
+# Set in the instance's dev/values.yaml (not its dev/backup.yaml, which only charts/backup reads).
+homeBackup:
+  excludes:
+    - ./.cache
+    - node_modules
+
+# Annotations of the pod (the backup declaration sets K8up's).
+podAnnotations: {}
+
+# More environment of the runtime and the console (for example a Claude Code token or a GitHub
+# token, from a Secret of the instance).
+extraEnv: []
+extraEnvFrom: []
+
+# Chromium's shared memory (Electron).
+shmSize: 1Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

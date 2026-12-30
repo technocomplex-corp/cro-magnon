@@ -1,0 +1,25 @@
+{{- /*
+Orca's home. Kept when the release or the Application is deleted, and never pruned by Argo CD
+(which deploys through `helm template`, so Helm's keep alone does not hold): it holds Dev's work.
+Labelled as the pod: K8up's Schedule selects by those labels (values/dev/backup.yaml).
+*/ -}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Values.persistence.claimName }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "dev.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    {{- with .Values.persistence.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  accessModes: {{- toYaml .Values.persistence.accessModes | nindent 4 }}
+  {{- with .Values.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.persistence.size }}

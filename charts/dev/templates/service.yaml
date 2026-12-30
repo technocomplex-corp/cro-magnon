@@ -1,0 +1,50 @@
+# The runtime, the console and the preview, for the Ingresses.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "dev.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- include "dev.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: runtime
+      port: {{ .Values.runtime.port }}
+      targetPort: runtime
+    {{- if .Values.console.enabled }}
+    - name: console
+      port: {{ .Values.console.port }}
+      targetPort: console
+    {{- end }}
+    {{- if .Values.preview.enabled }}
+    - name: preview
+      port: {{ .Values.preview.port }}
+      targetPort: preview
+    {{- end }}
+{{- if .Values.pairingService.enabled }}
+---
+# The runtime only, for the native clients' pairing address on the LAN or VPN.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-pairing
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "dev.labels" . | nindent 4 }}
+  {{- with .Values.pairingService.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.pairingService.type }}
+  selector: {{- include "dev.selectorLabels" . | nindent 4 }}
+  {{- with .Values.pairingService.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges: {{- toYaml . | nindent 4 }}
+  {{- end }}
+  ports:
+    - name: runtime
+      port: {{ .Values.pairingService.port }}
+      targetPort: runtime
+      {{- if eq .Values.pairingService.type "NodePort" }}
+      nodePort: {{ include "dev.pairingPort" . }}
+      {{- end }}
+{{- end }}
