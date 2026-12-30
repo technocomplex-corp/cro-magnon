@@ -263,9 +263,10 @@ kubeconform_check "$out/agent-reader-subjects.yaml"
 yq -o=json -I=0 '.' "$out/agent-reader-subjects.yaml" > "$out/agent-reader-subjects.json"
 python3 "$root/test/bootstrap/agent_reader_rbac.py" "$out/agent-reader-subjects.json" "$ar_namespace/agent-reader" agents/ops
 rm "$out/agent-reader.json" "$out/agent-reader-subjects.json"
-# No credential: how the agents outside the cluster get one is not decided yet (docs/agent-reader.md).
+# No credential in Git: technocomplex agent-kubeconfig creates the token of the agents outside the
+# cluster (docs/agent-reader.md#agents-outside-the-cluster).
 if yq -e 'select(.kind == "Secret")' "$out/agent-reader.yaml" > /dev/null 2>&1; then
-  echo "FAIL: agent-reader renders a Secret: no token is created for now" >&2
+  echo "FAIL: agent-reader renders a Secret: its token comes from technocomplex agent-kubeconfig" >&2
   exit 1
 fi
 # Only ServiceAccounts, by a valid name and namespace.

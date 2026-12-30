@@ -110,6 +110,14 @@ Commands:
                        asks only these). Writes only what is missing: --replace NAME issues or asks
                        one again (dev, ops, renovate, runner-scaler, MIRROR, READ, RENOVATE_GITHUB).
                        Never prints a value.
+  agent-kubeconfig [--server URL]
+                       Create or renew the read-only kubeconfig of the agents outside the cluster
+                       (agent-reader, turned on in the instance): a new token of its
+                       ServiceAccount, the kubeconfig checked (it lists pods, and can neither read
+                       Secrets nor exec), written base64-encoded to AGENT_KUBECONFIG in the Dev
+                       agent's Infisical project, then the previous token revoked. Run it again to
+                       renew. --server sets the API server's address as the agents reach it
+                       (default: the one already stored, else your kubeconfig's). Never prints it.
   rollback SERVICE [--dry-run | --confirm] [--without-copy] [--timeout SECONDS]
                        Roll a stateful service (forgejo) back to the copy taken before its last
                        upgrade, then to the version it ran: a copy of what it holds now first, Argo
@@ -502,8 +510,9 @@ cmd_install() {
     -- "$tb_env" "$run/ai-factory/technocomplex/scripts/install.sh" "$run/instance" "$run/ai-factory" "$run/scratch"
 }
 
-# The forge's secrets and tokens, and the factory's typed secrets, into Infisical
-# (scripts/forge-secrets.sh, scripts/forge-accounts.sh, scripts/secrets.sh),
+# The forge's secrets and tokens, the factory's typed secrets and the agents' kubeconfig, into
+# Infisical (scripts/forge-secrets.sh, scripts/forge-accounts.sh, scripts/secrets.sh,
+# scripts/agent-kubeconfig.sh),
 # with the owner's own Infisical login, whose session is kept on this machine (toolbox-env.sh).
 # HOME of the image is /tmp, a tmpfs here: every value stays in memory and goes away with the
 # container. The instance, this clone and the kubeconfig are mounted read-only at fixed paths under
@@ -524,6 +533,9 @@ cmd_forge() {
   case $name in
     forge-init | forge-migrate)
       kube_available || fail "cannot read the kubeconfig $kubeconfig: forge ${name#forge-} needs the cluster"
+      toolbox_opts session kube ;;
+    agent-kubeconfig)
+      kube_available || fail "cannot read the kubeconfig $kubeconfig: agent-kubeconfig needs the cluster"
       toolbox_opts session kube ;;
     forge-accounts)
       if kube_available; then
@@ -606,7 +618,7 @@ report() {
 
 cmd_doctor() {
   [ "$#" -eq 0 ] || usage_error "doctor takes no arguments"
-  local docker_cmds="install, status, forge init, forge migrate, forge-secrets, forge-accounts, secrets, rollback, doctor (config and cluster checks), shell, logout"
+  local docker_cmds="install, status, forge init, forge migrate, forge-secrets, forge-accounts, secrets, agent-kubeconfig, rollback, doctor (config and cluster checks), shell, logout"
   local docker_ok=0 image_ok=0 out config_ok=0 repo found
   echo "Command: $cmd_dir/technocomplex"
 
@@ -831,7 +843,7 @@ case ${command:-help} in
   update) cmd_update "$@" ;;
   shell) cmd_shell "$@" ;;
   logout) cmd_logout "$@" ;;
-  forge-secrets | forge-accounts | secrets) cmd_forge "$command" "$@" ;;
+  forge-secrets | forge-accounts | secrets | agent-kubeconfig) cmd_forge "$command" "$@" ;;
   forge)
     case ${1:-} in
       init | secrets | accounts | migrate) name=forge-$1; shift; cmd_forge "$name" "$@" ;;

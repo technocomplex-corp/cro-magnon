@@ -30,7 +30,7 @@ content: documentation specific to one installation lives in the private infra r
   tool, one Cloudflare application per tool; Forgejo's from the factory, how to turn it on, and
   the break-glass of each tool.
 - [Agents' read access to the cluster](agent-reader.md): `agent-reader`, the agents' read-only
-  role (no Secrets, no exec, no write), for the agents inside the cluster through their own
-  ServiceAccounts.
+  role (no Secrets, no exec, no write), their kubeconfig in Infisical for the agents outside the
+  cluster, their own ServiceAccounts for those inside; how to renew and revoke.
 - [Incidents and lessons](incidents.md): where the agents record incidents and what they
   learn, and the rules they follow.
