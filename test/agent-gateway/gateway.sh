@@ -68,8 +68,11 @@ if python3 "$work/fetch_jwks.py" once https://issuer.example.com "$work/wrong-is
   echo "FAIL: the JWKS fetcher accepts a cluster whose issuer is not auth.issuer" >&2
   exit 1
 fi
-grep -q 'set auth.issuer' "$work/fetcher.err" && [[ ! -e "$work/wrong-issuer.json" ]] \
-  || { echo "FAIL: the JWKS fetcher does not explain a wrong issuer, or wrote keys" >&2; cat "$work/fetcher.err" >&2; exit 1; }
+if ! grep -q 'set auth.issuer' "$work/fetcher.err" || [[ -e "$work/wrong-issuer.json" ]]; then
+  echo "FAIL: the JWKS fetcher does not explain a wrong issuer, or wrote keys" >&2
+  cat "$work/fetcher.err" >&2
+  exit 1
+fi
 if JWKS_TOKEN_FILE="$work/api.crt" python3 "$work/fetch_jwks.py" once "$issuer" "$work/no-token.json" 2>/dev/null; then
   echo "FAIL: the JWKS fetcher succeeds without the API server's consent" >&2
   exit 1
