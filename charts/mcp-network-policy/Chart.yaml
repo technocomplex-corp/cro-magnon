@@ -1,0 +1,7 @@
+apiVersion: v2
+name: mcp-network-policy
+description: >-
+  The NetworkPolicy of one of the factory's MCP servers: only the namespaces of its clients (the
+  agent gateway) reach the pods of its namespace.
+type: application
+version: 0.1.0

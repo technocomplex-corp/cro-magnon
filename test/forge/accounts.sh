@@ -4,13 +4,13 @@
 # settings of values/forgejo/values.yaml, then runs test/forge/accounts_test.py against it with the
 # configuration the forge-config chart renders from its default values. Nothing runs on a cluster.
 #
-# Requires: docker, helm, yq (v4), python3, git, curl, openssl.
+# Requires: docker, helm, yq (v4), jq, python3, git, curl, openssl.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 out="$(mktemp -d)"
 name="forge-accounts-test-$$"
-trap 'docker rm -f "$name" > /dev/null 2>&1 || true; rm -rf "$out"' EXIT
+trap 'docker rm -f "$name" "$name-mcp" > /dev/null 2>&1 || true; docker network rm "$name" > /dev/null 2>&1 || true; rm -rf "$out"' EXIT
 
 # The Forgejo version of the package (test/forge/check.sh checks that they agree).
 image="code.forgejo.org/forgejo/forgejo:$(yq '.image.tag' "$root/values/forgejo/values.yaml")"
@@ -51,4 +51,63 @@ docker exec "$name" gitea admin user create --admin --username forge-admin \
 
 echo "==> Permission tests"
 FORGE_URL="$url" FORGEJO_ADMIN_USERNAME=forge-admin FORGEJO_ADMIN_PASSWORD="$admin_password" \
-  python3 "$root/test/forge/accounts_test.py" "$out/config.json"
+  FORGE_MCP_TOKEN_FILE="$out/forge-mcp-token" python3 "$root/test/forge/accounts_test.py" "$out/config.json"
+
+echo "==> The forge's MCP server, with the token of forge-mcp (docs/mcp-servers.md#tests)"
+# The image and arguments that charts/forge-mcp renders, with this Forgejo's URL, on a network
+# shared with it. Requests carry the Host name of its Service, which the server checks.
+# shellcheck source=/dev/null # test/mcp/check.sh lints it
+source "$root/test/mcp/lib.sh"
+mcp_fail() {
+  echo "FAIL: forge-mcp: $*" >&2
+  docker logs "$name-mcp" 2>&1 | tail -20 >&2 || true
+  exit 1
+}
+render_app forge-mcp > "$out/forge-mcp.yaml"
+mcp_image="$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].image' "$out/forge-mcp.yaml")"
+mapfile -t mcp_args < <(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[]' "$out/forge-mcp.yaml" \
+  | sed "s|^--url=.*|--url=http://$name:3000|")
+mcp_port="$(yq -N 'select(.kind == "Service") | .spec.ports[0].port' "$out/forge-mcp.yaml")"
+docker network create "$name" > /dev/null
+docker network connect "$name" "$name"
+# The token through the environment of docker run only, never on a command line.
+FORGEJO_ACCESS_TOKEN="$(cat "$out/forge-mcp-token")" docker run --detach --name "$name-mcp" --network "$name" \
+  --read-only --tmpfs /tmp --user 65532:65532 --env FORGEJO_ACCESS_TOKEN \
+  --publish "127.0.0.1::$mcp_port" "$mcp_image" "${mcp_args[@]}" > /dev/null
+port="$(docker port "$name-mcp" "$mcp_port/tcp" | head -1 | sed 's/.*://')"
+mcp_url="http://127.0.0.1:$port/mcp"
+export MCP_HOST="forge-mcp.forge-mcp.svc:$mcp_port"
+for _ in $(seq 30); do
+  session="$(mcp_session "$mcp_url" 2> /dev/null)" && break
+  sleep 1
+done
+[[ -n "${session:-}" ]] || mcp_fail "no MCP session"
+org="$(jq -r '.organization.name' "$out/config.json")"
+account="$(jq -r '.accounts["forge-mcp"].username' "$out/config.json")"
+call() { # TOOL ARGUMENTS: the tool's result object
+  mcp "$mcp_url" tools/call "{\"name\":\"$1\",\"arguments\":$2}" "$session" | jq -c '.result // .error'
+}
+tools="$(mcp "$mcp_url" tools/list '{}' "$session" | jq -r '.result.tools[].name')"
+echo "    $(wc -l <<<"$tools") tools"
+for tool in get_my_user_info list_repo_issues get_pull_request_diff get_action_job_logs; do
+  grep -qx "$tool" <<<"$tools" || mcp_fail "no tool $tool"
+done
+answer="$(call get_my_user_info '{}')"
+login="$(jq -r '.content[0].text | fromjson | .Result.login' <<<"$answer" 2> /dev/null || true)"
+[[ "$login" == "$account" ]] || mcp_fail "get_my_user_info is not the account $account: $answer"
+answer="$(call list_repo_issues "{\"owner\":\"$org\",\"repo\":\"app\"}")"
+[[ "$(jq -r '.isError // false' <<<"$answer")" == false ]] || mcp_fail "list_repo_issues failed: $answer"
+answer="$(call create_issue "{\"owner\":\"$org\",\"repo\":\"app\",\"title\":\"written through the MCP server\"}")"
+[[ "$(jq -r '.isError // false' <<<"$answer")" == true || "$(jq -r '.code // ""' <<<"$answer")" != "" ]] \
+  || mcp_fail "create_issue was not refused: $answer"
+echo "    reads as $account, writes refused"
+# A caller's own Authorization header goes to Forgejo instead of the server's token.
+# The server answers 401 to such a call, or an error.
+answer="$(MCP_AUTHORIZATION="token 0000000000000000000000000000000000000000" call get_my_user_info '{}' 2> /dev/null || true)"
+[[ "$answer" != *"$account"* ]] || mcp_fail "a caller's bad token still acts as $account: $answer"
+# Another Host name is refused (DNS rebinding protection).
+status="$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' "$mcp_url" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}')"
+[[ "$status" == 403 ]] || mcp_fail "a request for another Host name answers $status, expected 403"
+echo "OK: the forge's MCP server reads with its account's token and writes nothing"

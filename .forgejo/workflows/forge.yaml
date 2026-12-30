@@ -14,6 +14,10 @@ on:
       - charts/buildkit/**
       - charts/forgejo-runner/**
       - charts/forge-config/**
+      # The forge's MCP server, run against the throwaway Forgejo of the accounts' tests.
+      - charts/forge-mcp/**
+      - values/forge-mcp/**
+      - test/mcp/lib.sh
       - values/forgejo/**
       - values/forgejo-runner/**
       - values/buildkit/**
@@ -39,6 +43,10 @@ on:
       - charts/buildkit/**
       - charts/forgejo-runner/**
       - charts/forge-config/**
+      # The forge's MCP server, run against the throwaway Forgejo of the accounts' tests.
+      - charts/forge-mcp/**
+      - values/forge-mcp/**
+      - test/mcp/lib.sh
       - values/forgejo/**
       - values/forgejo-runner/**
       - values/buildkit/**
@@ -111,7 +119,7 @@ jobs:
       - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: scripts/ci/runner-tools.sh helm
+      - run: scripts/ci/runner-tools.sh helm jq
       - name: Permission tests against a throwaway Forgejo
         run: test/forge/accounts.sh
 

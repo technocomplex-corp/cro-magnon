@@ -1,0 +1,83 @@
+{{- if not (regexMatch "^https?://[^\\s/]+(/.*)?$" (toString .Values.forgejo.url)) }}
+{{- fail "forgejo.url: an http:// or https:// URL" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "forge-mcp.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {{- include "forge-mcp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "forge-mcp.labels" . | nindent 8 }}
+    spec:
+      # It calls Forgejo only: no Kubernetes API token.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        # The image's user.
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: forge-mcp
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --transport=http
+            - --host=0.0.0.0
+            - --http-port={{ .Values.port }}
+            - --url={{ .Values.forgejo.url }}
+            - --allowed-hosts={{ include "forge-mcp.allowedHosts" . }}
+            # A request with no Authorization header uses the server's own token: the agent
+            # gateway calls it without one, and only the gateway's namespace reaches it
+            # (NetworkPolicy, docs/mcp-servers.md). A request with a header sends that header to
+            # Forgejo instead, so a caller's own credential never gets more than it already has.
+            - --allow-operator-token-fallback
+          env:
+            - name: FORGEJO_ACCESS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.tokenSecret.name }}
+                  key: {{ .Values.tokenSecret.key }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.port }}
+          # No health endpoint: the port answers once Forgejo was reached at start.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+            failureThreshold: 4
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            # HOME of the image.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

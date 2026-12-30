@@ -1,0 +1,52 @@
+# Defaults of the kubernetes-mcp-server chart (containers/kubernetes-mcp-server): the agents' MCP
+# server for Kubernetes, read-only, reachable only from the agent gateway through its Service (no
+# Ingress, NetworkPolicy of charts/mcp-network-policy). See docs/mcp-servers.md#kubernetes.
+fullnameOverride: kubernetes-mcp
+
+# Its own ServiceAccount, bound below to agent-reader's ClusterRole: what the agents may read
+# (docs/agent-reader.md), no Secrets, no exec, no write. The agents never hold its token.
+serviceAccount:
+  create: true
+  automountToken: true
+rbac:
+  create: true
+  extraClusterRoleBindings:
+    - name: agent-reader
+      roleRef:
+        kind: ClusterRole
+        name: agent-reader
+        external: true
+
+# Inside the cluster only.
+ingress:
+  enabled: false
+
+# Streamable HTTP at http://kubernetes-mcp.kubernetes-mcp.svc:8080/mcp (health: /healthz).
+service:
+  port: 8080
+
+resources:
+  requests: {cpu: 10m, memory: 64Mi}
+  limits: {memory: 256Mi}
+
+# The server's configuration (config.toml), see the project's docs/configuration.md. RBAC is the
+# access control; these settings only keep the tools the agents see to what that role allows.
+config:
+  port: "{{ .Values.service.port }}"
+  # Always its own ServiceAccount: a caller's Authorization header is never sent to the API server.
+  cluster_auth_mode: kubeconfig
+  cluster_provider_strategy: in-cluster
+  # Only the tools annotated read-only, of the `core` toolset: not `config`, which shows the
+  # server's own kubeconfig, nor `helm`, whose releases are Secrets.
+  read_only: true
+  toolsets: [core]
+  # Tools the role cannot serve: the node proxy (nodes_log, nodes_stats_summary) and OpenShift's
+  # projects.
+  disabled_tools: [nodes_log, nodes_stats_summary, projects_list]
+  # No Secret, even if a role allowed it one day.
+  denied_resources:
+    - group: ""
+      version: v1
+      kind: Secret
+  # No list-changed notifications: each call stands alone.
+  stateless: true

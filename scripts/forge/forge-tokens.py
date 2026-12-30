@@ -8,7 +8,7 @@ instance's own command runs it with the owner's login to the store (docs/forge.m
 
 Usage: forge-tokens.py --url URL --out DIR ROLE[=USERNAME]...
 
-  ROLE      dev, ops, renovate, release or argocd (the keys of the chart's `accounts`);
+  ROLE      dev, ops, renovate, release, argocd or forge-mcp (the keys of the chart's `accounts`);
             USERNAME defaults to ROLE, as in the chart's defaults. Or runner-scaler: the token
             KEDA reads the organization's CI queue with, which only an organization owner or an
             admin may read, so it is the local admin's own (no USERNAME), named runner-scaler,
@@ -44,6 +44,8 @@ SCOPES = {
     "renovate": ["write:repository", "write:issue", "read:user", "read:organization"],
     "release": ["write:repository", "write:package", "read:user"],
     "argocd": ["read:repository"],
+    # The forge's MCP server (docs/mcp-servers.md): reads only, whatever tool an agent calls.
+    "forge-mcp": ["read:repository", "read:issue", "read:user"],
     # GET /orgs/{org}/actions/runners/jobs (KEDA's forgejo-runner scaler): read:organization, from
     # an owner of the organization or an admin (docs/forge.md#tokens).
     "runner-scaler": ["read:organization"],

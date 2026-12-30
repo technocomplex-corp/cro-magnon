@@ -102,7 +102,7 @@ echo "==> Resources finalizer (pruneOnDisable)"
 # Exactly these Applications prune their resources when turned off: stateless or job-only
 # components (docs/values-contract.md#turn-a-component-off). Changing the list in apps/values.yaml
 # means changing it here too, on purpose.
-expected_prune="agent-reader buildkit factory-monitoring forge-config forgejo-runner grafana-mcp renovate traefik-default-certificate"
+expected_prune="agent-reader buildkit factory-monitoring forge-config forge-mcp forgejo-runner grafana-mcp kubernetes-mcp renovate traefik-default-certificate"
 finalizer=resources-finalizer.argocd.argoproj.io
 with_finalizer() {
   yq -N "select(.kind == \"Application\") | select((.metadata.finalizers // []) | contains([\"$finalizer\"])) | .metadata.name" "$1" \
@@ -221,11 +221,11 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   # cluster shares: only namespaced kinds that keep no state. No volume claim, no CRD (deleting one
   # deletes every resource of its kind), no Namespace, nothing cluster-scoped. A StatefulSet only
   # when its volumes are a cache it deletes with itself (the forge runner's warm runners). A new
-  # kind is added here only after checking it fits that rule. One exception, agent-reader's: its
-  # ClusterRole and ClusterRoleBinding, which nothing else uses; deleting them is how turning it off
-  # revokes the agents' access.
+  # kind is added here only after checking it fits that rule. Two exceptions: agent-reader's
+  # ClusterRole and ClusterRoleBinding, and kubernetes-mcp's binding to that role, which nothing
+  # else uses; deleting them is how turning it off revokes the access.
   if [[ "$(yq '.pruneOnDisable == true' <<<"$app")" == "true" ]]; then
-    stateful="$(NAME=$name yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "ResourceQuota", "Role", "RoleBinding", "ScaledJob", "ScaledObject", "Service", "ServiceAccount", "TLSStore", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | select(.kind != "StatefulSet" or .spec.persistentVolumeClaimRetentionPolicy.whenDeleted != "Delete") | select(strenv(NAME) != "agent-reader" or (.kind != "ClusterRole" and .kind != "ClusterRoleBinding") or .metadata.name != "agent-reader") | .kind + "/" + .metadata.name' "$out/$name.yaml")"
+    stateful="$(NAME=$name yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "ResourceQuota", "Role", "RoleBinding", "ScaledJob", "ScaledObject", "Service", "ServiceAccount", "TLSStore", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | select(.kind != "StatefulSet" or .spec.persistentVolumeClaimRetentionPolicy.whenDeleted != "Delete") | select(strenv(NAME) != "agent-reader" or (.kind != "ClusterRole" and .kind != "ClusterRoleBinding") or .metadata.name != "agent-reader") | select(strenv(NAME) != "kubernetes-mcp" or .kind != "ClusterRoleBinding" or .metadata.name != "kubernetes-mcp-agent-reader") | .kind + "/" + .metadata.name' "$out/$name.yaml")"
     [[ -z "$stateful" ]] \
       || { echo "FAIL: $name has pruneOnDisable but renders kinds outside the allowed list:" $stateful >&2; exit 1; }
   fi
@@ -278,6 +278,84 @@ for bad in 'extraSubjects[0].name=ops' 'extraSubjects[0].namespace=agents' \
     exit 1
   fi
 done
+
+echo "==> MCP servers"
+# docs/mcp-servers.md: each server off by default, alone in its namespace at Pod Security
+# restricted, with the NetworkPolicy that lets only the agent gateway's namespace in.
+mcp_apps="$(yq '.applications | to_entries | .[] | select(.value.mcpServer == true) | .key' "$root/apps/values.yaml" | xargs)"
+[[ "$mcp_apps" == "kubernetes-mcp forge-mcp" ]] \
+  || { echo "FAIL: applications marked mcpServer: '$mcp_apps', expected 'kubernetes-mcp forge-mcp'" >&2; exit 1; }
+for name in $mcp_apps grafana-mcp; do
+  [[ "$(yq ".applications.\"$name\".enabled" "$root/apps/values.yaml")" == "false" ]] \
+    || { echo "FAIL: $name must be off by default" >&2; exit 1; }
+done
+for name in $mcp_apps; do
+  [[ "$(yq ".applications.\"$name\".namespaceLabels.\"pod-security.kubernetes.io/enforce\"" "$root/apps/values.yaml")" == "restricted" ]] \
+    || { echo "FAIL: $name's namespace does not enforce Pod Security restricted" >&2; exit 1; }
+  policy="$(yq -N "select(.metadata.name == \"$name\") | .spec.sources[] | select(.path == \"charts/mcp-network-policy\") | .helm.parameters[] | .name + \"=\" + .value" "$out/apps-all.yaml" | xargs)"
+  [[ "$policy" == "clientNamespaces[0]=agent-gateway" ]] \
+    || { echo "FAIL: $name: its NetworkPolicy source lets in '$policy', expected the agent gateway's namespace" >&2; exit 1; }
+done
+# The NetworkPolicy: the client namespaces only, and nobody without one (an empty `from` would let
+# every source in).
+helm lint --strict "$root/charts/mcp-network-policy" > /dev/null
+helm template x "$root/charts/mcp-network-policy" --namespace forge-mcp \
+  --set 'clientNamespaces[0]=agent-gateway' > "$out/mcp-network-policy.yaml"
+helm template x "$root/charts/mcp-network-policy" --namespace forge-mcp > "$out/mcp-network-policy-none.yaml"
+kubeconform_check "$out/mcp-network-policy.yaml" "$out/mcp-network-policy-none.yaml"
+[[ "$(yq -o=json -I=0 '.spec' "$out/mcp-network-policy.yaml")" == \
+   '{"podSelector":{},"policyTypes":["Ingress"],"ingress":[{"from":[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"agent-gateway"}}}]}]}' ]] \
+  || { echo "FAIL: the MCP servers' NetworkPolicy does not let in the client namespace only" >&2; exit 1; }
+[[ "$(yq -o=json -I=0 '.spec.ingress' "$out/mcp-network-policy-none.yaml")" == "[]" ]] \
+  || { echo "FAIL: with no client namespace, the MCP servers' NetworkPolicy lets something in" >&2; exit 1; }
+if helm template x "$root/charts/mcp-network-policy" --set 'clientNamespaces[0]=Not_a_namespace' > /dev/null 2>&1; then
+  echo "FAIL: charts/mcp-network-policy accepts a namespace that is not a name" >&2
+  exit 1
+fi
+# A server alone in its namespace; kubernetes-mcp only with agent-reader, whose role it binds.
+if helm template root "$root/apps" --namespace argocd --set applications.forge-mcp.enabled=true \
+  --set applications.forge-mcp.namespace=monitoring > /dev/null 2>&1; then
+  echo "FAIL: an MCP server renders in a namespace it shares" >&2
+  exit 1
+fi
+if helm template root "$root/apps" --namespace argocd --set applications.kubernetes-mcp.enabled=true > /dev/null 2>&1; then
+  echo "FAIL: kubernetes-mcp renders without agent-reader" >&2
+  exit 1
+fi
+# kubernetes-mcp reads with its own ServiceAccount and agent-reader's role, nothing more: the same
+# offline `kubectl auth can-i` as agent-reader's, on its binding and that role. No other role, no
+# Ingress, and the read-only tools only.
+km_namespace="$(yq '.applications."kubernetes-mcp".namespace' "$root/apps/values.yaml")"
+[[ "$(yq -N 'select(.kind == "ClusterRole" or .kind == "Role" or .kind == "RoleBinding" or .kind == "Ingress" or .kind == "HTTPRoute" or .kind == "Secret") | .kind' "$out/kubernetes-mcp.yaml" | xargs)" == "" ]] \
+  || { echo "FAIL: kubernetes-mcp renders a role, an Ingress, a route or a Secret of its own" >&2; exit 1; }
+[[ "$(yq -N 'select(.kind == "ClusterRoleBinding") | .roleRef.name' "$out/kubernetes-mcp.yaml" | xargs)" == "agent-reader" ]] \
+  || { echo "FAIL: kubernetes-mcp is not bound to agent-reader's role alone" >&2; exit 1; }
+cat "$out/agent-reader.yaml" <(echo ---) <(yq 'select(.kind == "ClusterRoleBinding")' "$out/kubernetes-mcp.yaml") \
+  | yq -o=json -I=0 '.' > "$out/kubernetes-mcp-rbac.json"
+python3 "$root/test/bootstrap/agent_reader_rbac.py" "$out/kubernetes-mcp-rbac.json" "$km_namespace/kubernetes-mcp"
+rm "$out/kubernetes-mcp-rbac.json"
+yq 'select(.kind == "ConfigMap") | .data["config.toml"]' "$out/kubernetes-mcp.yaml" > "$out/kubernetes-mcp.toml"
+for line in 'read_only = true' 'toolsets = ["core"]' 'cluster_auth_mode = "kubeconfig"' 'cluster_provider_strategy = "in-cluster"'; do
+  grep -qxF "$line" "$out/kubernetes-mcp.toml" \
+    || { echo "FAIL: kubernetes-mcp's configuration lacks: $line" >&2; exit 1; }
+done
+rm "$out/kubernetes-mcp.toml"
+# forge-mcp: no Kubernetes token in its pod, its forge token from its Secret only, and the Host
+# names of its Service.
+[[ "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.automountServiceAccountToken' "$out/forge-mcp.yaml")" == "false" ]] \
+  || { echo "FAIL: forge-mcp mounts a Kubernetes token" >&2; exit 1; }
+[[ "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "FORGEJO_ACCESS_TOKEN") | .valueFrom.secretKeyRef.name' "$out/forge-mcp.yaml")" == "forge-mcp" ]] \
+  || { echo "FAIL: forge-mcp does not read its token from the Secret forge-mcp" >&2; exit 1; }
+if grep -q -e '--token' "$out/forge-mcp.yaml"; then
+  echo "FAIL: forge-mcp passes a token on its command line" >&2
+  exit 1
+fi
+grep -qF -- '--allowed-hosts=forge-mcp,forge-mcp:8080,forge-mcp.forge-mcp,' "$out/forge-mcp.yaml" \
+  || { echo "FAIL: forge-mcp does not answer to its Service's names" >&2; exit 1; }
+if helm template x "$root/charts/forge-mcp" --set 'extraAllowedHosts[0]=a b' > /dev/null 2>&1; then
+  echo "FAIL: charts/forge-mcp accepts a Host name with a space" >&2
+  exit 1
+fi
 
 echo "==> Single sign-on of Forgejo"
 # Forgejo's init container adds the authentication source from forgejo-oidc, with the discovery

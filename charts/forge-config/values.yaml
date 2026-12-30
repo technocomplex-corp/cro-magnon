@@ -127,6 +127,22 @@ accounts:
       permission: read
       units:
         repo.code: read
+  # The forge's MCP server (charts/forge-mcp, docs/mcp-servers.md): the agents read the forge
+  # through it, so its account reads only, on every repository, new ones on creation. Writing
+  # through it (an issue, a comment) is a change of these rights and of its token's scopes.
+  forge-mcp:
+    username: forge-mcp
+    fullName: Forge MCP server
+    repositories: ["*"]
+    team:
+      permission: read
+      units:
+        repo.code: read
+        repo.issues: read
+        repo.pulls: read
+        repo.releases: read
+        repo.wiki: read
+        repo.actions: read
 
 # No successful run for this long raises ForgeConfigNotApplied (needs the VictoriaMetrics
 # operator).

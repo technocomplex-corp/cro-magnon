@@ -35,5 +35,8 @@ content: documentation specific to one installation lives in the private infra r
 - [Dev in the cluster](dev.md): the `dev` component, Orca with its console and preview proxy on
   one home volume, its secrets, access through Cloudflare Access, the forge through its Service,
   its nightly backup and restore; how to turn it on.
+- [The agents' MCP servers](mcp-servers.md): the MCP servers behind the agent gateway,
+  Kubernetes (read-only, with agent-reader's role), Grafana and the forge (read-only, with its own
+  account); each holds its own access, the agents none; their tools, how to turn them on.
 - [Incidents and lessons](incidents.md): where the agents record incidents and what they
   learn, and the rules they follow.

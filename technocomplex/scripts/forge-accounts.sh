@@ -15,13 +15,13 @@
 #   --runner-scaler-only
 #                   only the runner scaler's token, which needs no account of forge-config
 #                   (technocomplex forge init runs it so, before it waits for the runner)
-#   --replace NAME  dev, ops, renovate or runner-scaler: issue that forge token again (the previous one stops
+#   --replace NAME  dev, ops, renovate, forge-mcp or runner-scaler: issue that forge token again (the previous one stops
 #                   working at once); MIRROR, READ or RENOVATE_GITHUB: type that GitHub token
 #                   again. Without it, a key that exists is never overwritten.
 #
 # What it writes, each key only when missing (or replaced):
 #   issued  FORGE_DEV_TOKEN (Infisical project agents-dev), FORGE_OPS_TOKEN (agents-ops) and
-#           RENOVATE_FORGE_TOKEN (platform): the tokens of the forge accounts that ai-factory's
+#           RENOVATE_FORGE_TOKEN and FORGE_MCP_TOKEN (platform): the tokens of the forge accounts that ai-factory's
 #           forge-config creates; FORGEJO_RUNNER_SCALER_TOKEN (platform): the forge admin's own
 #           read:organization token, with which KEDA reads the CI queue. All issued by ai-factory's scripts/forge/forge-tokens.py (in
 #           FACTORY_CLONE, the same version as this script) with the scopes of each role, through Forgejo's API
@@ -73,6 +73,7 @@ forge_tokens=(
   "dev FORGE_DEV_TOKEN agents-dev"
   "ops FORGE_OPS_TOKEN agents-ops"
   "renovate RENOVATE_FORGE_TOKEN platform"
+  "forge-mcp FORGE_MCP_TOKEN platform"
   "runner-scaler FORGEJO_RUNNER_SCALER_TOKEN platform"
 )
 github_keys=(FORGE_MIRROR_GITHUB_TOKEN FORGE_GITHUB_READ_TOKEN RENOVATE_GITHUB_COM_TOKEN)
@@ -86,8 +87,8 @@ while [ "$#" -gt 0 ]; do
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then fail "$1 needs a value
 $usage"; fi
       case $2 in
-        dev | ops | renovate | runner-scaler | MIRROR | READ | RENOVATE_GITHUB) replace+=("$2") ;;
-        *) fail "--replace takes dev, ops, renovate, runner-scaler, MIRROR, READ or RENOVATE_GITHUB" ;;
+        dev | ops | renovate | forge-mcp | runner-scaler | MIRROR | READ | RENOVATE_GITHUB) replace+=("$2") ;;
+        *) fail "--replace takes dev, ops, renovate, forge-mcp, runner-scaler, MIRROR, READ or RENOVATE_GITHUB" ;;
       esac
       shift 2 ;;
     *) fail "$usage" ;;

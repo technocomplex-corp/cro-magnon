@@ -1,0 +1,32 @@
+{{- range .Values.clientNamespaces }}
+{{- if not (regexMatch "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" (toString .)) }}
+{{- fail (printf "clientNamespaces: %v is not a namespace name" .) }}
+{{- end }}
+{{- end }}
+# Only the clients' namespaces reach the MCP server, where the network plugin enforces
+# NetworkPolicies: the server acts with its own credential for any caller that reaches it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-clients
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: mcp-network-policy
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  # Every pod of the namespace: the MCP server runs alone in it.
+  podSelector: {}
+  policyTypes: [Ingress]
+  # No client namespace: no ingress at all (an empty `from` would allow every source).
+  {{- if .Values.clientNamespaces }}
+  ingress:
+    - from:
+        {{- range .Values.clientNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}

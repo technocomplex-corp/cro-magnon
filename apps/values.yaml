@@ -50,6 +50,14 @@ sso:
 backup:
   store: platform
 
+# The factory's MCP servers for the agents (docs/mcp-servers.md): each application marked
+# `mcpServer: true` runs alone in its namespace and gets one more source, charts/mcp-network-policy,
+# whose NetworkPolicy lets only the pods of `clientNamespaces` reach it: the server acts with its own
+# credential for whoever reaches it, so only the agent gateway may. Empty: no client at all.
+mcpServers:
+  clientNamespaces:
+    - agent-gateway
+
 # pruneOnDisable (per application, default false): adds Argo CD's resources finalizer to the
 # Application, so that turning it off (`enabled: false`), which deletes the Application, also
 # deletes what it deployed. Without it, the resources keep running and the owner deletes them by
@@ -69,6 +77,8 @@ backup:
 # renders its Schedule, the PodConfig of its jobs and, with External Secrets, the ExternalSecret
 # of its repository from the same file. It needs the `k8up` Application. The common alerts of
 # factory-monitoring cover every service that turns it on.
+#
+# mcpServer (per application, default false): an MCP server of the agents, see `mcpServers` above.
 #
 # One entry per component. The key is the Application name; it is also the directory of
 # the component's default values in this repository (`values/<name>/values.yaml`) and in
@@ -248,7 +258,7 @@ applications:
     chart:
       repoURL: https://grafana-community.github.io/helm-charts
       name: grafana-mcp
-      version: 0.47.0
+      version: 0.48.0
 
   # The factory's own dashboards, and the scrape targets they need, on top of the monitoring
   # stack (see docs/dashboards.md). After it: its VMPodScrape is a custom resource of the
@@ -382,6 +392,46 @@ applications:
     namespaceLabels:
       pod-security.kubernetes.io/enforce: restricted
     path: charts/dev
+
+  # The agents' MCP servers beyond Grafana's (docs/mcp-servers.md), each off by default, each in its
+  # own namespace at Pod Security `restricted`, reachable only from the agent gateway's namespace
+  # (`mcpServers` above). Each holds its own access; the agents never do.
+  #
+  # Kubernetes, read-only: containers/kubernetes-mcp-server, with its own ServiceAccount bound to
+  # agent-reader's ClusterRole (no Secrets, no exec, no write), and only its read-only tools. Needs
+  # `agent-reader`, which holds that role.
+  kubernetes-mcp:
+    enabled: false
+    # No data: a Deployment, its Service, ConfigMap and ServiceAccount, and the binding, whose
+    # deletion revokes its access.
+    pruneOnDisable: true
+    mcpServer: true
+    # After agent-reader, whose ClusterRole it binds.
+    syncWave: 5
+    namespace: kubernetes-mcp
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    chart:
+      # OCI registry: no scheme, as Argo CD expects.
+      repoURL: ghcr.io/containers/charts
+      name: kubernetes-mcp-server
+      version: 0.2.0
+
+  # The forge, read-only: forgejo-mcp (charts/forge-mcp), with the token of its own forge account
+  # `forge-mcp` (forge-config), which only reads. Needs the forge's accounts and that token in the
+  # secret store (docs/mcp-servers.md#forge).
+  forge-mcp:
+    enabled: false
+    # Stateless: a Deployment and its Service; its Secret comes back from the store.
+    pruneOnDisable: true
+    externalSecrets: true
+    mcpServer: true
+    # After Forgejo, which it calls, and forge-config, which creates its account.
+    syncWave: 5
+    namespace: forge-mcp
+    namespaceLabels:
+      pod-security.kubernetes.io/enforce: restricted
+    path: charts/forge-mcp
 
   # Self-hosted Renovate on the forge's repositories, as a CronJob (docs/renovate.md). Off until
   # its forge account and token exist (step 8 of the migration).

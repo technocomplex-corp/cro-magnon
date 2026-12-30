@@ -1,0 +1,36 @@
+# Defaults of the forge-mcp chart (docs/mcp-servers.md#forge): the forge's MCP server,
+# forgejo-mcp, for the agents behind the agent gateway. It calls Forgejo's API with the token of
+# its own forge account, `forge-mcp` (charts/forge-config), whose team and token scopes only
+# read; the agents never hold that token.
+
+image:
+  # Published by the project on its own forge, signed with cosign; single-arch (linux/amd64).
+  repository: git.b4mad.industries/agentic-forges/forgejo-mcp
+  tag: v3.7.1
+  pullPolicy: IfNotPresent
+
+# Forgejo's API, inside the cluster (values/forgejo/values.yaml).
+forgejo:
+  url: http://forgejo-http.forgejo.svc:3000
+
+# The Secret with the token of the account `forge-mcp`, from the secret store
+# (values/forge-mcp/external-secrets.yaml, FORGE_MCP_TOKEN) or provided by the instance.
+tokenSecret:
+  name: forge-mcp
+  key: token
+
+# Streamable HTTP, at http://<release>.<namespace>.svc:<port>/mcp.
+port: 8080
+
+# The server answers only these Host names (DNS rebinding protection): the Service's names, with
+# and without the port, are always allowed; add the names a proxy in front of it uses, if any.
+clusterDomain: cluster.local
+extraAllowedHosts: []
+
+resources:
+  requests: {cpu: 10m, memory: 32Mi}
+  limits: {memory: 256Mi}
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
