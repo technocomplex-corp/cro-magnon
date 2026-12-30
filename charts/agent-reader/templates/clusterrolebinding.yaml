@@ -1,0 +1,38 @@
+{{- /*
+The agents' read role, bound to this chart's ServiceAccount and to the ServiceAccounts of the
+agents that run inside the cluster (`extraSubjects`).
+*/ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "agent-reader.name" . }}
+  labels:
+    {{- include "agent-reader.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "agent-reader.name" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "agent-reader.name" . }}
+    namespace: {{ .Release.Namespace }}
+  {{- range $i, $subject := .Values.extraSubjects }}
+  {{- if not (kindIs "map" $subject) }}
+  {{- fail (printf "extraSubjects[%d]: a map with the name and namespace of a ServiceAccount" $i) }}
+  {{- end }}
+  {{- range $key, $_ := $subject }}
+  {{- if not (has $key (list "name" "namespace")) }}
+  {{- fail (printf "extraSubjects[%d]: unknown key %s (only ServiceAccounts, by name and namespace)" $i $key) }}
+  {{- end }}
+  {{- end }}
+  {{- $dns := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" }}
+  {{- if not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" (toString $subject.name)) }}
+  {{- fail (printf "extraSubjects[%d].name: the name of a ServiceAccount" $i) }}
+  {{- end }}
+  {{- if not (regexMatch $dns (toString $subject.namespace)) }}
+  {{- fail (printf "extraSubjects[%d].namespace: the namespace of the ServiceAccount" $i) }}
+  {{- end }}
+  - kind: ServiceAccount
+    name: {{ $subject.name }}
+    namespace: {{ $subject.namespace }}
+  {{- end }}

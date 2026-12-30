@@ -1,0 +1,10 @@
+# Read-only access of the factory's agents to the cluster (docs/agent-reader.md). What the role
+# grants is fixed in templates/clusterrole.yaml, not in the values: test/bootstrap/render.sh
+# checks it on the rendered manifests.
+
+# Agents running inside the cluster (Ops, for example) get the same role through their own
+# ServiceAccount, bound here, with no token copy. One entry per ServiceAccount:
+#   extraSubjects:
+#     - name: ops
+#       namespace: agents
+extraSubjects: []

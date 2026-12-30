@@ -351,6 +351,22 @@ applications:
     namespace: forgejo
     path: charts/forge-config
 
+  # Read-only access of the factory's agents to the cluster (charts/agent-reader,
+  # docs/agent-reader.md): the agents' read ClusterRole (get, list and watch on the whole cluster
+  # but Secrets; no exec, no port-forward, no write), a ServiceAccount `agent-reader`, and the
+  # binding, which also takes the agents' own ServiceAccounts (`extraSubjects` of its values).
+  # Off by default: an instance turns it on.
+  agent-reader:
+    enabled: false
+    # No data: turning it off deletes the role and its binding, which revokes the access.
+    pruneOnDisable: true
+    syncWave: 0
+    namespace: agent-reader
+    namespaceLabels:
+      # No pod runs in it.
+      pod-security.kubernetes.io/enforce: restricted
+    path: charts/agent-reader
+
   # Self-hosted Renovate on the forge's repositories, as a CronJob (docs/renovate.md). Off until
   # its forge account and token exist (step 8 of the migration).
   renovate:
