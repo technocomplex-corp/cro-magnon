@@ -4,16 +4,15 @@
 
 # agentgateway, pinned. Bump the tag together with the AGENTGATEWAY_VERSION and its checksum in
 # .forgejo/workflows/agent-gateway.yaml, which test/agent-gateway/gateway.sh checks
-# (docs/agent-gateway.md#version).
-# The chart refuses a release below minimumVersion, the release that fixed the last known MCP
+# (docs/agent-gateway.md#version). The chart refuses another repository, and a release below its
+# minimum version (templates/_helpers.tpl), the release that fixed the last known MCP
 # authorization advisories.
 image:
   repository: ghcr.io/agentgateway/agentgateway
   tag: v1.8.1
-minimumVersion: 1.8.0
 
 # The image of the JWKS fetcher (files/fetch_jwks.py): Python's standard library only, the same
-# image as charts/forge-config.
+# image as charts/forge-config. The chart refuses another repository.
 jwksFetcher:
   image:
     repository: docker.io/library/python
@@ -27,14 +26,14 @@ jwksFetcher:
 # Port of the gateway's Service and listener. The agents use http://agent-gateway.<namespace>.svc:<port>/mcp.
 port: 8080
 
-# Agent identity: a projected ServiceAccount token, bound to the audience below, checked as a JWT
-# against the cluster's issuer and its signing keys. A token with another audience (the default
-# token of a pod, for example) is refused.
+# Agent identity: a projected ServiceAccount token, bound to the audience `agent-gateway` (fixed by
+# the chart), checked as a JWT against the cluster's issuer and its signing keys, which the JWKS
+# fetcher always reads from the cluster. A token with another audience (the default token of a
+# pod, for example) is refused.
 auth:
   # The cluster's service account issuer: `kubectl get --raw /.well-known/openid-configuration`
   # shows it (`issuer`). The JWKS fetcher refuses to start when the cluster's differs.
   issuer: https://kubernetes.default.svc.cluster.local
-  audience: agent-gateway
 
 # The MCP servers behind the gateway, by name: each one a Service of the cluster speaking MCP over
 # streamable HTTP. The name prefixes the server's tools (`<name>_<tool>`) and names it in the
@@ -46,13 +45,14 @@ auth:
 #     # enabled: false keeps an entry but drops it from the gateway.
 backends: {}
 
-# The access rules: which agent (its ServiceAccount) may see and call which tools of which backend.
-# Deny by default: with no rule, no agent sees any tool. Kept in the instance's own access.yaml,
-# which only the owner can change (docs/agent-gateway.md#access-rules); a list, so that the file
-# replaces every rule set elsewhere.
+# The access rules: which agent (its ServiceAccount) may see and call which tools of which backend,
+# at which URL. Deny by default: with no rule, no agent sees any tool. Read from the instance's own
+# access.yaml only, which only the owner can change (docs/agent-gateway.md#access-rules). A rule is
+# active only while `backends` has its backend, enabled, at the URL it names.
 #   access:
 #     - serviceAccount: {namespace: agents, name: ops}
 #       backend: grafana
+#       url: http://grafana-mcp.monitoring.svc:8000/mcp
 #       tools: [search_dashboards, query_prometheus]
 access: []
 

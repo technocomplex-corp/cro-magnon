@@ -11,6 +11,7 @@ on:
     paths:
       - apps/**
       - charts/agent-gateway/**
+      - values/agent-gateway/**
       - test/agent-gateway/**
       - .forgejo/workflows/agent-gateway.yaml
       - scripts/ci/**
@@ -19,6 +20,7 @@ on:
     paths:
       - apps/**
       - charts/agent-gateway/**
+      - values/agent-gateway/**
       - test/agent-gateway/**
       - .forgejo/workflows/agent-gateway.yaml
       - scripts/ci/**

@@ -35,7 +35,7 @@ echo "    $have"
 
 echo "==> Keys, certificate and fakes"
 mkdir -p "$work/keys/forged" "$work/jwks"
-for key in key1 key2 other forged/key1; do
+for key in key1 key2 key3 other forged/key1; do
   openssl genrsa -out "$work/keys/$key.pem" 2048 2>/dev/null
 done
 python3 "$here/tokens.py" jwks "$work/keys/key1.pem" "$work/api-jwks.json"
@@ -117,20 +117,24 @@ stop_gateway() {
 checks=(--url "http://127.0.0.1:$port_gateway/mcp" --issuer "$issuer" --keys "$work/keys" --calls "$work/calls" --log "$work/gateway.log")
 status=0
 run() {
-  echo "==> Scenario $1"
-  python3 "$here/gateway_test.py" "$1" "${checks[@]}" || status=1
+  echo "==> Scenario $*"
+  python3 "$here/gateway_test.py" "$@" "${checks[@]}" || status=1
 }
 
 render --set 'access[0].serviceAccount.namespace=agents' --set 'access[0].serviceAccount.name=ops' \
-  --set 'access[0].backend=fake' --set 'access[0].tools={echo,add}' > "$work/config-rules.yaml"
+  --set 'access[0].backend=fake' --set "access[0].url=http://127.0.0.1:$port_mcp/mcp" \
+  --set 'access[0].tools={echo,add}' > "$work/config-rules.yaml"
 start_gateway "$work/config-rules.yaml"
 run rules
 
-# The sidecar refreshes the keys; the cluster rotates them.
+# The sidecar refreshes the keys; the cluster rotates them, twice: each replacement of the file
+# must reach the gateway, not only the first.
 JWKS_REFRESH_SECONDS=1 python3 "$work/fetch_jwks.py" loop "$issuer" "$work/jwks/jwks.json" &
 pids+=($!)
 python3 "$here/tokens.py" jwks "$work/keys/key2.pem" "$work/api-jwks.json"
-run rotated
+run rotated --new key2.pem --old key1.pem
+python3 "$here/tokens.py" jwks "$work/keys/key3.pem" "$work/api-jwks.json"
+run rotated --new key3.pem --old key2.pem
 stop_gateway
 
 render > "$work/config-no-rules.yaml"

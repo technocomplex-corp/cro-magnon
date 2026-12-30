@@ -74,9 +74,10 @@ mcpServers:
 # forgejo today): single sign-on of the tool, see `sso` above.
 #
 # instanceValueFiles (per application, default none): more value files of the instance, read from
-# `<infra.valuesDir>/<name>/` after its values.yaml, in this order, so that they override it. For
-# values the instance keeps in a file of their own, for example to protect it on the forge (the
-# agent gateway's access rules, docs/agent-gateway.md#access-rules).
+# `<infra.valuesDir>/<name>/` after its values.yaml, in this order, so that they override it, each
+# one right after the factory's `values/<name>/<file>`, which can reset keys to null so that only
+# the instance's file sets them. For values the instance keeps in a file of their own, to protect it
+# on the forge (the agent gateway's access rules, docs/agent-gateway.md#access-rules).
 #
 # backup (per application, default false; only on the services that declare their backup in a
 # `values/<name>/backup.yaml`, forgejo and dev today): the service's K8up backup to its own R2 bucket

@@ -6,11 +6,11 @@ called by gateway.sh for each scenario:
             ops sees and calls only those; agents/dev, with no rule, sees and calls nothing;
             a missing, wrong-audience, wrong-issuer, expired or unknown-key token is refused
   rotated   the cluster's keys changed (the JWKS fetcher wrote the new ones): a token of the new
-            key is accepted, one of the old key refused
+            key (--new) is accepted, one of the old key (--old) refused
   no-rules  no access rule at all: a valid token sees no tool and calls none (deny by default)
   audit     the gateway's request log names the agent, the tool and the decision of each call
 
-Usage: gateway_test.py SCENARIO --url URL --issuer ISSUER --keys DIR --calls FILE --log FILE
+Usage: gateway_test.py SCENARIO [--new KEY --old KEY] --url URL --issuer ISSUER --keys DIR --calls FILE --log FILE
 """
 
 import argparse
@@ -112,7 +112,7 @@ def scenario_rotated(args, check):
     deadline = time.time() + 20
     while True:
         try:
-            ops = session(args, token(args, "key2.pem"))
+            ops = session(args, token(args, args.new))
             break
         except HTTPStatusError:
             if time.time() > deadline:
@@ -120,12 +120,12 @@ def scenario_rotated(args, check):
                 return
             time.sleep(0.5)
     check(ops.tool_names() == ["fake_add", "fake_echo"], "a token of the cluster's new key is accepted after the fetcher's refresh")
-    check(rejected_at_login(args, token(args, "key1.pem")), "a token of the removed key is refused")
+    check(rejected_at_login(args, token(args, args.old)), "a token of the removed key is refused")
 
 
 def scenario_no_rules(args, check):
     before = len(calls(args))
-    ops = session(args, token(args, "key2.pem"))
+    ops = session(args, token(args, "key3.pem"))
     check(ops.tool_names() == [], f"no rule: a valid token sees no tool: {ops.tool_names()}")
     check(refused(call(ops, "fake_echo", {"text": "x"})), "no rule: a valid token calls no tool")
     check(calls(args)[before:] == [], "no rule: no call reached the MCP server")
@@ -159,6 +159,8 @@ def main():
     parser.add_argument("scenario", choices=["rules", "rotated", "no-rules", "audit"])
     for name in ("url", "issuer", "keys", "calls", "log"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--new", help="rotated: the cluster's new key")
+    parser.add_argument("--old", help="rotated: the key it removed")
     args = parser.parse_args()
     check = Check()
     {"rules": scenario_rules, "rotated": scenario_rotated, "no-rules": scenario_no_rules, "audit": scenario_audit}[args.scenario](args, check)

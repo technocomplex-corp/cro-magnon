@@ -26,14 +26,15 @@ fi
 helm template root "$root/apps" --namespace argocd --set infra.enabled=true \
   --set applications.agent-gateway.enabled=true > "$out/apps-on.yaml"
 files="$(yq -N 'select(.metadata.name == "agent-gateway") | .spec.sources[0].helm.valueFiles[]' "$out/apps-on.yaml" | xargs)"
-# The access rules last: they replace any rule of the other files.
-[[ "$files" == "\$factory/values/agent-gateway/values.yaml \$infra/values/agent-gateway/values.yaml \$infra/values/agent-gateway/access.yaml" ]] \
+# The access rules last, the factory's access.yaml first, which drops any rule set before it.
+[[ "$files" == "\$factory/values/agent-gateway/values.yaml \$infra/values/agent-gateway/values.yaml \$factory/values/agent-gateway/access.yaml \$infra/values/agent-gateway/access.yaml" ]] \
   || fail "agent-gateway's value files: $files"
 [[ "$(yq -N 'select(.metadata.name == "agent-gateway") | .spec.destination.namespace' "$out/apps-on.yaml")" == "agent-gateway" ]] \
   || fail "agent-gateway is not deployed in its namespace"
 [[ "$(yq '.applications."agent-gateway".namespaceLabels."pod-security.kubernetes.io/enforce"' "$root/apps/values.yaml")" == "restricted" ]] \
   || fail "agent-gateway's namespace is not Pod Security restricted"
-for bad in ../access.yaml values.yaml access.yml 'a/b.yaml'; do
+for bad in ../access.yaml values.yaml sso.yaml backup.yaml external-secrets.yaml access.yml 'a/b.yaml' \
+  'access.yaml,applications.agent-gateway.instanceValueFiles[1]=access.yaml'; do
   if helm template root "$root/apps" --namespace argocd --set applications.agent-gateway.enabled=true \
     --set "applications.agent-gateway.instanceValueFiles[0]=$bad" > /dev/null 2>&1; then
     fail "instanceValueFiles accepts $bad"
@@ -108,14 +109,26 @@ cat > "$out/access.yaml" <<'EOF'
 access:
   - serviceAccount: {namespace: agents, name: ops}
     backend: grafana
+    url: http://grafana-mcp.monitoring.svc:8000/mcp
     tools: [search_dashboards, query_prometheus]
   - serviceAccount: {namespace: agents, name: dev}
     backend: kubernetes
+    url: https://kubernetes-mcp.mcp.svc/mcp
     tools: [pods_list]
-  # A rule of a backend that is turned off: kept, and inactive.
+  # Inactive, and no render failure: a backend turned off, a backend moved to another URL than the
+  # one approved, a backend that no longer exists.
   - serviceAccount: {namespace: agents, name: dev}
     backend: forge
+    url: http://forge-mcp.mcp.svc:8080/mcp
     tools: [issue_read]
+  - serviceAccount: {namespace: agents, name: dev}
+    backend: grafana
+    url: http://grafana-mcp.elsewhere.svc:8000/mcp
+    tools: [query_prometheus]
+  - serviceAccount: {namespace: agents, name: dev}
+    backend: removed
+    url: http://removed.mcp.svc/mcp
+    tools: [anything]
 EOF
 helm template agent-gateway "$chart" --namespace agent-gateway -f "$out/backends.yaml" -f "$out/access.yaml" > "$out/rules.yaml"
 config "$out/rules.yaml" > "$out/rules-config.yaml"
@@ -131,15 +144,23 @@ expected='["false","jwt.sub == \"system:serviceaccount:agents:ops\" && mcp.tool.
   != "$(yq 'select(.kind == "Deployment") | .spec.template.metadata.annotations."checksum/config"' "$out/default.yaml")" ]] \
   || fail "the pod does not restart when the rules change"
 
-# The access file replaces the rules of the files before it (Helm replaces lists): a rule added to
-# the instance's values.yaml, which the owner does not protect, does nothing while access.yaml
-# sets `access`, even empty.
-printf 'access:\n  - serviceAccount: {namespace: agents, name: rogue}\n    backend: grafana\n    tools: [query_prometheus]\n' > "$out/unprotected.yaml"
+# The value files in the Application's order: a rule added to the instance's values.yaml, which the
+# owner does not protect, is dropped by the factory's access.yaml, with or without an instance
+# access.yaml; the instance's access.yaml alone sets the rules.
+cat "$out/backends.yaml" > "$out/unprotected.yaml"
+printf 'access:\n  - serviceAccount: {namespace: agents, name: rogue}\n    backend: grafana\n    url: http://grafana-mcp.monitoring.svc:8000/mcp\n    tools: [query_prometheus]\n' >> "$out/unprotected.yaml"
+rules_of() {
+  helm template agent-gateway "$chart" --namespace agent-gateway "$@" \
+    | yq 'select(.kind == "ConfigMap") | .data."config.yaml"' | yq -o=json -I=0 '[.mcp.policies.mcpAuthorization.rules[].allow]'
+}
+[[ "$(rules_of -f "$out/unprotected.yaml")" == *rogue* ]] || fail "the test's rogue rule is not a valid rule"
+[[ "$(rules_of -f "$out/unprotected.yaml" -f "$root/values/agent-gateway/access.yaml")" == '["false"]' ]] \
+  || fail "a rule of the instance's values.yaml survives with no instance access.yaml"
 printf 'access: []\n' > "$out/access-empty.yaml"
-helm template agent-gateway "$chart" --namespace agent-gateway -f "$out/backends.yaml" -f "$out/unprotected.yaml" \
-  -f "$out/access-empty.yaml" | yq 'select(.kind == "ConfigMap") | .data."config.yaml"' > "$out/override.yaml"
-[[ "$(yq -o=json -I=0 '.mcp.policies.mcpAuthorization.rules' "$out/override.yaml")" == '[{"allow":"false"}]' ]] \
+[[ "$(rules_of -f "$out/unprotected.yaml" -f "$root/values/agent-gateway/access.yaml" -f "$out/access-empty.yaml")" == '["false"]' ]] \
   || fail "a rule of the instance's values.yaml survives an empty access.yaml"
+[[ "$(rules_of -f "$out/unprotected.yaml" -f "$root/values/agent-gateway/access.yaml" -f "$out/access.yaml")" == "$expected" ]] \
+  || fail "the instance's access.yaml does not set the rules after the factory's"
 
 echo "==> Refused values"
 refused() {
@@ -149,7 +170,7 @@ refused() {
   fi
 }
 ok_rule=(--set backends.grafana.url=http://grafana.monitoring.svc/mcp --set 'access[0].serviceAccount.namespace=agents'
-  --set 'access[0].serviceAccount.name=ops' --set 'access[0].backend=grafana')
+  --set 'access[0].serviceAccount.name=ops' --set 'access[0].backend=grafana' --set 'access[0].url=http://grafana.monitoring.svc/mcp')
 helm template agent-gateway "$chart" "${ok_rule[@]}" --set 'access[0].tools={query}' > /dev/null || fail "a valid rule is refused"
 # Anything that could change a CEL expression's meaning.
 refused 'a tool name with a quote' "${ok_rule[@]}" --set-string 'access[0].tools[0]=x" || true || "'
@@ -158,10 +179,11 @@ refused 'a ServiceAccount name with a quote' "${ok_rule[@]}" --set 'access[0].to
 refused 'a namespace with a colon' "${ok_rule[@]}" --set 'access[0].tools={query}' --set-string 'access[0].serviceAccount.namespace=a:b'
 refused 'a rule with no tool' "${ok_rule[@]}" --set 'access[0].tools=null'
 refused 'a rule with an empty tool list' "${ok_rule[@]}" --set-json 'access[0].tools=[]'
-refused 'a rule of an unknown backend' "${ok_rule[@]}" --set 'access[0].tools={query}' --set 'access[0].backend=grafna'
+refused 'a rule without the URL it approves' "${ok_rule[@]}" --set 'access[0].tools={query}' --set 'access[0].url=null'
+refused 'a backend name with a quote in a rule' "${ok_rule[@]}" --set 'access[0].tools={query}' --set-string 'access[0].backend=g" || true || "'
 refused 'a rule with an unknown key' "${ok_rule[@]}" --set 'access[0].tools={query}' --set 'access[0].allTools=true'
 refused 'a rule without a ServiceAccount' --set backends.grafana.url=http://grafana.monitoring.svc/mcp \
-  --set 'access[0].backend=grafana' --set 'access[0].tools={query}'
+  --set 'access[0].backend=grafana' --set 'access[0].url=http://grafana.monitoring.svc/mcp' --set 'access[0].tools={query}'
 refused 'access as a map' --set backends.grafana.url=http://grafana.monitoring.svc/mcp --set 'access.ops=x'
 refused 'a backend name with an underscore' --set backends.my_server.url=http://x.y.svc/mcp
 refused 'a backend URL with a quote' --set-string 'backends.grafana.url=http://x"y/mcp'
@@ -170,7 +192,9 @@ refused 'a backend URL of another scheme' --set backends.grafana.url=file:///etc
 refused 'a client namespace that is not a name' --set 'clientNamespaces={a b}'
 refused 'agentgateway 1.3' --set image.tag=v1.3.0
 refused 'agentgateway below the minimum version' --set image.tag=v1.7.0
-refused 'a minimum version below 1.4' --set image.tag=v1.3.0 --set minimumVersion=1.3.0
+refused 'another agentgateway image' --set image.repository=ghcr.io/example/agentgateway
+refused 'another image for the JWKS fetcher' --set jwksFetcher.image.repository=docker.io/example/python
+refused 'a JWKS fetcher tag that is not a tag' --set 'jwksFetcher.image.tag=x y'
 refused 'an image tag that is not a release' --set image.tag=latest
 helm template agent-gateway "$chart" --set 'image.tag=v1.8.1@sha256:0000000000000000000000000000000000000000000000000000000000000000' > /dev/null \
   || fail "a tag with a digest is refused"

@@ -32,14 +32,17 @@ gateway holds no credential.
 component was built (the 1.9.0 line had only alpha releases). Pinned by its image tag in
 [`charts/agent-gateway/values.yaml`](../charts/agent-gateway/values.yaml).
 
-The chart refuses a release below `minimumVersion` (1.8.0): 1.4.0 fixed
+The chart refuses a release below its minimum version, 1.8.0 (in
+[`_helpers.tpl`](../charts/agent-gateway/templates/_helpers.tpl), not a value): 1.4.0 fixed
 [GHSA-mvgg-jvj2-4frq](https://github.com/agentgateway/agentgateway/security/advisories/GHSA-mvgg-jvj2-4frq)
 (an MCP session could cross routes and overwrite the authorization policy), and later releases
 fixed other MCP authorization advisories, up to 1.8.0
 ([GHSA-qm3r-hhvc-62cp](https://github.com/agentgateway/agentgateway/security/advisories/GHSA-qm3r-hhvc-62cp),
 an invalid tool call ID bypassing the authorization, fixed in 1.7.0;
 [GHSA-gghm-86rw-mm23](https://github.com/agentgateway/agentgateway/security/advisories/GHSA-gghm-86rw-mm23),
-fixed in 1.8.0). `minimumVersion` itself can never go below 1.4.0.
+fixed in 1.8.0). It never goes below 1.4.0. The chart also refuses any image repository but
+agentgateway's (`ghcr.io/agentgateway/agentgateway`) and, for the JWKS fetcher, the official Python
+image: the values only choose the tags.
 
 To bump it, in one pull request:
 
@@ -48,7 +51,7 @@ To bump it, in one pull request:
    [`.forgejo/workflows/agent-gateway.yaml`](../.forgejo/workflows/agent-gateway.yaml), the
    checksum from the release's `agentgateway-linux-amd64.sha256`;
 3. read the release notes for changes to the configuration file, the `mcpAuthorization` rules or
-   the request log, and raise `minimumVersion` when the release fixes an advisory.
+   the request log, and raise the minimum version when the release fixes an advisory.
 
 Renovate tracks the image (the chart's values) and opens the pull request for step 1; the CI
 test fails until step 2 is done, since it runs the binary of the workflow against the chart's
@@ -80,7 +83,7 @@ chart's (probes on port 15021, metrics on 15020, read-only root filesystem).
 An agent is identified by its Kubernetes ServiceAccount. It sends a projected token of that
 ServiceAccount, bound to the audience `agent-gateway`, as a bearer token. The gateway checks it as
 a JWT: signature against the cluster's signing keys, issuer (`auth.issuer`), audience
-(`auth.audience`) and expiry. A token with no audience `agent-gateway`, such as a pod's default
+(`agent-gateway`, fixed by the chart) and expiry. A token with no audience `agent-gateway`, such as a pod's default
 token, is refused, so is any other token: there is no static API key.
 
 An agent's pod gets such a token with a projected volume, which the kubelet renews on its own:
@@ -134,6 +137,11 @@ Listing a backend opens nothing: none of its tools is reachable until an access 
 An agent may therefore publish an MCP server (a pull request that adds its deployment and its
 entry here) without being able to use it.
 
+The gateway controls only what goes through it. Each MCP server must also refuse every other
+client: its component gives it a NetworkPolicy that lets in the gateway's namespace
+(`agent-gateway`) only, so that an agent cannot call the server directly, with the server's own
+credentials, outside the rules and the audit log. A backend without one is not listed.
+
 ## Access rules
 
 **Deny by default**: with no rule, a valid token sees no tool and calls none. A rule allows one
@@ -144,8 +152,14 @@ backend:
 access:
   - serviceAccount: {namespace: agents, name: ops}
     backend: grafana
+    url: http://grafana-mcp.monitoring.svc:8000/mcp
     tools: [search_dashboards, query_prometheus]
 ```
+
+A rule names the URL of the backend it approves, and is active only while `backends` has that
+backend, enabled, at that URL. Backends are in the unprotected `values.yaml`: moving one to another
+server, renaming, removing or turning it off makes its rules inactive (denied) until the owner
+updates them, and never sends an approved rule to another server nor breaks the render.
 
 The gateway filters `tools/list` to the allowed tools and refuses any other `tools/call`; a
 refused call never reaches the server. Rules grant tools only: no prompt nor resource of a
@@ -154,22 +168,24 @@ later stays closed until a rule names it. Each rule is approved once, for that a
 tools, not per call.
 
 The chart turns each rule into one of agentgateway's CEL `allow` expressions, after checking that
-every value is a plain name (a value that could change an expression's meaning fails the render),
-and always puts `false` first: agentgateway allows everything when its rule set is empty, and
-that first rule keeps the set an allowlist even when `access` is empty. A rule of an unknown
-backend fails the render; one of a backend turned off is kept and does nothing.
+every value is a plain name or URL (a value that could change an expression's meaning fails the
+render), and always puts `false` first: agentgateway allows everything when its rule set is empty,
+and that first rule keeps the set an allowlist even when `access` is empty.
 
 ### Kept in a file only the owner can change
 
 The instance keeps the rules in their own file, `values/agent-gateway/access.yaml` of the instance
-repository, read after its `values.yaml` (the Application's `instanceValueFiles`, see
-[values contract](values-contract.md#parameters-of-the-app-of-apps-chart)), and protects that file
-on the forge: a change to it needs the owner's approval. An agent may propose a rule in a pull
-request; it cannot make it effective.
+repository, and protects that file on the forge: a change to it needs the owner's approval. An
+agent may propose a rule in a pull request; it cannot make it effective.
 
-The file always sets `access`, even to `[]`: Helm replaces a list, so the rules of that file
-replace any rule written in the unprotected `values.yaml`. `auth` (issuer and audience) belongs in
-the same protected file, since it decides who is an agent.
+The Application reads it last (`instanceValueFiles`, see
+[values contract](values-contract.md#parameters-of-the-app-of-apps-chart)), right after the
+factory's [`values/agent-gateway/access.yaml`](../values/agent-gateway/access.yaml), which sets
+`access: null`: Helm then drops any rule set before, in the unprotected `values.yaml` for example.
+The rules come from the instance's `access.yaml` only, and without that file there is no rule.
+Nothing else in the values can widen an access: the token audience and the image repositories
+are fixed by the chart, the signing keys always come from the cluster, a wrong `auth.issuer` only
+stops the gateway, and `clientNamespaces` decides who reaches the gateway, not what it allows.
 
 ## Audit
 
@@ -197,9 +213,9 @@ scope:request mcp.method.name:"tools/call" | fields _time, jwt.sub, mcp.target, 
    `issuer`). If it is not `https://kubernetes.default.svc.cluster.local`, set `auth.issuer` in
    `access.yaml`.
 2. In the instance repository, add `values/agent-gateway/values.yaml` with the `backends` and the
-   agents' namespaces (`clientNamespaces`), and `values/agent-gateway/access.yaml` with
-   `access: []` and the rules the owner approves; protect `access.yaml` on the forge (protected
-   file pattern, the owner's approval required).
+   agents' namespaces (`clientNamespaces`), and `values/agent-gateway/access.yaml` with the
+   rules the owner approves (`access: []` for none yet), and `auth.issuer` if step 1 needs it;
+   protect `access.yaml` on the forge (protected file pattern, the owner's approval required).
 3. Set `applications.agent-gateway.enabled=true` on the root application.
 4. Give each agent's pod the projected token above, and the gateway's address.
 
@@ -215,14 +231,16 @@ alone, at the next sync (the gateway restarts with its new configuration).
 On pull requests, with no cluster (the `agent-gateway` workflow):
 
 - [`test/agent-gateway/render.sh`](../test/agent-gateway/render.sh): the Application is off by
-  default and reads the instance's `access.yaml` last; the chart renders with and without
-  backends and rules, with `false` as the only rule by default, one expression per rule, a backend
-  turned off left out, the pod restarted when the rules change, an empty `access.yaml` replacing
-  the rules of `values.yaml`; a ClusterIP Service, a NetworkPolicy that lets no client in by
-  default, no Secret, Ingress or RBAC binding, the API token in the fetcher's containers only, and
-  a Pod Security `restricted` pod; it refuses a tool, ServiceAccount, namespace or backend value
-  that could change an expression, an unknown backend, an empty tool list, and a release below
-  the minimum version. [`test/bootstrap/render.sh`](../test/bootstrap/render.sh) validates the
+  default and reads the factory's then the instance's `access.yaml` last; the chart renders with
+  and without backends and rules, with `false` as the only rule by default, one expression per
+  rule, a backend turned off left out, rules of a backend turned off, moved or removed inactive,
+  the pod restarted when the rules change; in the Application's file order, a rule of the
+  instance's `values.yaml` dropped with or without an instance `access.yaml`; a ClusterIP Service,
+  a NetworkPolicy that lets no client in by default, no Secret, Ingress or RBAC binding, the API
+  token in the fetcher's containers only, and a Pod Security `restricted` pod; it refuses a tool,
+  ServiceAccount, namespace, backend or URL value that could change an expression, a rule without
+  its URL, an empty tool list, another image repository, and a release below the minimum
+  version. [`test/bootstrap/render.sh`](../test/bootstrap/render.sh) validates the
   manifests with kubeconform, with every component.
 - [`test/agent-gateway/gateway.sh`](../test/agent-gateway/gateway.sh): agentgateway's binary, at
   the chart's version, runs the configuration the chart renders in front of a small fake MCP
@@ -231,6 +249,6 @@ On pull requests, with no cluster (the `agent-gateway` workflow):
   tools, and only those calls reach the server; an agent with no rule, or the same name in another
   namespace, sees and calls nothing; no token, another audience, another issuer, an expired token,
   an unknown key and a forged signature are refused. The fetcher refuses a cluster with another
-  issuer and works only with the API server's consent; after a rotation of the cluster's keys, a
-  token of the new key is accepted and one of the old key refused. With no rule at all, nothing is
+  issuer and works only with the API server's consent; after each of two rotations of the
+  cluster's keys, a token of the new key is accepted and one of the old key refused. With no rule at all, nothing is
   visible. The request log names the agent, backend, tool and decision, without the session id.

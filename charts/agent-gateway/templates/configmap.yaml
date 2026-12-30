@@ -6,7 +6,7 @@ audience; tools are then filtered and calls refused by the access rules, deny by
 request is logged as JSON on stdout (agent, method, backend, tool, status, reason of a refusal),
 which VictoriaLogs collects like every pod's logs.
 */ -}}
-{{- include "agent-gateway.checkVersion" . }}
+{{- $_ := include "agent-gateway.image" . }}
 {{- $backends := include "agent-gateway.backends" . | fromJson }}
 {{- $rules := list }}
 {{- range include "agent-gateway.rules" . | fromJsonArray }}
@@ -36,7 +36,7 @@ which VictoriaLogs collects like every pod's logs.
       "jwtAuth" (dict
         "mode" "strict"
         "issuer" (required "auth.issuer is required" .Values.auth.issuer)
-        "audiences" (list (required "auth.audience is required" .Values.auth.audience))
+        "audiences" (list "agent-gateway")
         "jwks" (dict "file" "/jwks/jwks.json"))
       "mcpAuthorization" (dict "rules" $rules))
   )

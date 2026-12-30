@@ -59,8 +59,8 @@ Argo CD waits for every Application of a wave to be Healthy before starting the 
        #                              # values/<name>/sso.yaml (docs/single-sign-on.md)
        # backup: false                # its K8up backup, for a service with
        #                              # values/<name>/backup.yaml (docs/backup.md)
-       # instanceValueFiles:          # more instance value files, after its values.yaml
-       #   - access.yaml              # (docs/agent-gateway.md#access-rules)
+       # instanceValueFiles:          # more instance value files, after its values.yaml, each
+       #   - access.yaml              # after values/<name>/<file> (docs/agent-gateway.md#access-rules)
    ```
 
 2. Put its generic defaults in `values/<name>/values.yaml` (optional). Instance values go in

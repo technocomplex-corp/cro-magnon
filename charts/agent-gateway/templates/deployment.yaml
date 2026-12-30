@@ -5,7 +5,7 @@ that it never runs without keys, then every jwksFetcher.refreshSeconds. Only the
 API token (its own, to read the keys); the gateway holds no credential. Pod Security `restricted`.
 A change of the configuration (backends, rules) restarts the pod.
 */ -}}
-{{- $fetcherImage := printf "%s:%s" .Values.jwksFetcher.image.repository .Values.jwksFetcher.image.tag }}
+{{- $fetcherImage := include "agent-gateway.fetcherImage" . }}
 {{- $fetcherEnv := list (dict "name" "PYTHONDONTWRITEBYTECODE" "value" "1") (dict "name" "JWKS_REFRESH_SECONDS" "value" (.Values.jwksFetcher.refreshSeconds | int | toString)) }}
 {{- $fetcherMounts := list (dict "name" "scripts" "mountPath" "/scripts" "readOnly" true) (dict "name" "jwks" "mountPath" "/jwks") (dict "name" "api-token" "mountPath" "/var/run/secrets/tokens/api" "readOnly" true) }}
 {{- $restricted := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "runAsNonRoot" true "capabilities" (dict "drop" (list "ALL")) }}
@@ -50,7 +50,7 @@ spec:
           volumeMounts: {{- toYaml $fetcherMounts | nindent 12 }}
       containers:
         - name: agentgateway
-          image: {{ printf "%s:%s" .Values.image.repository .Values.image.tag | quote }}
+          image: {{ include "agent-gateway.image" . | quote }}
           args: [-f, /config/config.yaml]
           ports:
             - name: mcp
