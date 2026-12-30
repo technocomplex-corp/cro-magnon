@@ -1,0 +1,8 @@
+apiVersion: v2
+name: agent-reader
+description: >-
+  Read-only access of the factory's agents to the cluster: the agents' read ClusterRole (no
+  Secrets, no exec, no write), a ServiceAccount, and the binding that also takes the agents' own
+  ServiceAccounts.
+type: application
+version: 0.1.0

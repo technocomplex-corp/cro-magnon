@@ -29,5 +29,8 @@ content: documentation specific to one installation lives in the private infra r
 - [Single sign-on](single-sign-on.md): Cloudflare Access as the OIDC provider of each factory
   tool, one Cloudflare application per tool; Forgejo's from the factory, how to turn it on, and
   the break-glass of each tool.
+- [Agents' read access to the cluster](agent-reader.md): `agent-reader`, the agents' read-only
+  role (no Secrets, no exec, no write), for the agents inside the cluster through their own
+  ServiceAccounts.
 - [Incidents and lessons](incidents.md): where the agents record incidents and what they
   learn, and the rules they follow.

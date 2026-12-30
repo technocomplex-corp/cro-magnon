@@ -1,0 +1,128 @@
+{{- /*
+The agents' read role (docs/agent-reader.md): `get`, `list` and `watch`, nothing else, on the
+whole cluster but Secrets (owner's decision, 2026-12-29). Every resource is named: no wildcard, so
+that a resource added to the cluster later is not readable until it is listed here, and so that
+no subresource that acts (pods/exec, pods/attach, pods/portforward, the proxies,
+serviceaccounts/token) is ever matched. Left out on purpose: Secrets, and the custom resources
+with a field made for an inline credential (KEDA's TriggerAuthentications and
+ClusterTriggerAuthentications, a Vault token; VictoriaMetrics' VMUser, VMAuth, VMAlertmanager and
+VMAlertmanagerConfig; External Secrets' generators). External Secrets' stores stay readable: only
+their test provider, `fake`, holds values inline, and the factory never uses it. test/bootstrap/render.sh checks the rendered
+role with test/bootstrap/agent_reader_rbac.py.
+*/ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "agent-reader.name" . }}
+  labels:
+    {{- include "agent-reader.labels" . | nindent 4 }}
+rules:
+  # Workloads, their logs and events, and the cluster's own objects.
+  - apiGroups: [""]
+    resources:
+      - configmaps
+      - endpoints
+      - events
+      - limitranges
+      - namespaces
+      - nodes
+      - persistentvolumeclaims
+      - persistentvolumes
+      - pods
+      - pods/log
+      - replicationcontrollers
+      - resourcequotas
+      - serviceaccounts
+      - services
+    verbs: [get, list, watch]
+  - apiGroups: [apps]
+    resources: [controllerrevisions, daemonsets, deployments, replicasets, statefulsets]
+    verbs: [get, list, watch]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [get, list, watch]
+  - apiGroups: [autoscaling]
+    resources: [horizontalpodautoscalers]
+    verbs: [get, list, watch]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [get, list, watch]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses, ingresses, networkpolicies]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [csidrivers, csinodes, storageclasses, volumeattachments]
+    verbs: [get, list, watch]
+  - apiGroups: [scheduling.k8s.io]
+    resources: [priorityclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, list, watch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterrolebindings, clusterroles, rolebindings, roles]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [mutatingwebhookconfigurations, validatingwebhookconfigurations]
+    verbs: [get, list, watch]
+  - apiGroups: [apiregistration.k8s.io]
+    resources: [apiservices]
+    verbs: [get, list, watch]
+  # kubectl top, when the cluster serves the metrics API.
+  - apiGroups: [metrics.k8s.io]
+    resources: [nodes, pods]
+    verbs: [get, list, watch]
+  # The factory's custom resources: Argo CD, K8up, External Secrets, KEDA, cert-manager, Traefik,
+  # and the monitoring stack's that hold no credential.
+  - apiGroups: [argoproj.io]
+    resources: [applications, applicationsets, appprojects]
+    verbs: [get, list, watch]
+  - apiGroups: [k8up.io]
+    resources: [archives, backups, checks, podconfigs, prunes, restores, schedules, snapshots]
+    verbs: [get, list, watch]
+  - apiGroups: [external-secrets.io]
+    resources: [clusterexternalsecrets, clustersecretstores, externalsecrets, pushsecrets, secretstores]
+    verbs: [get, list, watch]
+  - apiGroups: [keda.sh]
+    resources: [scaledjobs, scaledobjects]
+    verbs: [get, list, watch]
+  - apiGroups: [cert-manager.io]
+    resources: [certificaterequests, certificates, clusterissuers, issuers]
+    verbs: [get, list, watch]
+  - apiGroups: [acme.cert-manager.io]
+    resources: [challenges, orders]
+    verbs: [get, list, watch]
+  - apiGroups: [traefik.io]
+    resources:
+      - ingressroutes
+      - ingressroutetcps
+      - ingressrouteudps
+      - middlewares
+      - middlewaretcps
+      - serverstransports
+      - serverstransporttcps
+      - tlsoptions
+      - tlsstores
+      - traefikservices
+    verbs: [get, list, watch]
+  - apiGroups: [operator.victoriametrics.com]
+    resources:
+      - vmagents
+      - vmalerts
+      - vmnodescrapes
+      - vmpodscrapes
+      - vmprobes
+      - vmrules
+      - vmservicescrapes
+      - vmsingles
+      - vmstaticscrapes
+    verbs: [get, list, watch]

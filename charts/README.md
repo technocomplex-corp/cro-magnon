@@ -12,6 +12,8 @@ dashboards and scrape targets of [`factory-monitoring`](factory-monitoring/), se
 [`forge-config`](forge-config/), see
 [docs/forge.md](../docs/forge.md), the single sign-on Secret of a tool, [`sso`](sso/), see
 [docs/single-sign-on.md](../docs/single-sign-on.md), and the K8up backup of a service with
-its copy before an upgrade, [`backup`](backup/), see [docs/backup.md](../docs/backup.md)). Third-party tools use their official charts with
+its copy before an upgrade, [`backup`](backup/), see [docs/backup.md](../docs/backup.md), and the
+agents' read-only access to the cluster, [`agent-reader`](agent-reader/), see
+[docs/agent-reader.md](../docs/agent-reader.md)). Third-party tools use their official charts with
 values from [`values/`](../values/); there is no single umbrella chart, so each component is
 deployed and upgraded on its own.

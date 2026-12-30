@@ -102,7 +102,7 @@ echo "==> Resources finalizer (pruneOnDisable)"
 # Exactly these Applications prune their resources when turned off: stateless or job-only
 # components (docs/values-contract.md#turn-a-component-off). Changing the list in apps/values.yaml
 # means changing it here too, on purpose.
-expected_prune="buildkit factory-monitoring forge-config forgejo-runner grafana-mcp renovate traefik-default-certificate"
+expected_prune="agent-reader buildkit factory-monitoring forge-config forgejo-runner grafana-mcp renovate traefik-default-certificate"
 finalizer=resources-finalizer.argocd.argoproj.io
 with_finalizer() {
   yq -N "select(.kind == \"Application\") | select((.metadata.finalizers // []) | contains([\"$finalizer\"])) | .metadata.name" "$1" \
@@ -221,9 +221,11 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
   # cluster shares: only namespaced kinds that keep no state. No volume claim, no CRD (deleting one
   # deletes every resource of its kind), no Namespace, nothing cluster-scoped. A StatefulSet only
   # when its volumes are a cache it deletes with itself (the forge runner's warm runners). A new
-  # kind is added here only after checking it fits that rule.
+  # kind is added here only after checking it fits that rule. One exception, agent-reader's: its
+  # ClusterRole and ClusterRoleBinding, which nothing else uses; deleting them is how turning it off
+  # revokes the agents' access.
   if [[ "$(yq '.pruneOnDisable == true' <<<"$app")" == "true" ]]; then
-    stateful="$(yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "ResourceQuota", "Role", "RoleBinding", "ScaledJob", "ScaledObject", "Service", "ServiceAccount", "TLSStore", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | select(.kind != "StatefulSet" or .spec.persistentVolumeClaimRetentionPolicy.whenDeleted != "Delete") | .kind + "/" + .metadata.name' "$out/$name.yaml")"
+    stateful="$(NAME=$name yq -N 'select(.kind != null) | select([.kind] - ["ConfigMap", "CronJob", "Deployment", "Job", "NetworkPolicy", "ResourceQuota", "Role", "RoleBinding", "ScaledJob", "ScaledObject", "Service", "ServiceAccount", "TLSStore", "TriggerAuthentication", "VMPodScrape", "VMRule"] | length > 0) | select(.kind != "StatefulSet" or .spec.persistentVolumeClaimRetentionPolicy.whenDeleted != "Delete") | select(strenv(NAME) != "agent-reader" or (.kind != "ClusterRole" and .kind != "ClusterRoleBinding") or .metadata.name != "agent-reader") | .kind + "/" + .metadata.name' "$out/$name.yaml")"
     [[ -z "$stateful" ]] \
       || { echo "FAIL: $name has pruneOnDisable but renders kinds outside the allowed list:" $stateful >&2; exit 1; }
   fi
@@ -238,6 +240,41 @@ for name in $(yq '.applications | keys | .[]' "$root/apps/values.yaml"); do
     [[ "$(yq -N 'select(.kind == "ExternalSecret") | .kind' "$out/$name-secrets.yaml" | wc -l)" -gt 0 ]] \
       || { echo "FAIL: values/$name/external-secrets.yaml renders no ExternalSecret" >&2; exit 1; }
     kubeconform_check "$out/$name-secrets.yaml"
+  fi
+done
+
+echo "==> agent-reader: read-only RBAC"
+# An offline \`kubectl auth can-i\` on the rendered role and bindings (docs/agent-reader.md#tests):
+# get, list and watch on what the agents read; nothing on Secrets, no exec, attach, port-forward,
+# proxy or token, no write; also for an agent inside the cluster bound through extraSubjects.
+python3 "$root/test/bootstrap/agent_reader_rbac.py" --self-test
+ar_namespace="$(yq '.applications."agent-reader".namespace' "$root/apps/values.yaml")"
+[[ "$(yq '.applications."agent-reader".enabled' "$root/apps/values.yaml")" == "false" ]] \
+  || { echo "FAIL: agent-reader must be off by default" >&2; exit 1; }
+if yq -e 'select(.kind == "Application" and .metadata.name == "agent-reader")' "$out/apps.yaml" > /dev/null 2>&1; then
+  echo "FAIL: agent-reader is rendered while it is off" >&2
+  exit 1
+fi
+yq -o=json -I=0 '.' "$out/agent-reader.yaml" > "$out/agent-reader.json"
+python3 "$root/test/bootstrap/agent_reader_rbac.py" "$out/agent-reader.json" "$ar_namespace/agent-reader"
+helm template agent-reader "$root/charts/agent-reader" --namespace "$ar_namespace" \
+  --set 'extraSubjects[0].name=ops' --set 'extraSubjects[0].namespace=agents' > "$out/agent-reader-subjects.yaml"
+kubeconform_check "$out/agent-reader-subjects.yaml"
+yq -o=json -I=0 '.' "$out/agent-reader-subjects.yaml" > "$out/agent-reader-subjects.json"
+python3 "$root/test/bootstrap/agent_reader_rbac.py" "$out/agent-reader-subjects.json" "$ar_namespace/agent-reader" agents/ops
+rm "$out/agent-reader.json" "$out/agent-reader-subjects.json"
+# No credential: how the agents outside the cluster get one is not decided yet (docs/agent-reader.md).
+if yq -e 'select(.kind == "Secret")' "$out/agent-reader.yaml" > /dev/null 2>&1; then
+  echo "FAIL: agent-reader renders a Secret: no token is created for now" >&2
+  exit 1
+fi
+# Only ServiceAccounts, by a valid name and namespace.
+for bad in 'extraSubjects[0].name=ops' 'extraSubjects[0].namespace=agents' \
+  'extraSubjects[0].name=Ops,extraSubjects[0].namespace=agents' \
+  'extraSubjects[0].name=ops,extraSubjects[0].namespace=agents,extraSubjects[0].kind=Group'; do
+  if helm template x "$root/charts/agent-reader" --set "$bad" > /dev/null 2>&1; then
+    echo "FAIL: charts/agent-reader accepts the subject $bad" >&2
+    exit 1
   fi
 done
 
