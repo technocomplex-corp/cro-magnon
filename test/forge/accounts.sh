@@ -54,6 +54,26 @@ FORGE_URL="$url" FORGEJO_ADMIN_USERNAME=forge-admin FORGEJO_ADMIN_PASSWORD="$adm
   FORGE_MCP_TOKEN_FILE="$out/forge-mcp-token" python3 "$root/test/forge/accounts_test.py" "$out/config.json" \
   || { echo "==> Forgejo's log" >&2; docker logs --tail 80 "$name" >&2; exit 1; }
 
+echo "==> The publication's Authorized Integration, as technocomplex forge-accounts creates it"
+# The same arguments (scripts/forge/publish-integration-args.sh) and the same command, in the
+# throwaway Forgejo: Forgejo itself validates the scope, the claims and the repository access
+# (#139: a repository-specific integration cannot have write:package). The test repository `app`
+# stands for the factory's.
+org="$(jq -r '.organization.name' "$out/config.json")"
+release="$(jq -r '.accounts.release.username' "$out/config.json")"
+mapfile -t integration_args < <("$root/scripts/forge/publish-integration-args.sh" "$org" app "$release")
+[[ "${#integration_args[@]}" -gt 0 ]] || { echo "FAIL: publish-integration-args.sh printed nothing" >&2; exit 1; }
+if ! docker exec "$name" forgejo admin user create-authorized-integration "${integration_args[@]}" \
+  > "$out/integration.json" 2> "$out/integration.log"; then
+  echo "FAIL: Forgejo refused the publication's Authorized Integration: $(cat "$out/integration.log")" >&2
+  exit 1
+fi
+audience="$(jq -r '.audience // ""' "$out/integration.json")"
+[[ "$audience" =~ ^[A-Za-z0-9:._-]+$ ]] || { echo "FAIL: no audience: $(cat "$out/integration.json")" >&2; exit 1; }
+[[ "$(jq '.claim_rules | length' "$out/integration.json")" == 4 ]] \
+  || { echo "FAIL: the integration does not have its four claim rules: $(cat "$out/integration.json")" >&2; exit 1; }
+echo "OK: Forgejo creates the publication's Authorized Integration (audience $audience)"
+
 echo "==> The forge's MCP server, with the token of forge-mcp (docs/mcp-servers.md#tests)"
 # The image and arguments that charts/forge-mcp renders, with this Forgejo's URL, on a network
 # shared with it. Requests carry the Host name of its Service, which the server checks.

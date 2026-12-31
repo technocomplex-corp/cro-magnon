@@ -251,10 +251,12 @@ prefix="example/$factory_repo/.forgejo/workflows/images.yaml"
 for arg in "--username release" "--issuer urn:forgejo:authorized-integrations:actions" \
   "--claim-eq repository=example/$factory_repo" "--claim-glob-in workflow_ref=$prefix@refs/heads/main,$prefix@refs/tags/v*" \
   "--claim-glob-in ref=refs/heads/main,refs/tags/v*" "--claim-in event_name=push,workflow_dispatch" \
-  "--scope write:package --repo example/$factory_repo"; do
+  "--scope write:package"; do
   sed 's/$/ /' "$work/kubectl.log" | grep -qF -- " $arg " || fail "the Authorized Integration lacks $arg: $(grep exec "$work/kubectl.log")"
 done
 [ -f "$repo_root/.forgejo/workflows/images.yaml" ] || fail "the integration names a workflow that does not exist"
+# Forgejo refuses a repository-specific integration with a package scope (#139): no --repo.
+! grep exec "$work/kubectl.log" | grep -q -- ' --repo ' || fail "the Authorized Integration is restricted to repositories (Forgejo refuses it with write:package)"
 grep -q 'Created the publication' "$work/out1b" || fail "not reported: $(cat "$work/out1b")"
 if grep -q 'Admin-Password' "$work/out1" "$work/kubectl.log"; then fail "the admin password was printed or passed"; fi
 
