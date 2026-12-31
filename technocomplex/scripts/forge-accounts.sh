@@ -439,10 +439,10 @@ create_integration() { # ORGANIZATION REPO
   [ -n "$pod" ] || { publish_error "no running Forgejo pod: the publication's Authorized Integration is not created"; return 1; }
   # Only the images workflow of the factory's repository, on main or a version tag, pushed or
   # started by hand there; write:package only (scripts/forge/publish-integration-args.sh).
-  local args
-  mapfile -t args < <("$factory_clone/scripts/forge/publish-integration-args.sh" "$organization" "$factory_repo" "$release") \
-    || { publish_error "the publication's Authorized Integration has no arguments"; return 1; }
-  [ "${#args[@]}" -gt 0 ] || { publish_error "the publication's Authorized Integration has no arguments"; return 1; }
+  local args printed
+  printed=$("$factory_clone/scripts/forge/publish-integration-args.sh" "$organization" "$factory_repo" "$release" 2>&1) \
+    || { publish_error "the publication's Authorized Integration has no arguments: $printed"; return 1; }
+  mapfile -t args <<<"$printed"
   kubectl "${kubectl_args[@]}" --namespace forgejo exec "$pod" --container forgejo -- \
     forgejo admin user create-authorized-integration "${args[@]}" \
     >"$work/integration.json" 2>"$work/integration.log" \

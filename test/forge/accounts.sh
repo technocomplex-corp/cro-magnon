@@ -61,8 +61,9 @@ echo "==> The publication's Authorized Integration, as technocomplex forge-accou
 # stands for the factory's.
 org="$(jq -r '.organization.name' "$out/config.json")"
 release="$(jq -r '.accounts.release.username' "$out/config.json")"
-mapfile -t integration_args < <("$root/scripts/forge/publish-integration-args.sh" "$org" app "$release")
-[[ "${#integration_args[@]}" -gt 0 ]] || { echo "FAIL: publish-integration-args.sh printed nothing" >&2; exit 1; }
+printed="$("$root/scripts/forge/publish-integration-args.sh" "$org" app "$release")" \
+  || { echo "FAIL: publish-integration-args.sh failed" >&2; exit 1; }
+mapfile -t integration_args <<<"$printed"
 if ! docker exec "$name" forgejo admin user create-authorized-integration "${integration_args[@]}" \
   > "$out/integration.json" 2> "$out/integration.log"; then
   echo "FAIL: Forgejo refused the publication's Authorized Integration: $(cat "$out/integration.log")" >&2

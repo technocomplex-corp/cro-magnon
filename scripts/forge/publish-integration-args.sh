@@ -19,7 +19,8 @@ if [ "$#" -ne 3 ]; then
   exit 2
 fi
 organization=$1 repository=$2 release=$3
-name_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
+# The names technocomplex forge-accounts accepts.
+name_re='^[A-Za-z0-9._-]+$'
 for value in "$organization" "$repository" "$release"; do
   [[ $value =~ $name_re ]] || { echo "error: '$value' is not a Forgejo name" >&2; exit 2; }
 done
