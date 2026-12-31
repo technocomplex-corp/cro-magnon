@@ -701,7 +701,11 @@ the integration's rules, all of them:
 | `ref` | `refs/heads/main` or `refs/tags/v*` |
 | `event_name` | `push` or `workflow_dispatch` |
 
-It grants `write:package` only. Every job of every branch can ask for a token, but a token of
+It grants `write:package` only, on the packages the `release` account may write (its access is
+not limited to one repository: Forgejo refuses a repository-specific integration with a package
+scope, #139). Its arguments are defined once, in
+[`scripts/forge/publish-integration-args.sh`](../scripts/forge/publish-integration-args.sh), which the
+permission tests run against a throwaway Forgejo ([tests](#tests)). Every job of every branch can ask for a token, but a token of
 another branch, workflow, repository or pull request matches no rule and the registry refuses it;
 only the owners push `main` and the tags `v*` (with `release`), so only a merged workflow
 publishes. A change of `images.yaml` by Dev runs on its branch, where its token is refused.
@@ -1080,7 +1084,9 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   `release`, Argo CD and the owner likewise), that the owner's approval and the required checks
   gate a merge and that a new push dismisses the approval, that a second run changes nothing, that
   a change by hand is undone, and that a new repository is not writable by an agent before it is
-  protected;
+  protected; that `release` publishes a package of the organization, which `registry` reads and is
+  refused to publish; and that Forgejo creates the publication's Authorized Integration with the
+  arguments `technocomplex forge-accounts` gives it (`publish-integration-args.sh`);
 - when the tools image, BuildKit or the runner's chart change (`scripts/ci/changed.sh`; the job
   succeeds at once otherwise, keeping its name for the branch protections), the tools image is
   built, and [`test/forge/dind.sh`](../test/forge/dind.sh) runs the runner's

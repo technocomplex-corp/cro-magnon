@@ -431,25 +431,20 @@ publish_error() {
   return 1
 }
 create_integration() { # ORGANIZATION REPO
-  local organization=$1 factory_repo=$2 release pod prefix audience
+  local organization=$1 factory_repo=$2 release pod audience
   release=$(username release)
   pod=$(kubectl "${kubectl_args[@]}" --namespace forgejo get pod \
     --selector app.kubernetes.io/name=forgejo,app.kubernetes.io/instance=forgejo \
     --field-selector status.phase=Running --output name | head -n 1) || true
   [ -n "$pod" ] || { publish_error "no running Forgejo pod: the publication's Authorized Integration is not created"; return 1; }
   # Only the images workflow of the factory's repository, on main or a version tag, pushed or
-  # started by hand there; write:package only.
-  prefix=$organization/$factory_repo/$publish_workflow
+  # started by hand there; write:package only (scripts/forge/publish-integration-args.sh).
+  local args printed
+  printed=$("$factory_clone/scripts/forge/publish-integration-args.sh" "$organization" "$factory_repo" "$release" 2>&1) \
+    || { publish_error "the publication's Authorized Integration has no arguments: $printed"; return 1; }
+  mapfile -t args <<<"$printed"
   kubectl "${kubectl_args[@]}" --namespace forgejo exec "$pod" --container forgejo -- \
-    forgejo admin user create-authorized-integration --username "$release" \
-    --name "publish-$factory_repo-$(date -u +%Y%m%d%H%M%S)" \
-    --description "The images workflow of $organization/$factory_repo pushes to the registry (technocomplex forge-accounts)" \
-    --issuer urn:forgejo:authorized-integrations:actions \
-    --claim-eq "repository=$organization/$factory_repo" \
-    --claim-glob-in "workflow_ref=$prefix@refs/heads/main,$prefix@refs/tags/v*" \
-    --claim-glob-in "ref=refs/heads/main,refs/tags/v*" \
-    --claim-in "event_name=push,workflow_dispatch" \
-    --scope write:package --repo "$organization/$factory_repo" \
+    forgejo admin user create-authorized-integration "${args[@]}" \
     >"$work/integration.json" 2>"$work/integration.log" \
     || { publish_error "creating the publication's Authorized Integration failed (are the accounts on, with $release?): $(head -c 300 "$work/integration.log")"; return 1; }
   audience=$(yq -p json -oy -r '.audience // ""' "$work/integration.json" 2>/dev/null) || true
