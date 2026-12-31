@@ -50,6 +50,8 @@ esac
 EOF
 cat >"$work/bin/docker" <<EOF
 #!/usr/bin/env bash
+# The daemon's hosts allowed in clear HTTP: Forgejo's Service, unless the test says otherwise.
+if [ "\$1" = info ]; then cat "$work/insecure" 2>/dev/null || echo "forgejo-http.forgejo.svc:3000 "; exit 0; fi
 echo "docker \$*" >>"$work/log"
 [ "\$1" != push ] || cp "\$DOCKER_CONFIG/config.json" "$work/pushed-config.json"
 EOF
@@ -106,6 +108,20 @@ if publish >"$work/out" 2>&1; then fail "published without an ID token"; fi
 grep -q "answered HTTP 302, not JSON: <html>" "$work/out" || fail "a login page is not reported: $(cat "$work/out")"
 ! grep -q 'parse error' "$work/out" || fail "jq parsed a login page: $(cat "$work/out")"
 rm "$work/login-page"
+
+# A daemon that does not allow clear HTTP to the job's Forgejo: stops before any request.
+echo "other.example.com:3000 " >"$work/insecure"
+: >"$work/log"
+if publish >"$work/out" 2>&1; then fail "published with a daemon that does not allow clear HTTP to Forgejo's Service"; fi
+grep -q "does not allow clear HTTP to forgejo-http.forgejo.svc:3000" "$work/out" || fail "the daemon's mismatch is not reported: $(cat "$work/out")"
+[ ! -s "$work/log" ] || fail "a request was made with the daemon's mismatch"
+rm "$work/insecure"
+
+# A public address with a sub-path: the ID token is still asked of the Service, at api/actions/.
+: >"$work/log"
+publish env ACTIONS_ID_TOKEN_REQUEST_URL='https://forge.example.com/forgejo/api/actions/_apis/pipelines/workflows/1/idtoken?api-version=2.0' \
+  >"$work/out" 2>&1 || { cat "$work/out"; fail "the publication with a sub-path failed"; }
+grep -qF "$forge/api/actions/_apis/pipelines/workflows/1/idtoken?api-version=2.0" "$work/log" || fail "the sub-path reached the Service: $(cat "$work/log")"
 
 # No audience, no ID token: stops before any request.
 : >"$work/log"

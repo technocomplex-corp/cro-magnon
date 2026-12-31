@@ -102,18 +102,20 @@ server.serve_forever()
 PY
 PUBLISH_TEST_TOKEN="$publish_token" python3 "$out/fake-oidc.py" > "$out/fake-oidc.port" &
 fake_oidc=$!
+trap 'kill "$fake_oidc" 2>/dev/null || true; docker rm -f "$name" "$name-mcp" > /dev/null 2>&1 || true; docker network rm "$name" > /dev/null 2>&1 || true; rm -rf "$out"' EXIT
 for _ in $(seq 50); do [[ -s "$out/fake-oidc.port" ]] && break; sleep 0.1; done
+[[ -s "$out/fake-oidc.port" ]] || { echo "FAIL: the fake ID token endpoint did not start" >&2; exit 1; }
 publish() {
   (cd "$out/publish" && FORGE_URL="$url" OIDC_URL="http://127.0.0.1:$(cat "$out/fake-oidc.port")" REGISTRY_OWNER="$org" \
     PUBLISH_AUDIENCE=test-audience ACTIONS_ID_TOKEN_REQUEST_TOKEN=request-token \
     ACTIONS_ID_TOKEN_REQUEST_URL="https://forge.example.com/api/actions/_apis/pipelines/workflows/1/idtoken?api-version=2.0" \
     "$root/scripts/ci/publish-image.sh" images/tool 1.0.0)
 }
-publish > "$out/publish.log" 2>&1 || { cat "$out/publish.log" >&2; kill "$fake_oidc"; echo "FAIL: the publication failed" >&2; exit 1; }
+publish > "$out/publish.log" 2>&1 || { cat "$out/publish.log" >&2; echo "FAIL: the publication failed" >&2; exit 1; }
 status="$(curl -sS -o /dev/null -w '%{http_code}' -u "forge-admin:$admin_password" "$url/api/v1/packages/$org/container/tool/1.0.0")"
-[[ "$status" == 200 ]] || { cat "$out/publish.log" >&2; kill "$fake_oidc"; echo "FAIL: the image is not a package of $org (HTTP $status)" >&2; exit 1; }
-publish > "$out/publish2.log" 2>&1 || { cat "$out/publish2.log" >&2; kill "$fake_oidc"; echo "FAIL: the second publication failed" >&2; exit 1; }
-grep -q 'already published' "$out/publish2.log" || { kill "$fake_oidc"; echo "FAIL: a published tag was pushed again: $(cat "$out/publish2.log")" >&2; exit 1; }
+[[ "$status" == 200 ]] || { cat "$out/publish.log" >&2; echo "FAIL: the image is not a package of $org (HTTP $status)" >&2; exit 1; }
+publish > "$out/publish2.log" 2>&1 || { cat "$out/publish2.log" >&2; echo "FAIL: the second publication failed" >&2; exit 1; }
+grep -q 'already published' "$out/publish2.log" || { echo "FAIL: a published tag was pushed again: $(cat "$out/publish2.log")" >&2; exit 1; }
 kill "$fake_oidc"
 echo "OK: the images workflow's publication pushes through Forgejo's own address, once per tag"
 

@@ -701,7 +701,8 @@ in clear HTTP inside the cluster, which the runner's Docker daemon allows for th
 the cluster pulls it as `<forge domain>/<organization>/<name>`.
 
 **Its login: an Authorized Integration, no secret** (Forgejo 16 and later). The job asks Forgejo
-for its OpenID Connect token (`enable-openid-connect`), and logs in to the registry with it. The
+for its OpenID Connect token (`enable-openid-connect`), and exchanges it for a registry token at
+Forgejo's `/v2/token` (the Basic password), which Docker then uses to push. The
 forge accepts that token for the integration of the `release` account only when its claims match
 the integration's rules, all of them:
 

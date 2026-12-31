@@ -51,8 +51,18 @@ fi
 [[ $tag =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || fail "$tag is not an image tag"
 forge=${FORGE_URL:-}
 forge=${forge%/}
-[[ $forge =~ ^https?://([a-z0-9.-]+(:[0-9]+)?)$ ]] || fail "FORGE_URL is not http(s)://<host>[:<port>]"
-registry=${BASH_REMATCH[1]}
+forge=${forge,,}
+[[ $forge =~ ^(https?)://([a-z0-9.-]+(:[0-9]+)?)$ ]] || fail "FORGE_URL is not http(s)://<host>[:<port>]"
+registry=${BASH_REMATCH[2]}
+# Docker allows clear HTTP to the loopback by itself (the permission tests' throwaway Forgejo).
+if [ "${BASH_REMATCH[1]}" = http ] && [[ ! $registry =~ ^(127\.[0-9.]+|localhost)(:[0-9]+)?$ ]]; then
+  # The daemon must allow clear HTTP for this very host (charts/forgejo-runner: --insecure-registry
+  # from forgejo.url); otherwise the push would fail after the build, or go elsewhere.
+  insecure=$(docker info --format '{{range $name, $index := .RegistryConfig.IndexConfigs}}{{if not $index.Secure}}{{$name}} {{end}}{{end}}') \
+    || fail "cannot read the Docker daemon's settings"
+  [[ " $insecure " == *" $registry "* ]] \
+    || fail "the Docker daemon does not allow clear HTTP to $registry (FORGE_URL): its --insecure-registry hosts are '${insecure% }'; the runner's forgejo.url and the job's server_url must be the same Service (charts/forgejo-runner)"
+fi
 owner=$(tr '[:upper:]' '[:lower:]' <<<"${REGISTRY_OWNER:-}")
 [[ $owner =~ ^[a-z0-9][a-z0-9._-]*$ ]] || fail "REGISTRY_OWNER is not an organization name"
 [ -n "${PUBLISH_AUDIENCE:-}" ] \
@@ -60,11 +70,14 @@ owner=$(tr '[:upper:]' '[:lower:]' <<<"${REGISTRY_OWNER:-}")
 if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
   fail "no OpenID Connect token for this job: it needs enable-openid-connect: true"
 fi
-# The runner's URL with its origin replaced: /api/actions/_apis/pipelines/workflows/<run>/idtoken?...
+# The runner's URL from its api/actions/ segment on (a ROOT_URL sub-path is the public address's),
+# asked of the Service: api/actions/_apis/pipelines/workflows/<run>/idtoken?...
 oidc=${OIDC_URL:-$forge}
 oidc=${oidc%/}
-token_path=${ACTIONS_ID_TOKEN_REQUEST_URL#*://*/}
-[ "$token_path" != "$ACTIONS_ID_TOKEN_REQUEST_URL" ] || fail "ACTIONS_ID_TOKEN_REQUEST_URL is not a URL"
+case $ACTIONS_ID_TOKEN_REQUEST_URL in
+  */api/actions/*) token_path=api/actions/${ACTIONS_ID_TOKEN_REQUEST_URL#*/api/actions/} ;;
+  *) fail "ACTIONS_ID_TOKEN_REQUEST_URL has no /api/actions/ path" ;;
+esac
 id_token_url=$oidc/$token_path
 repository=$owner/$name
 image=$registry/$repository:$tag
@@ -117,7 +130,7 @@ login
 # Built only when the registry says the tag does not exist (404): any other answer (the registry
 # down, a refused token) stops here, rather than push again over a version that may be published.
 bearer=$(header Authorization "Bearer $registry_token")
-code=$(curl -sS -o /dev/null -w '%{http_code}' -I -H "@$bearer" \
+code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -I -H "@$bearer" \
   -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
   "$forge/v2/$repository/manifests/$tag") || fail "cannot reach the forge's registry at $forge"
 case $code in
