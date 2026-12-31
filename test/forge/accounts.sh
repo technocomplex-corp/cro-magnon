@@ -75,6 +75,48 @@ audience="$(jq -r '.audience // ""' "$out/integration.json")"
   || { echo "FAIL: the integration does not have its four claim rules: $(cat "$out/integration.json")" >&2; exit 1; }
 echo "OK: Forgejo creates the publication's Authorized Integration (audience $audience)"
 
+echo "==> A publication, as the images workflow makes it (scripts/ci/publish-image.sh)"
+# For real against this Forgejo, whose public address (ROOT_URL, http://127.0.0.1:3000/) the job
+# cannot reach, as a forge behind Cloudflare Access (#141): the ID token, the registry's token and
+# the push must all go through FORGE_URL. A fake ID token endpoint stands in for Forgejo's (only an
+# Actions job gets one): it hands out a release token with write:package, which the registry reads
+# from the same Basic password as an ID token.
+publish_token="$(curl -fsS -u "forge-admin:$admin_password" -H 'Content-Type: application/json' \
+  -d '{"name":"publish-test","scopes":["write:package"]}' "$url/api/v1/users/$release/tokens" | jq -r '.sha1')"
+mkdir -p "$out/publish/images/tool"
+printf 'FROM scratch\nCOPY marker /marker\n' > "$out/publish/images/tool/Dockerfile"
+date +%s > "$out/publish/marker"
+cat > "$out/fake-oidc.py" <<'PY'
+import http.server, json, os, sys
+TOKEN = os.environ["PUBLISH_TEST_TOKEN"]
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        ok = self.headers.get("Authorization") == "bearer request-token" and "audience=test-audience" in self.path
+        body = json.dumps({"value": TOKEN} if ok else {"message": "refused"}).encode()
+        self.send_response(200 if ok else 401); self.send_header("Content-Length", str(len(body))); self.end_headers()
+        self.wfile.write(body)
+server = http.server.HTTPServer(("127.0.0.1", 0), H)
+print(server.server_port, flush=True)
+server.serve_forever()
+PY
+PUBLISH_TEST_TOKEN="$publish_token" python3 "$out/fake-oidc.py" > "$out/fake-oidc.port" &
+fake_oidc=$!
+for _ in $(seq 50); do [[ -s "$out/fake-oidc.port" ]] && break; sleep 0.1; done
+publish() {
+  (cd "$out/publish" && FORGE_URL="$url" OIDC_URL="http://127.0.0.1:$(cat "$out/fake-oidc.port")" REGISTRY_OWNER="$org" \
+    PUBLISH_AUDIENCE=test-audience ACTIONS_ID_TOKEN_REQUEST_TOKEN=request-token \
+    ACTIONS_ID_TOKEN_REQUEST_URL="https://forge.example.com/api/actions/_apis/pipelines/workflows/1/idtoken?api-version=2.0" \
+    "$root/scripts/ci/publish-image.sh" images/tool 1.0.0)
+}
+publish > "$out/publish.log" 2>&1 || { cat "$out/publish.log" >&2; kill "$fake_oidc"; echo "FAIL: the publication failed" >&2; exit 1; }
+status="$(curl -sS -o /dev/null -w '%{http_code}' -u "forge-admin:$admin_password" "$url/api/v1/packages/$org/container/tool/1.0.0")"
+[[ "$status" == 200 ]] || { cat "$out/publish.log" >&2; kill "$fake_oidc"; echo "FAIL: the image is not a package of $org (HTTP $status)" >&2; exit 1; }
+publish > "$out/publish2.log" 2>&1 || { cat "$out/publish2.log" >&2; kill "$fake_oidc"; echo "FAIL: the second publication failed" >&2; exit 1; }
+grep -q 'already published' "$out/publish2.log" || { kill "$fake_oidc"; echo "FAIL: a published tag was pushed again: $(cat "$out/publish2.log")" >&2; exit 1; }
+kill "$fake_oidc"
+echo "OK: the images workflow's publication pushes through Forgejo's own address, once per tag"
+
 echo "==> The forge's MCP server, with the token of forge-mcp (docs/mcp-servers.md#tests)"
 # The image and arguments that charts/forge-mcp renders, with this Forgejo's URL, on a network
 # shared with it. Requests carry the Host name of its Service, which the server checks.

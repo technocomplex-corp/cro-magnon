@@ -6,17 +6,30 @@
 # match that integration's rules: this repository, this workflow, the default branch or a version
 # tag. A job of any other branch, workflow or pull request gets a token that the registry refuses.
 #
+# Everything goes to Forgejo through FORGE_URL, its Service in the cluster (the runner's own
+# address, `github.server_url`), never through the forge's public address, which an instance may
+# put behind a login page (Cloudflare Access) and a proxy that limits uploads (#141):
+#   - the ID token: the runner names it on the public address (Forgejo's ROOT_URL); the same path
+#     is asked of FORGE_URL;
+#   - the registry's token: asked of FORGE_URL/v2/token with the ID token, then given to Docker as
+#     a ready token (`registrytoken`), since Forgejo's challenge would send Docker to the public
+#     address for it;
+#   - the push: to the registry at FORGE_URL's host, in clear HTTP inside the cluster (the runner's
+#     Docker daemon allows it for that host, charts/forgejo-runner). The package is the
+#     organization's, whatever the host: the cluster pulls it as <forge domain>/<org>/<name>.
+#
 # Usage: scripts/ci/publish-image.sh DIR [TAG]
-#   DIR   a directory of images/ with a Dockerfile and a VERSION; the image is named after it
+#   DIR   a directory of images/ with a Dockerfile; the image is named after it
 #   TAG   the tag to publish (default: the content of DIR/VERSION)
 #
 # Environment:
-#   REGISTRY                 the forge's host (its registry), for example forge.example.com
+#   FORGE_URL                Forgejo's base URL in the cluster, http://<service>:<port>
 #   REGISTRY_OWNER           the organization the image belongs to
 #   PUBLISH_AUDIENCE         the audience of the Authorized Integration (the repository's Actions
 #                            variable FORGE_PUBLISH_AUDIENCE, written by technocomplex forge-accounts)
 #   ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN
 #                            set by the runner when the job has enable-openid-connect
+#   OIDC_URL                 optional: where to ask for the ID token instead of FORGE_URL (tests)
 #
 # A tag already in the registry is never pushed again (a published version is never rebuilt): it
 # is reported and left as it is.
@@ -36,7 +49,10 @@ if [ -z "$tag" ]; then
   tag=$(tr -d '[:space:]' <"$dir/VERSION")
 fi
 [[ $tag =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]] || fail "$tag is not an image tag"
-[[ ${REGISTRY:-} =~ ^[a-z0-9.-]+(:[0-9]+)?$ ]] || fail "REGISTRY is not a host name"
+forge=${FORGE_URL:-}
+forge=${forge%/}
+[[ $forge =~ ^https?://([a-z0-9.-]+(:[0-9]+)?)$ ]] || fail "FORGE_URL is not http(s)://<host>[:<port>]"
+registry=${BASH_REMATCH[1]}
 owner=$(tr '[:upper:]' '[:lower:]' <<<"${REGISTRY_OWNER:-}")
 [[ $owner =~ ^[a-z0-9][a-z0-9._-]*$ ]] || fail "REGISTRY_OWNER is not an organization name"
 [ -n "${PUBLISH_AUDIENCE:-}" ] \
@@ -44,43 +60,81 @@ owner=$(tr '[:upper:]' '[:lower:]' <<<"${REGISTRY_OWNER:-}")
 if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
   fail "no OpenID Connect token for this job: it needs enable-openid-connect: true"
 fi
-image=$REGISTRY/$owner/$name:$tag
+# The runner's URL with its origin replaced: /api/actions/_apis/pipelines/workflows/<run>/idtoken?...
+oidc=${OIDC_URL:-$forge}
+oidc=${oidc%/}
+token_path=${ACTIONS_ID_TOKEN_REQUEST_URL#*://*/}
+[ "$token_path" != "$ACTIONS_ID_TOKEN_REQUEST_URL" ] || fail "ACTIONS_ID_TOKEN_REQUEST_URL is not a URL"
+id_token_url=$oidc/$token_path
+repository=$owner/$name
+image=$registry/$repository:$tag
 
-export DOCKER_CONFIG
-DOCKER_CONFIG=$(mktemp -d)
-trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-# Logs in with a new token of the job, for the integration's audience: before the check, and again
-# before the push, since a token lasts an hour (Forgejo's default) and a build may last longer. The
-# token stays in memory and the masked log; the registry reads it from the password and ignores
-# the user name.
+work=$(mktemp -d)
+export DOCKER_CONFIG=$work/docker
+mkdir -m 700 "$DOCKER_CONFIG"
+trap 'rm -rf "$work"' EXIT
+# A header file (mode 600) keeps a token off every command line.
+header() { # NAME VALUE -> a file with `NAME: VALUE`
+  local file
+  file=$(mktemp "$work/header.XXXXXX")
+  printf '%s: %s\n' "$1" "$2" >"$file"
+  printf '%s' "$file"
+}
+# Asks Forgejo for a JSON answer; prints its body, or fails with what came back instead.
+get_json() { # WHAT URL CURL-ARGS...
+  local what=$1 url=$2 code
+  shift 2
+  code=$(curl -sS --retry 3 -o "$work/answer" -w '%{http_code}' "$@" "$url") \
+    || fail "$what: $url cannot be reached"
+  if [ "$code" != 200 ] || ! jq -e . "$work/answer" >/dev/null 2>&1; then
+    fail "$what: $url answered HTTP $code, not JSON: $(head -c 200 "$work/answer" | tr -s '[:space:]' ' ')"
+  fi
+  cat "$work/answer"
+}
+
+# Logs in with a new ID token, for the integration's audience: before the check, and again before
+# the push, since a token lasts an hour (Forgejo's default) and a build may last longer.
+registry_token=''
 login() {
-  local jwt
-  jwt=$(curl -fsS --retry 3 -G -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-    --data-urlencode "audience=$PUBLISH_AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -r '.value // empty') \
-    || fail "Forgejo issued no OpenID Connect token"
+  local jwt request basic
+  request=$(header Authorization "bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+  jwt=$(get_json "the job's OpenID Connect token" "$id_token_url" -G -H "@$request" \
+    --data-urlencode "audience=$PUBLISH_AUDIENCE" | jq -r '.value // empty')
   [ -n "$jwt" ] || fail "Forgejo issued no OpenID Connect token"
   echo "::add-mask::$jwt"
-  printf '%s' "$jwt" | docker login "$REGISTRY" --username release --password-stdin >/dev/null \
-    || fail "the forge's registry refused the job's token: are this repository, workflow and ref those of the Authorized Integration (docs/forge.md#the-tools-image)?"
+  # The registry reads the ID token from a Basic password, and ignores the user name.
+  basic=$(header Authorization "Basic $(printf 'release:%s' "$jwt" | base64 -w0)")
+  registry_token=$(get_json "the registry's token (refused: are this repository, workflow and ref those of the Authorized Integration, docs/forge.md#the-tools-image?)" \
+    "$forge/v2/token" -H "@$basic" | jq -r '.token // empty')
+  [ -n "$registry_token" ] || fail "the forge's registry gave no token"
+  echo "::add-mask::$registry_token"
+  # Docker sends a `registrytoken` as is, without the challenge that names the public address.
+  REGISTRY=$registry TOKEN=$registry_token jq -n '{auths: {(env.REGISTRY): {registrytoken: env.TOKEN}}}' \
+    >"$DOCKER_CONFIG/config.json"
 }
 login
 
-# Built only when the registry says the tag does not exist: any other error (the registry down, a
-# refused login) stops here, rather than push again over a version that may be published.
-if answer=$(docker manifest inspect "$image" 2>&1); then
-  echo "$image is already published: a published version is never rebuilt."
-  exit 0
-elif ! grep -qiE 'no such manifest|manifest unknown' <<<"$answer"; then
-  fail "cannot tell whether $image is published: $(head -c 300 <<<"$answer")"
-fi
-echo "==> Build $image"
+# Built only when the registry says the tag does not exist (404): any other answer (the registry
+# down, a refused token) stops here, rather than push again over a version that may be published.
+bearer=$(header Authorization "Bearer $registry_token")
+code=$(curl -sS -o /dev/null -w '%{http_code}' -I -H "@$bearer" \
+  -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+  "$forge/v2/$repository/manifests/$tag") || fail "cannot reach the forge's registry at $forge"
+case $code in
+  200)
+    echo "$repository:$tag is already published: a published version is never rebuilt."
+    exit 0 ;;
+  404) ;;
+  *) fail "cannot tell whether $repository:$tag is published: the registry answered HTTP $code" ;;
+esac
+echo "==> Build $repository:$tag"
 docker build --file "$dir/Dockerfile" --tag "$image" .
 if [ -x "$dir/smoke-test.sh" ]; then
-  echo "==> Smoke test of $image"
+  echo "==> Smoke test of $repository:$tag"
   "$dir/smoke-test.sh" "$image"
 fi
-echo "==> Push $image"
+echo "==> Push $repository:$tag (to the forge's registry, at $registry in the cluster)"
 login
 docker push "$image"
-docker logout "$REGISTRY" >/dev/null
-echo "Published $image"
+docker rmi "$image" >/dev/null 2>&1 || true
+echo "Published $repository:$tag"

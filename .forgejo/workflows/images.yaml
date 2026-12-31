@@ -74,15 +74,14 @@ jobs:
       - run: scripts/ci/runner-tools.sh docker jq
       - name: Publish the images of this ref
         env:
-          SERVER_URL: ${{ github.server_url }}
+          # Forgejo's Service in the cluster (the runner's address): the ID token, the registry's
+          # token and the push go there, never through the public address (scripts/ci/publish-image.sh).
+          FORGE_URL: ${{ github.server_url }}
           REGISTRY_OWNER: ${{ github.repository_owner }}
           PUBLISH_AUDIENCE: ${{ vars.FORGE_PUBLISH_AUDIENCE }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          # The forge's host is its registry's.
-          REGISTRY=${SERVER_URL#*://}
-          export REGISTRY=${REGISTRY%%/*}
           if [ "$REF_TYPE" = tag ]; then
             # A release: the images without a VERSION, tagged with the release's version.
             [[ $REF_NAME =~ ^v([0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?)$ ]] \

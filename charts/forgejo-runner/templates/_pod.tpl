@@ -196,6 +196,12 @@ spec:
           exec dockerd-entrypoint.sh dockerd --host=unix:///run/dind/docker.sock --group=1000 \
             --mtu="$mtu" --default-network-opt="bridge=com.docker.network.driver.mtu=$mtu" "$@"
         - dind
+        {{- /* Forgejo's registry through its Service, in clear HTTP inside the cluster: the images
+        workflow pushes there, never through the public address (docs/forge.md#the-tools-image). */}}
+        {{- $forge := urlParse $values.forgejo.url }}
+        {{- if eq $forge.scheme "http" }}
+        - {{ printf "--insecure-registry=%s" $forge.host | quote }}
+        {{- end }}
         {{- range $values.dind.extraArgs }}
         - {{ . | quote }}
         {{- end }}
