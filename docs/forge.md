@@ -681,10 +681,12 @@ default of `charts/forgejo-runner` (`registry.host` and `keda.organization`; an 
 its own `toolsImage.repository`). Nobody pushes it by hand, and no workflow holds a token.
 
 **Publication.** The [`images`](../.forgejo/workflows/images.yaml) workflow runs on a push to
-`main` that touches `images/`, or when an owner starts it (`workflow_dispatch`, on `main`). On a
-`fresh` pod, for each directory of `images/`, it builds the image at its `VERSION` and pushes it
+`main` that touches `images/`, when an owner starts it (`workflow_dispatch`, on `main`), and on a
+release tag `v*`. On a `fresh` pod, on `main` it builds each directory of `images/` that has a
+`VERSION` at that `VERSION`, and on a release tag `v<version>` each one without (Dev's images,
+[dev.md](dev.md#images)) at `<version>`; it runs the directory's `smoke-test.sh` if any, and pushes
 ([`scripts/ci/publish-image.sh`](../scripts/ci/publish-image.sh)), unless the registry already has
-that tag: a published version is never rebuilt. The forge's pull request checks (`forge`
+that tag: a published tag is never rebuilt. The forge's pull request checks (`forge`
 workflow) refuse a change of the directory without a new `VERSION`.
 
 **Its login: an Authorized Integration, no secret** (Forgejo 16 and later). The job asks Forgejo

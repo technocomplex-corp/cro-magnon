@@ -1,0 +1,38 @@
+#!/bin/sh
+# Call the self-hosted forge's API as its account, with the same trust as git
+# (system roots, or the certificate pinned at start). Stands in for tea while the
+# forge's certificate is only pinned by key (bootstrap); works in every mode.
+#
+#   orca-forge-api METHOD PATH [JSON-BODY]
+#   orca-forge-api GET  /user
+#   orca-forge-api POST /repos/<org>/<repo>/pulls '{"title":"…","head":"feat/x","base":"main","body":"…"}'
+#   orca-forge-api POST /repos/<org>/<repo>/issues '{"title":"…","body":"…"}'
+#
+# PATH is relative to /api/v1. Prints the JSON answer; exits non-zero on HTTP >= 400.
+set -eu
+dir="${ORCA_FORGE_RUN_DIR:-/run/orca-forge}"
+[ $# -ge 2 ] || { sed -n '6,10p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+if [ ! -r "${dir}/token" ] || [ ! -r "${dir}/url" ]; then
+  echo "orca-forge-api: the forge is not configured in this container (no token in ${dir})." >&2
+  exit 1
+fi
+method=$1 path=$2 body=${3:-}
+case "$path" in /*) ;; *) path="/${path}" ;; esac
+set -- -sS --fail-with-body --max-time 30 -X "$method" -H 'Accept: application/json'
+if [ "$(cat "${dir}/tls" 2>/dev/null)" = pinned ]; then
+  # The exact-key pin is the check (curl enforces it with verification off).
+  set -- "$@" --insecure --pinnedpubkey "$(cat "${dir}/pin")"
+fi
+# The token header from a private file, the body from stdin: neither on the command
+# line, and a body starting with '@' is sent as is, never read as a file name.
+hdr=$(mktemp "${dir}/.api.XXXXXX")
+trap 'rm -f "$hdr"' EXIT
+printf 'Authorization: token %s\n' "$(cat "${dir}/token")" >"$hdr"
+set -- "$@" -H "@${hdr}"
+if [ -n "$body" ]; then
+  printf '%s' "$body" | curl "$@" -H 'Content-Type: application/json' --data-binary @- \
+    "$(cat "${dir}/url")/api/v1${path}"
+else
+  curl "$@" "$(cat "${dir}/url")/api/v1${path}"
+fi
+echo

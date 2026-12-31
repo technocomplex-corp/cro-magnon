@@ -1,0 +1,28 @@
+#!/bin/sh
+# tea (Forgejo / Gitea CLI) on the self-hosted forge, signed in as its account.
+#
+# Wraps the pinned binary (/opt/tea/tea): tea's environment login
+# (GITEA_INSTANCE_URL + GITEA_TOKEN) is built from the tmpfs that orca-forge-setup
+# fills at container start, so the token is never written to tea's config file.
+# tea matches it against the repository's remote, like any other login.
+dir="${ORCA_FORGE_RUN_DIR:-/run/orca-forge}"
+if [ ! -r "${dir}/token" ] || [ ! -r "${dir}/url" ]; then
+  echo "tea: the forge is not configured in this container (no token in ${dir})." >&2
+  echo "     Set ORCA_FORGE_HOST and its credentials, then restart Orca." >&2
+  exit 1
+fi
+if [ "$(cat "${dir}/tls" 2>/dev/null)" = pinned ]; then
+  echo "tea: the forge's certificate is not publicly trusted yet; it is pinned by key, which tea" >&2
+  echo "     cannot check (bootstrap). Use orca-forge-api meanwhile, e.g.:" >&2
+  echo "       orca-forge-api POST /repos/<org>/<repo>/pulls '{\"title\":\"…\",\"head\":\"feat/x\",\"base\":\"main\"}'" >&2
+  echo "     tea works once the forge has a publicly trusted certificate and Orca restarted." >&2
+  exit 1
+fi
+GITEA_INSTANCE_URL=$(cat "${dir}/url")
+GITEA_TOKEN=$(cat "${dir}/token")
+export GITEA_INSTANCE_URL GITEA_TOKEN
+# tea falls back to GH_TOKEN when GITEA_TOKEN is empty: never send a GitHub token
+# to the forge. And never skip TLS verification: tea runs only on a publicly
+# trusted certificate (system roots).
+unset GH_TOKEN GITHUB_TOKEN GITEA_INSTANCE_INSECURE
+exec /opt/tea/tea "$@"

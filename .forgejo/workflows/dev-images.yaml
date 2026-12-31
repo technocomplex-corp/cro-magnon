@@ -1,0 +1,86 @@
+name: dev-images
+
+# Checks of Dev's images (docs/dev.md#images): the scripts and the console's tests, then both images
+# built and smoke-tested with the runner's Docker daemon: the runtime starts and passes its health
+# check, the console answers its own and refuses a request without Cloudflare Access, the preview
+# answers its health request. The images workflow publishes them with a release.
+
+on:
+  pull_request:
+    paths:
+      - images/orca/**
+      - images/orca-preview/**
+      - .forgejo/workflows/dev-images.yaml
+  push:
+    branches: [main]
+    paths:
+      - images/orca/**
+      - images/orca-preview/**
+      - .forgejo/workflows/dev-images.yaml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-images-${{ github.ref }}
+  # Never cancel runs on main: every merged commit is validated.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scripts:
+    name: Scripts and console tests
+    runs-on: docker
+    timeout-minutes: 10
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci/runner-tools.sh shellcheck python3
+      - name: shellcheck
+        run: |
+          shellcheck images/orca/docker/entrypoint.sh images/orca/docker/healthcheck.sh images/orca/docker/orca-* \
+            images/orca/docker/tea images/orca/scripts/*.sh images/orca/*.sh images/orca-preview/*.sh
+      - name: The console's tests (stdlib only)
+        run: python3 -m unittest discover -s images/orca/console/tests
+      - name: Every download of the runtime image is pinned
+        run: |
+          for arg in ORCA_VERSION ORCA_APPIMAGE_SHA256_AMD64 ORCA_APPIMAGE_SHA256_ARM64 CLAUDE_CODE_VERSION \
+            CLAUDE_CODE_SHA256_AMD64 CLAUDE_CODE_SHA256_ARM64 GH_VERSION GH_SHA256_AMD64 GH_SHA256_ARM64 \
+            TEA_VERSION TEA_SHA256_AMD64 TEA_SHA256_ARM64; do
+            grep -qE "^ARG $arg=\"?[0-9a-zA-Z.]+\"?$" images/orca/Dockerfile || { echo "::error::ARG $arg is not pinned"; exit 1; }
+          done
+          grep -qE '^ARG UBUNTU_IMAGE=.*@sha256:[0-9a-f]{64}$' images/orca/Dockerfile || { echo "::error::the base image is not pinned by digest"; exit 1; }
+          grep -qE '^FROM .*@sha256:[0-9a-f]{64}$' images/orca-preview/Dockerfile || { echo "::error::the preview's base image is not pinned by digest"; exit 1; }
+          grep -q 'DISABLE_UPDATES=1' images/orca/Dockerfile || { echo "::error::Claude Code's updates are not blocked"; exit 1; }
+          # Every curl of the image is followed by a sha256sum check (the license text excepted).
+          downloads=$(grep -c 'curl -f' images/orca/Dockerfile)
+          checks=$(grep -c 'sha256sum -c' images/orca/Dockerfile)
+          [ "$checks" -ge $((downloads - 1)) ] || { echo "::error::a download of images/orca/Dockerfile is not checked ($downloads downloads, $checks checks)"; exit 1; }
+          for dir in images/orca images/orca-preview; do
+            [ ! -e "$dir/VERSION" ] || { echo "::error::$dir is published with each release: no VERSION"; exit 1; }
+          done
+
+  images:
+    name: Build and smoke test
+    # host: the tools image (docker, buildx), with the runner's Docker daemon.
+    runs-on: host
+    timeout-minutes: 60
+    env:
+      # Tags of this run only: the warm runners' daemon is shared by the jobs it takes.
+      RUNTIME_IMAGE: dev-images-orca:${{ github.run_id }}
+      PREVIEW_IMAGE: dev-images-orca-preview:${{ github.run_id }}
+    steps:
+      - uses: https://github.com/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the runtime image
+        run: docker build --file images/orca/Dockerfile --tag "$RUNTIME_IMAGE" .
+      - name: Smoke test of the runtime and the console
+        run: images/orca/smoke-test.sh "$RUNTIME_IMAGE"
+      - name: Build the preview image
+        run: docker build --file images/orca-preview/Dockerfile --tag "$PREVIEW_IMAGE" .
+      - name: Smoke test of the preview
+        run: images/orca-preview/smoke-test.sh "$PREVIEW_IMAGE"
+      - name: Remove this run's tags
+        if: always()
+        run: docker rmi "$RUNTIME_IMAGE" "$PREVIEW_IMAGE" >/dev/null 2>&1 || true

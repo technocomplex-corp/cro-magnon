@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Orca · Console</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">Orca <span>Console</span></div>
+    <div class="meta" id="meta"></div>
+  </header>
+
+  <main>
+    <section class="card" aria-labelledby="pair-title">
+      <h2 id="pair-title">Connect a device</h2>
+      <div class="targets" role="radiogroup" aria-label="Device type">
+        <button class="target" role="radio" data-target="desktop" aria-checked="true">
+          <strong>Orca app</strong><small id="t-desktop">local network</small>
+        </button>
+        <button class="target" role="radio" data-target="browser" aria-checked="false">
+          <strong>Browser</strong><small id="t-browser">public access</small>
+        </button>
+        <button class="target" role="radio" data-target="mobile" aria-checked="false">
+          <strong>Orca Mobile</strong><small>QR code · local network</small>
+        </button>
+      </div>
+      <div class="actions">
+        <button class="primary" id="create">Create the link</button>
+      </div>
+      <div id="link" hidden></div>
+    </section>
+
+    <section class="card" aria-labelledby="dev-title">
+      <div class="card-head">
+        <h2 id="dev-title">Paired devices</h2>
+        <button class="ghost" id="refresh">Refresh</button>
+      </div>
+      <div id="devices"><p class="muted">Loading…</p></div>
+    </section>
+
+    <section class="card" aria-labelledby="gh-title">
+      <h2 id="gh-title">GitHub</h2>
+      <p class="muted lead">The account the agents use for <code>gh</code> and repositories over HTTPS.</p>
+      <div id="github"><p class="muted">Loading…</p></div>
+    </section>
+
+    <section class="card" aria-labelledby="ssh-title">
+      <h2 id="ssh-title">Git SSH key</h2>
+      <p class="muted lead">The server's public key, to authorize once at the git host for repositories over SSH.</p>
+      <div id="ssh"><p class="muted">Loading…</p></div>
+    </section>
+
+    <section class="card" aria-labelledby="claude-title">
+      <h2 id="claude-title">Claude Code</h2>
+      <p class="muted lead">The version of <code>claude</code> the agents run.</p>
+      <div id="claude"><p class="muted">Loading…</p></div>
+    </section>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

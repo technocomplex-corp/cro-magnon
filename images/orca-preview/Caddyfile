@@ -1,0 +1,22 @@
+# Preview proxy: https://<preview hostname>/ -> the dev server on port 8080 inside
+# the `orca` container. Runs in the runtime's network namespace, so "localhost"
+# here is the container's loopback: a dev server bound to localhost only is
+# reachable without `--host 0.0.0.0`.
+{
+	# No admin API, no saved config, no certificates: TLS ends at the front proxy.
+	admin off
+	persist_config off
+	auto_https off
+}
+
+:{$ORCA_PREVIEW_PORT:8094} {
+	# "localhost" (not 127.0.0.1): a dev server may listen on ::1 only; Caddy
+	# tries both. WebSockets (HMR) are proxied as is.
+	# Healthcheck: answered by Caddy itself, so it proves the proxy is up with this
+	# config loaded whether or not a dev server is running. A plain GET cannot be
+	# the probe: with no dev server it gets a 502, which wget treats as a failure.
+	@health header X-Orca-Preview-Health 1
+	respond @health 200
+
+	reverse_proxy localhost:{$ORCA_PREVIEW_TARGET_PORT:8080}
+}

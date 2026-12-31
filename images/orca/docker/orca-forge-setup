@@ -1,0 +1,204 @@
+#!/usr/bin/env bash
+#
+# Prepare access to a self-hosted Forgejo / Gitea forge, at container start.
+#
+# Run by the entrypoint when ORCA_FORGE_HOST is set. It writes, into the tmpfs
+# ORCA_FORGE_RUN_DIR (default /run/orca-forge), everything git, tea and Orca need:
+#
+#   url        https://<host>[:<port>], the forge's base URL
+#   user       the forge account the token belongs to (ORCA_FORGE_USER)
+#   token      the account's API token (0600), from ORCA_GITEA_TOKEN or Infisical
+#   tls        how the forge's certificate is trusted: public, pinned or unreachable
+#   pin        (pinned) sha256//<base64> of the certificate's public key
+#   cert.pem   (pinned) the certificate the forge presented
+#   gitconfig  git settings for that URL only: the credential helper, and the pin
+#
+# Certificate: at each start the forge's certificate is fetched from its internal
+# address (openssl s_client to ORCA_FORGE_IP:ORCA_FORGE_PORT, SNI ORCA_FORGE_HOST).
+#   - Publicly trusted (e.g. Let's Encrypt; the handshake verifies against the
+#     system roots, name included): the system roots are used, no pin.
+#   - Otherwise (bootstrap: the ingress's default self-signed certificate): that
+#     exact certificate's public key is pinned for git, for the forge's URL only
+#     (http.pinnedPubkey; sslVerify off for that URL only, the pin still
+#     enforced), and its SHA-256 fingerprint is logged. The fetched certificate is
+#     never made a trusted root: tea and Orca's API calls cannot pin a key, so they
+#     wait for a publicly trusted certificate (orca-forge-api, curl with the same
+#     pin, stands in for tea meanwhile).
+# Trust on first use, at every start: an attacker on the LAN at that moment could
+# get pinned; compare the logged fingerprint with the forge's. A new certificate
+# on the forge (ingress restart, Let's Encrypt) is picked up by restarting Orca.
+#
+# /etc/gitconfig includes that gitconfig (a missing include is ignored by git), so
+# nothing is written to the persistent home: a restart rebuilds it, and a removed
+# setting does not linger.
+#
+# The token comes, in this order, from:
+#   1. ORCA_GITEA_TOKEN in the environment (escape hatch, e.g. a test token);
+#   2. Infisical, with a machine identity (Universal Auth, read by
+#      orca-infisical-secret): INFISICAL_CLIENT_ID,
+#      INFISICAL_CLIENT_SECRET, INFISICAL_PROJECT_ID, INFISICAL_API_URL
+#      (required, the instance's Infisical), INFISICAL_ENVIRONMENT (default prod),
+#      INFISICAL_SECRET_PATH (default /) and ORCA_FORGE_TOKEN_SECRET (default
+#      FORGE_DEV_TOKEN).
+#
+# Exit status: 0 when the forge is usable (token written, and the forge accepted
+# it or could not be reached yet), 1 otherwise (no token, token refused, TLS
+# failure). The entrypoint only warns on failure: GitHub keeps working without it.
+
+set -euo pipefail
+umask 077
+
+log() { printf '[forge] %s\n' "$*" >&2; }
+fail() { printf '[forge] ERROR: %s\n' "$*" >&2; exit 1; }
+
+dir="${ORCA_FORGE_RUN_DIR:-/run/orca-forge}"
+host="${ORCA_FORGE_HOST:-}"
+port="${ORCA_FORGE_PORT:-443}"
+user="${ORCA_FORGE_USER:-}"
+
+[ -n "$host" ] || fail "ORCA_FORGE_HOST is not set"
+[[ $host =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || fail "ORCA_FORGE_HOST '${host}' is not a host name"
+if ! [[ $port =~ ^[0-9]{1,5}$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+  fail "ORCA_FORGE_PORT '${port}' is not a port"
+fi
+[[ $user =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,38}$ ]] || fail "ORCA_FORGE_USER '${user}' is not a forge account name"
+
+url="https://${host}"
+[ "$port" = 443 ] || url="${url}:${port}"
+
+# compose's extra_hosts falls back to 127.0.0.1 when ORCA_FORGE_IP is unset, which
+# would silently send everything to this container.
+case "$(getent hosts "$host" | awk 'NR==1 {print $1}')" in
+  127.*|::1) fail "${host} resolves to loopback in this container: set ORCA_FORGE_IP to the forge's internal address" ;;
+esac
+
+mkdir -p "$dir" 2>/dev/null || true
+if [ ! -d "$dir" ] || [ ! -w "$dir" ]; then fail "'${dir}' is not writable (is its tmpfs mounted?)"; fi
+chmod 700 "$dir"
+if [ "$(stat -f -c %T "$dir")" != tmpfs ]; then
+  log "WARNING: '${dir}' is not a tmpfs: the token is written to the container's disk."
+fi
+rm -f "$dir/token" "$dir/url" "$dir/user" "$dir/tls" "$dir/pin" "$dir/cert.pem" "$dir/ca.pem" \
+  "$dir/gitconfig" "$dir/.auth"
+[ -z "${ORCA_FORGE_CA_PEM_B64:-}" ] \
+  || log "WARNING: ORCA_FORGE_CA_PEM_B64 is no longer used (the certificate is fetched and pinned); remove it."
+trap 'rm -f "$dir/.auth" "$dir/.chain"' EXIT
+
+# --- certificate ------------------------------------------------------------------
+ip="${ORCA_FORGE_IP:-$(getent hosts "$host" | awk 'NR==1 {print $1}')}"
+[ -n "$ip" ] || fail "cannot resolve ${host}: set ORCA_FORGE_IP"
+case "$ip" in *:*) target="[${ip}]:${port}" ;; *) target="${ip}:${port}" ;; esac
+
+tls=unreachable pin=""
+# Publicly trusted? A TLS handshake only (no HTTP: a slow backend must not look
+# untrusted), verified against the system roots, name included.
+if timeout 15 openssl s_client -connect "$target" -servername "$host" -verify_return_error \
+     -verify_hostname "$host" -CAfile /etc/ssl/certs/ca-certificates.crt </dev/null >/dev/null 2>&1; then
+  tls=public
+  log "certificate: publicly trusted (system roots, no pin)"
+elif timeout 15 openssl s_client -connect "$target" -servername "$host" </dev/null 2>/dev/null \
+       | openssl x509 -outform PEM >"$dir/.chain" 2>/dev/null && [ -s "$dir/.chain" ]; then
+  tls=pinned
+  mv "$dir/.chain" "$dir/cert.pem"; chmod 644 "$dir/cert.pem"
+  pin="sha256//$(openssl x509 -in "$dir/cert.pem" -pubkey -noout | openssl pkey -pubin -outform der \
+    | openssl dgst -sha256 -binary | base64)"
+  printf '%s\n' "$pin" >"$dir/pin"; chmod 644 "$dir/pin"
+  log "certificate: NOT publicly trusted; pinned for ${url} only:"
+  log "  $(openssl x509 -in "$dir/cert.pem" -noout -fingerprint -sha256)"
+  log "  $(openssl x509 -in "$dir/cert.pem" -noout -subject -enddate | paste -sd ' ' -)"
+  log "  git checks this exact public key; tea and Orca's pull request integration wait for"
+  log "  a publicly trusted certificate (meanwhile: orca-forge-api)"
+else
+  log "WARNING: no TLS answer from ${target} (SNI ${host}): nothing pinned. Restart Orca once the forge answers."
+fi
+printf '%s\n' "$tls" >"$dir/tls"; chmod 644 "$dir/tls"
+
+# --- token ---------------------------------------------------------------------
+token=""
+if [ -n "${ORCA_GITEA_TOKEN:-}" ]; then
+  token="$ORCA_GITEA_TOKEN"
+  log "token: ORCA_GITEA_TOKEN from the environment"
+elif [ -n "${INFISICAL_CLIENT_ID:-}" ]; then
+  secret_name="${ORCA_FORGE_TOKEN_SECRET:-FORGE_DEV_TOKEN}"
+  # orca-infisical-secret prints the value for us to capture, and its reasons on stderr.
+  token=$(/usr/local/bin/orca-infisical-secret "$secret_name") \
+    || fail "no forge token: ${secret_name} could not be read from Infisical (see the [infisical] line above)"
+  log "token: ${secret_name} from Infisical (project ${INFISICAL_PROJECT_ID}, ${INFISICAL_ENVIRONMENT:-prod})"
+else
+  fail "no token: set INFISICAL_CLIENT_ID / INFISICAL_CLIENT_SECRET / INFISICAL_PROJECT_ID (or ORCA_GITEA_TOKEN)"
+fi
+[[ $token =~ ^[A-Za-z0-9_-]+$ ]] || fail "the forge token has unexpected characters"
+
+printf '%s' "$token" >"$dir/token"
+chmod 600 "$dir/token"
+(umask 022; printf '%s\n' "$url" >"$dir/url"; printf '%s\n' "$user" >"$dir/user")
+
+# --- git ------------------------------------------------------------------------
+# Scoped to the forge's URL: other hosts keep their own helpers (gh for github.com).
+# The empty `helper =` drops the helpers configured before it (system level). git
+# reads ~/.gitconfig AFTER this file, so a global credential.helper (store, cache)
+# would still be called after a successful push and could save the token on the
+# persistent home: warn about it below.
+(
+  umask 022
+  {
+    printf '# Written by orca-forge-setup at container start. Do not edit.\n'
+    printf '[credential "%s"]\n\thelper =\n\thelper = /usr/local/bin/orca-forge-credential\n\tusername = %s\n' "$url" "$user"
+    if [ -n "$pin" ]; then
+      # The exact-key pin is the check (libcurl enforces it with verification
+      # off; the certificate may not even name the forge), for this URL only.
+      printf '[http "%s/"]\n\tsslVerify = false\n\tpinnedPubkey = %s\n' "$url" "$pin"
+    fi
+  } >"$dir/gitconfig"
+)
+
+if helpers=$(HOME="${HOME:-/nonexistent}" git config --global --get-all credential.helper 2>/dev/null) \
+   && [ -n "$helpers" ]; then
+  log "WARNING: ~/.gitconfig sets credential.helper ($(paste -sd ' ' - <<<"$helpers")): git also hands it"
+  log "         the forge token after each push. Remove it, or scope it: credential.https://github.com.helper"
+fi
+
+# --- check ----------------------------------------------------------------------
+# Who the token is, through the same name, port and trust the agents use. A refused
+# token or a TLS failure makes the forge unusable; an unreachable forge may only be
+# starting, so it is reported but not fatal.
+curl_ca=()
+[ -z "$pin" ] || curl_ca=(--insecure --pinnedpubkey "$pin")
+printf 'Authorization: token %s\n' "$token" >"$dir/.auth"
+unset token
+rc=0
+code=$(curl -sS --max-time 10 "${curl_ca[@]}" -H "@${dir}/.auth" -o "$dir/.user.json" \
+  -w '%{http_code}' "${url}/api/v1/user" 2>"$dir/.curl.err") || rc=$?
+rm -f "$dir/.auth"
+err=$(head -n1 "$dir/.curl.err"); login=$(jq -r '.login // empty' "$dir/.user.json" 2>/dev/null || true)
+rm -f "$dir/.curl.err" "$dir/.user.json"
+case "$rc" in
+  0) ;;
+  35|51|58|59|60|77|83|90|91)
+    if [ "$tls" = unreachable ]; then
+      # Nothing was fetched: the forge's TLS came up after the probe. Not ready yet.
+      log "WARNING: ${url}: no usable TLS at start (${err}). Restart Orca once the forge answers."
+      exit 0
+    fi
+    # The git settings go too: left in place, they would still reset the URL's
+    # credential helpers to one with no token.
+    rm -f "$dir/token" "$dir/gitconfig"
+    fail "${url}: TLS check failed (${err}): the forge's certificate changed since it was fetched, or something answers in its place" ;;
+  *)
+    log "WARNING: ${url} unreachable for now (${err}); git and tea will retry when used."
+    exit 0 ;;
+esac
+case "$code" in
+  200)
+    if [ "$login" = "$user" ]; then
+      log "${url}: signed in as ${login}"
+    else
+      log "WARNING: ${url}: the token belongs to '${login:-?}', not to ORCA_FORGE_USER '${user}'"
+    fi ;;
+  401|403)
+    rm -f "$dir/token" "$dir/gitconfig"
+    fail "${url} refused the token (HTTP ${code}): revoked, expired, or not ${user}'s" ;;
+  *)
+    log "WARNING: ${url}/api/v1/user answered HTTP ${code}; continuing" ;;
+esac
+exit 0
