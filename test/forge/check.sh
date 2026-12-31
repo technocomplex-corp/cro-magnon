@@ -220,6 +220,16 @@ fi
 if helm template forgejo-runner "$root/charts/forgejo-runner" "${keda_api[@]}" --set registry.host=https://forge.example.com > /dev/null 2>&1; then
   fail "the runner accepts a URL as registry.host"
 fi
+# The jobs' Docker daemon pushes to Forgejo's registry through its Service, in clear HTTP for that
+# host only (the images workflow, #141); not with an https forgejo.url.
+for template in "$out/forgejo-runner-scaledjob-pod.yaml:.spec.template" "$out/forgejo-runner-warm.txt:.spec.template"; do
+  [[ "$(yq "${template#*:}.spec.initContainers[] | select(.name == \"dind\") | .command[] | select(test(\"^--insecure-registry\"))" "${template%%:*}")" \
+    == "--insecure-registry=forgejo-http.forgejo.svc:3000" ]] \
+    || fail "the Docker daemon of ${template%%:*} does not reach Forgejo's registry through its Service"
+done
+https_dind="$(helm template forgejo-runner "$root/charts/forgejo-runner" "${runner_instance[@]}" "${keda_api[@]}" \
+  --set forgejo.url=https://forge.example.com | yq 'select(.kind == "StatefulSet") | .spec.template.spec.initContainers[] | select(.name == "dind") | .command[]')"
+! grep -q -- '--insecure-registry' <<<"$https_dind" || fail "an https forgejo.url still allows clear HTTP to the registry"
 # The pull Secret: a dockerconfigjson built by External Secrets from the store's two keys.
 helm template forgejo-runner-secrets "$root/charts/component-secrets" --namespace forgejo-runner \
   --values "$root/values/forgejo-runner/external-secrets.yaml" "${keda_api[@]}" > "$out/runner-secrets.yaml"
