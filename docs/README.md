@@ -35,6 +35,9 @@ content: documentation specific to one installation lives in the private infra r
 - [Dev in the cluster](dev.md): the `dev` component, Orca with its console and preview proxy on
   one home volume, its secrets, access through Cloudflare Access, the forge through its Service,
   its nightly backup and restore; how to turn it on.
+- [Design: a light Orca Server image](orca-server-image.md): Dev's image on Orca's server-only
+  package, without the browser client; agents, git accounts and forge CLIs à la carte from the
+  console, MCP servers in Orca's own settings (**Proposed**, cro-magnon#145), with what was tested.
 - [Agent gateway](agent-gateway.md): `agent-gateway`, agentgateway in front of the factory's MCP
   servers: agents identified by their ServiceAccount token, every tool denied until an access rule
   allows it, every call logged; its version and how to bump it, how to turn it on.
