@@ -1,9 +1,9 @@
 {{- /*
-One Ingress per part whose host is set: the browser client (the runtime, WebSockets included), the
-console, the preview. Each host goes behind Cloudflare Access (docs/dev.md#access).
+One Ingress per part whose host is set: the console, the preview. Each host goes behind Cloudflare
+Access (docs/dev.md#access). None for the runtime: Orca Server has no browser client.
 */ -}}
 {{- if .Values.ingress.enabled }}
-{{- $parts := list (list "runtime" .Values.runtime.port true) (list "console" .Values.console.port .Values.console.enabled) (list "preview" .Values.preview.port .Values.preview.enabled) }}
+{{- $parts := list (list "console" .Values.console.port .Values.console.enabled) (list "preview" .Values.preview.port .Values.preview.enabled) }}
 {{- range $parts }}
 {{- $part := index . 0 }}
 {{- $host := get $.Values.ingress.hosts $part }}

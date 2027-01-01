@@ -8,18 +8,18 @@
 #
 # Usage (any other `orca-ide pair` flag passes through):
 #   orca-pair                 # Orca app on the LAN  -> ws://<ORCA_PAIRING_ADDRESS>
-#   orca-pair --public        # browser client       -> wss://<ORCA_PUBLIC_ADDRESS>
 #   orca-pair --mobile        # Orca Mobile (QR + link, LAN)
 #   orca-pair --rotate        # replace the unused link
 #   orca-pair devices         # list paired devices
 #   orca-pair revoke <id>     # revoke one
 #
-# The operator console does the same from a browser.
+# The operator console does the same from a browser. There is no browser client: the Orca Server
+# package has none.
 # A pairing link grants full access to this runtime: treat it like a password.
 
 set -eu
 
-ORCA_IDE=/opt/orca/bin/orca-ide
+ORCA_IDE="${ORCA_SERVER_DIR:-/opt/orca-server}/bin/orca-ide"
 
 case "${1:-}" in
   devices) exec "$ORCA_IDE" pair "$@" ;;
@@ -34,20 +34,13 @@ esac
 address="${ORCA_PAIRING_ADDRESS:-}"
 explicit=false
 for arg in "$@"; do
-  case "$arg" in --address|--address=*) explicit=true ;; esac
+  case "$arg" in
+    --address|--address=*) explicit=true ;;
+    --public)
+      echo "orca-pair: no browser client on this server (Orca Server has none): pair the desktop app or Orca Mobile." >&2
+      exit 2 ;;
+  esac
 done
-
-# Rebuild the argument list without --public, preserving every other argument as is.
-first=true
-for arg in "$@"; do
-  if $first; then set --; first=false; fi
-  if [ "$arg" = "--public" ]; then
-    address="${ORCA_PUBLIC_ADDRESS:?--public needs ORCA_PUBLIC_ADDRESS (e.g. https://orca.example.com)}"
-  else
-    set -- "$@" "$arg"
-  fi
-done
-
 if $explicit; then
   exec "$ORCA_IDE" pair "$@"
 fi

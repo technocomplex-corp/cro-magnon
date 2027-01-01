@@ -1,0 +1,3 @@
+# More targets of the Dockerfile, each published as an image of that name (scripts/ci/publish-image.sh).
+# The factory's Dev: the light image plus the C toolchain.
+orca-dev

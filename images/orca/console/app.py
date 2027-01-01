@@ -7,12 +7,12 @@ namespace. Pairing goes through the `orca-ide pair` CLI (it asks the runtime
 running for this profile), so no Docker socket is involved.
 
 What it does, and nothing more:
-  * create pairing links (desktop app on the LAN, browser client, Orca Mobile + QR);
+  * create pairing links (desktop app and Orca Mobile + QR, on the LAN or VPN; Orca Server has no
+    browser client);
   * list paired devices and revoke one;
   * git accounts on GitHub, GitLab, Gitea and Forgejo, the rules that pick one per
     repository, and the forge CLIs (gitaccounts.py);
   * show the git SSH public key to authorise at the git host;
-  * show which `claude` the agents actually run (the image's pinned one, or an override);
   * install, update and remove the coding agents in the home, on demand (agents.py).
 
 Access control: every request except /healthz must carry a valid Cloudflare
@@ -26,7 +26,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -39,14 +38,10 @@ import cfaccess  # noqa: E402
 import gitaccounts  # noqa: E402
 from cfaccess import HEADER as ACCESS_HEADER, AccessDenied, Verifier  # noqa: E402
 
-ORCA_IDE = os.environ.get("ORCA_IDE", "/opt/orca/bin/orca-ide")
+ORCA_IDE = os.environ.get("ORCA_IDE", "/opt/orca-server/bin/orca-ide")
 PAIRING_ADDRESS = os.environ.get("ORCA_PAIRING_ADDRESS", "").strip()
-PUBLIC_ADDRESS = os.environ.get("ORCA_PUBLIC_ADDRESS", "").strip()
 PORT = int(os.environ.get("ORCA_CONSOLE_PORT", "8093"))
 HOME = Path(os.environ.get("HOME", "/srv/orca"))
-# Where the image installs its pinned Claude Code (see the Dockerfile).
-CLAUDE_PINNED = Path(os.environ.get("CLAUDE_PINNED", "/usr/local/bin/claude"))
-AGENT_PATH_SCRIPT = os.environ.get("ORCA_AGENT_PATH", "/usr/local/bin/orca-agent-path")
 STATIC = Path(__file__).resolve().parent / "static"
 VERIFIER = Verifier(os.environ.get("CF_ACCESS_TEAM_DOMAIN", ""), os.environ.get("CF_ACCESS_AUD", ""))
 
@@ -166,11 +161,7 @@ def qr_svg(ansi: str) -> str | None:
 
 
 def create_link(target: str, rotate: bool) -> dict:
-    if target == "browser":
-        address = PUBLIC_ADDRESS
-        if not address:
-            return {"ok": False, "error": "ORCA_PUBLIC_ADDRESS is not set."}
-    elif target in ("desktop", "mobile"):
+    if target in ("desktop", "mobile"):
         address = PAIRING_ADDRESS
         if not address:
             return {"ok": False, "error": "ORCA_PAIRING_ADDRESS is not set."}
@@ -191,12 +182,6 @@ def create_link(target: str, rotate: bool) -> dict:
             "scope": r.get("scope")}
     if target == "mobile" and r.get("qr"):
         link["qrSvg"] = qr_svg(r["qr"])
-    if target == "browser":
-        # The web client does not read the #pairing= fragment: send the operator to
-        # the page itself and have them paste the link.
-        web = r.get("webClientUrl") or PUBLIC_ADDRESS
-        parts = urlsplit(web)
-        link["openUrl"] = f"{parts.scheme}://{parts.netloc}{parts.path or '/'}"
     return {"ok": True, "link": link}
 
 
@@ -236,79 +221,6 @@ def ssh_identity() -> dict:
     except (OSError, subprocess.TimeoutExpired, IndexError):
         pass
     return {"present": True, "publicKey": key, "fingerprint": fingerprint}
-
-
-# --- Claude Code --------------------------------------------------------------
-#
-# The image pins a checksum-verified `claude` in /usr/local/bin, but the agents'
-# PATH puts directories of the bind-mounted home first (~/.local/bin, bun, nvm):
-# a binary there wins. ~/.local/bin is the supported override, and the console
-# makes any override visible.
-#
-# This sidecar runs python3 directly, never the entrypoint that builds the
-# agents' PATH, so it asks the same script (orca-agent-path) for that PATH.
-
-_CLAUDE_VERSIONS: dict[tuple, str | None] = {}
-_CLAUDE_VERSION_RE = re.compile(r"\d+\.\d+\.\d+\S*")
-
-
-def agent_path() -> str:
-    """The PATH the runtime gives its agents (see docker/orca-agent-path)."""
-    try:
-        out = subprocess.run([AGENT_PATH_SCRIPT], capture_output=True, text=True, timeout=5,
-                             stdin=subprocess.DEVNULL)
-        if out.returncode == 0 and out.stdout.strip():
-            return out.stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    return os.environ.get("PATH", "")
-
-
-def claude_version(path: str) -> str | None:
-    """`claude --version`, cached per binary (path, size, mtime), failures included:
-    /api/state is loaded on every action, and a binary that hangs or crashes must
-    not delay the whole page each time. It is retried when the file changes."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    key = (os.path.realpath(path), st.st_size, st.st_mtime_ns)
-    if key not in _CLAUDE_VERSIONS:
-        version = None
-        try:
-            out = subprocess.run([path, "--version"], capture_output=True, text=True,
-                                 timeout=5, stdin=subprocess.DEVNULL).stdout
-            m = _CLAUDE_VERSION_RE.search(out)
-            version = m.group(0) if m else None
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        _CLAUDE_VERSIONS[key] = version
-    return _CLAUDE_VERSIONS[key]
-
-
-def _same_file(a: str, b: str) -> bool:
-    try:
-        return os.path.samefile(a, b)
-    except OSError:
-        return False
-
-
-def claude_status() -> dict:
-    resolved = shutil.which("claude", path=agent_path())
-    pinned = str(CLAUDE_PINNED) if os.access(CLAUDE_PINNED, os.X_OK) else None
-    return {
-        "installed": resolved is not None,
-        "path": resolved,
-        "version": claude_version(resolved) if resolved else None,
-        "pinnedPath": str(CLAUDE_PINNED),
-        # The image's binary: absent (built without Claude Code), or there but not
-        # executable by this user.
-        "pinnedPresent": CLAUDE_PINNED.exists(),
-        "pinnedVersion": claude_version(pinned) if pinned else None,
-        # Anything other than the image's binary (by identity, not by path string:
-        # a symlink to it is not an override) resolving first is an override.
-        "override": resolved is not None and not (pinned and _same_file(resolved, pinned)),
-    }
 
 
 # --- HTTP ---------------------------------------------------------------------
@@ -429,11 +341,9 @@ class Handler(BaseHTTPRequestHandler):
                 "user": user.get("email") or user.get("sub"),
                 "orcaVersion": orca_version(),
                 "pairingAddress": PAIRING_ADDRESS,
-                "publicAddress": PUBLIC_ADDRESS,
                 "devices": list_devices(),
                 "git": gitaccounts.state(),
                 "ssh": ssh_identity(),
-                "claude": claude_status(),
             })
         if path == "/api/git/login":
             return self._send(200, {"ok": True, **gitaccounts.DEVICE_FLOW.snapshot()})

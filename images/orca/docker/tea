@@ -2,17 +2,13 @@
 # tea (Forgejo / Gitea CLI), signed in to the self-hosted forge as its account.
 #
 # Runs the tea the console installed in the home (its Git accounts page, pinned by version and
-# SHA-256), or the image's pinned binary (/opt/tea/tea) while there is none. When the forge is
-# configured, tea's environment login (GITEA_INSTANCE_URL + GITEA_TOKEN) is built from the tmpfs
+# SHA-256); the image has none of its own. When the forge is configured, tea's environment login (GITEA_INSTANCE_URL + GITEA_TOKEN) is built from the tmpfs
 # that orca-forge-setup fills at container start, so its token is never written to tea's config
 # file. tea then uses that login whatever the repository (tested with tea 0.16.0), so it is given
 # only outside a repository, or in one with a remote on the forge, and without --login: elsewhere
 # tea picks among the logins the console added.
-tea=""
-for candidate in "${HOME}/.local/share/orca-git/bin/tea" /opt/tea/tea; do
-  if [ -x "$candidate" ]; then tea="$candidate"; break; fi
-done
-if [ -z "$tea" ]; then
+tea="${HOME}/.local/share/orca-git/bin/tea"
+if [ ! -x "$tea" ]; then
   echo "tea: not installed. Install it from the console (Git accounts, Forge CLIs)." >&2
   exit 127
 fi

@@ -6,11 +6,13 @@
 #      `backup: true`;
 #   2. charts/dev rendered with the factory's defaults and an instance's values, and validated
 #      (kubeconform, the API server's pod rules); the values an instance must give are refused when
-#      missing (images, pairing address) or unpinned (latest); the main values: the console's
-#      image, the parts turned off, one Ingress per host set, the public address, the pairing
-#      Service and its port, the pairing address (its port added once, for the runtime and the
-#      console alike), the forge's Service, resources, the home kept, the agents' automatic
-#      updates off (DISABLE_AUTOUPDATER, OPENCODE_DISABLE_AUTOUPDATE, never DISABLE_UPDATES);
+#      missing (images, pairing address) or unpinned (latest), and the values of the AppImage image
+#      refused (the runtime's Ingress, the public address, shmSize); the main values: the console's
+#      image, the parts turned off, one Ingress per host set and none for the runtime (no browser
+#      client), no public address, no shared memory nor Chromium setting, the pairing Service and
+#      its port, the pairing address (its port added once, for the runtime and the console alike),
+#      the forge's Service, resources, the home kept, the agents' automatic updates off
+#      (DISABLE_AUTOUPDATER, OPENCODE_DISABLE_AUTOUPDATE, never DISABLE_UPDATES);
 #   3. Pod Security `restricted` on every render (Kyverno CLI), and the policy refuses a pod that
 #      breaks it;
 #   4. the Secrets: the ExternalSecrets of values/dev/external-secrets.yaml give the Secrets and keys
@@ -93,6 +95,10 @@ refused "an image tagged latest" "${instance[@]}" --set images.runtime.tag=lates
 refused "without a pairing address" "${instance[@]}" --set runtime.pairingAddress=
 refused "a NodePort pairing Service without its node port" "${instance[@]}" --set pairingService.enabled=true \
   --set pairingService.type=NodePort
+# The AppImage image's values: refused, not silently ignored (docs/dev.md#migration-to-the-orca-server-image).
+refused "a runtime Ingress (no browser client)" "${instance[@]}" --set ingress.enabled=true --set ingress.hosts.runtime=orca.example.com
+refused "a public address (no browser client)" "${instance[@]}" --set runtime.publicAddress=https://orca.example.com
+refused "shmSize (no Chromium)" "${instance[@]}" --set shmSize=1Gi
 for address in orca.example.com:x orca.example.com:99999 "[2001:db8::10]:x" "[2001:db8::10" orca.example.com/ 0.0.0.0 "::"; do
   refused "the pairing address $address" "${instance[@]}" --set-string "runtime.pairingAddress=$address"
 done
@@ -100,7 +106,7 @@ render default.yaml "${instance[@]}"
 render backup.yaml "${instance[@]}" --values "$root/values/dev/backup.yaml" --set 'homeBackup.excludes[0]=./.cache' \
   --set 'homeBackup.excludes[1]=node_modules' --set 'homeBackup.excludes[2]=./scratch'
 
-render full.yaml "${instance[@]}" --set ingress.enabled=true --set ingress.hosts.runtime=orca.example.com \
+render full.yaml "${instance[@]}" --set ingress.enabled=true \
   --set ingress.hosts.console=orca-console.example.com --set ingress.hosts.preview=orca-preview.example.com \
   --set pairingService.enabled=true --set pairingService.port=16768 --set forge.externalURL=https://forge.example.com/ \
   --set images.console.repository=r.example.com/console --set images.console.tag=2 \
@@ -149,7 +155,7 @@ done
   || fail "the runtime has no memory request and limit"
 # Ingresses: none by default, one per host set, each with its TLS Secret, to its own port.
 [[ -z "$(yq -N 'select(.kind == "Ingress") | .metadata.name' "$out/default.yaml")" ]] || fail "an Ingress is rendered by default"
-for part in runtime console preview; do
+for part in console preview; do
   ing="$(yq -N "select(.kind == \"Ingress\" and .metadata.name == \"dev-$part\")" "$out/full.yaml")"
   [[ -n "$ing" ]] || fail "no Ingress for the $part"
   [[ "$(yq '.spec.rules[0].http.paths[0].backend.service.port.name' <<<"$ing")" == "$part" \
@@ -159,12 +165,25 @@ for part in runtime console preview; do
   yq -e ".spec.ports[] | select(.name == \"$part\")" <<<"$(yq -N 'select(.kind == "Service" and .metadata.name == "dev")' "$out/full.yaml")" > /dev/null \
     || fail "the Service has no port $part"
 done
+# No browser client: no Ingress for the runtime, whatever is set.
+[[ "$(yq -N 'select(.kind == "Ingress") | .metadata.name' "$out/full.yaml" | xargs)" == "dev-console dev-preview" ]] \
+  || fail "the Ingresses: $(yq -N 'select(.kind == "Ingress") | .metadata.name' "$out/full.yaml" | xargs)"
 [[ "$(yq -N 'select(.kind == "Ingress") | .metadata.name' "$out/minimal.yaml" | xargs)" == "" ]] \
   || fail "an Ingress is rendered for a part turned off"
 [[ "$(pod '.containers[].name' minimal.yaml | xargs)" == runtime ]] || fail "the console or the preview runs while turned off"
-# Addresses: the browser client's from its host; the native clients' port is the pairing Service's.
-[[ "$(env_of runtime ORCA_PUBLIC_ADDRESS full.yaml)" == https://orca.example.com \
-  && "$(env_of runtime ORCA_PUBLIC_ADDRESS default.yaml)" == "" ]] || fail "the public address"
+# No public address, no shared memory, no Chromium setting: Orca Server has no browser client and
+# runs no Chromium.
+for file in default full nodeport minimal; do
+  for c in $(pod '.containers[].name' $file.yaml); do
+    [[ -z "$(container "$c" '.env[] | select(.name == "ORCA_PUBLIC_ADDRESS" or .name == "ORCA_NO_SANDBOX") | .name' $file.yaml)" ]] \
+      || fail "the $c of $file.yaml has a public address or a Chromium setting"
+    [[ -z "$(container "$c" '.volumeMounts[] | select(.mountPath == "/dev/shm") | .name' $file.yaml)" ]] \
+      || fail "the $c of $file.yaml mounts /dev/shm"
+  done
+  [[ -z "$(pod '.volumes[] | select(.emptyDir.medium == "Memory") | .name' $file.yaml)" ]] \
+    || fail "the pod of $file.yaml has a shared memory volume (shmSize)"
+done
+# The native clients' port is the pairing Service's.
 [[ "$(env_of runtime ORCA_PAIRING_ADDRESS default.yaml)" == orca.example.com:6768 \
   && "$(env_of console ORCA_PAIRING_ADDRESS default.yaml)" == orca.example.com:6768 ]] || fail "the pairing address"
 [[ "$(env_of runtime ORCA_HOST_PORT default.yaml)" == 6768 && "$(env_of runtime ORCA_HOST_PORT full.yaml)" == 16768 ]] \

@@ -102,10 +102,6 @@ function renderLink(link) {
       "In the Orca app: Settings → Remote Orca Servers → Add Server.",
       'Paste the link below, name the server, confirm.',
     ],
-    browser: [
-      h('span', {}, 'Open ', h('a', { href: link.openUrl, target: '_blank', rel: 'noopener noreferrer' }, link.openUrl), '.'),
-      'Paste the link below into the field “Pairing URL or code”, then Connect.',
-    ],
     mobile: [
       "In Orca Mobile: Pair, then scan the QR code (or paste the link).",
       'The phone must be on the local network or the VPN.',
@@ -216,39 +212,6 @@ function renderSsh(s) {
       s.fingerprint ? `Empreinte ${s.fingerprint}. ` : '',
       'GitHub: ', h('a', { href: 'https://github.com/settings/ssh/new', target: '_blank', rel: 'noopener noreferrer' }, 'Settings → SSH keys'),
       ', or a deploy key per repository.'));
-}
-
-// --- Claude Code -----------------------------------------------------------------
-
-function renderClaude(c) {
-  const box = $('#claude');
-  const v = (x) => x || 'unknown version';
-  if (!c.installed) {
-    box.replaceChildren(h('div', { class: 'status' },
-      h('span', { class: 'pill off' }, 'not found'),
-      h('span', { class: 'grow muted' }, "No executable claude on the agents' PATH. ",
-        c.pinnedPresent
-          ? ['The image\'s binary (', h('code', {}, c.pinnedPath), ') exists but is not executable.']
-          : "The image was probably built without Claude Code (empty CLAUDE_CODE_VERSION).")));
-    return;
-  }
-  if (!c.override) {
-    box.replaceChildren(h('div', { class: 'status' },
-      h('span', { class: 'pill ok' }, "image's version"),
-      h('span', { class: 'grow' }, h('strong', {}, v(c.version)),
-        h('span', { class: 'muted' }, ` · ${c.path}`))));
-    return;
-  }
-  box.replaceChildren(
-    h('div', { class: 'status' },
-      h('span', { class: 'pill warn' }, 'overridden'),
-      h('span', { class: 'grow' }, h('strong', {}, v(c.version)),
-        h('span', { class: 'muted' }, ` · ${c.path}`))),
-    h('p', { class: 'note' },
-      c.pinnedVersion
-        ? `This binary takes precedence over the image's (${c.pinnedVersion}, ${c.pinnedPath}), which is pinned and verified. `
-        : "This binary is not the image's. ",
-      'To go back to the image\'s version, delete ', h('code', {}, c.path), '.'));
 }
 
 // --- agents ----------------------------------------------------------------------
@@ -375,16 +338,14 @@ async function loadAll() {
   const s = await api('/api/state');
   if (!s.ok) {
     const err = h('div', { class: 'error' }, s.error || 'Console unavailable.');
-    for (const id of ['#devices', '#git', '#ssh', '#claude']) $(id).replaceChildren(err.cloneNode(true));
+    for (const id of ['#devices', '#git', '#ssh']) $(id).replaceChildren(err.cloneNode(true));
     return;
   }
   $('#meta').textContent = [s.orcaVersion ? `Orca ${s.orcaVersion}` : null, s.user].filter(Boolean).join(' · ');
   if (s.pairingAddress) $('#t-desktop').textContent = `local network · ${s.pairingAddress}`;
-  if (s.publicAddress) $('#t-browser').textContent = s.publicAddress.replace(/^https?:\/\//, '');
   renderDevices(s.devices);
   renderGit(s.git); // git.js
   renderSsh(s.ssh);
-  renderClaude(s.claude);
 }
 
 loadAll();

@@ -183,8 +183,6 @@ function renderClis(g) {
       const current = c.version === c.pinned;
       status = [h('span', { class: `pill ${current ? 'ok' : 'warn'}` }, c.version || 'installed'),
         current ? '' : ` · pinned ${c.pinned}`];
-    } else if (c.image) {
-      status = [h('span', { class: 'pill off' }, "image's"), ` · pinned ${c.pinned} not installed`];
     } else {
       status = [h('span', { class: 'pill off' }, 'not installed'), ` · pinned ${c.pinned}`];
     }

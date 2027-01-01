@@ -1,7 +1,8 @@
 # Dev in the cluster
 
 Dev, the factory's builder agent, is the [Orca](https://github.com/stablyai/orca) server
-(`orca-ide serve`) with Claude Code agents ([Ops and Dev agents](product-spec.md#ops-and-dev-agents)).
+(`orca-ide serve`, from Orca's official Orca Server package) with its coding agents
+([Ops and Dev agents](product-spec.md#ops-and-dev-agents)), installed from its console.
 The `dev` component ([`charts/dev`](../charts/dev/)) runs it in the cluster, deployed by Argo CD
 like the other components, with its operator console and its preview proxy. It is off by default.
 
@@ -12,8 +13,8 @@ factory ([images](#images)).
 
 | Part | Container | Port | Role |
 | --- | --- | --- | --- |
-| Runtime | `runtime` | 6768 | `orca-ide serve` and its web client: the desktop app, the browser and Orca Mobile pair to it; the agents run in it |
-| Console | `console` | 8093 | Pairing links, paired devices, [git accounts](#git-accounts) and the forge CLIs, the git SSH key, Claude Code's version, the [agents](#agents) installed in the home; checks the Cloudflare Access token of every request itself |
+| Runtime | `runtime` | 6768 | `orca-ide serve`: the desktop app and Orca Mobile pair to it (no browser client); the agents run in it |
+| Console | `console` | 8093 | Pairing links, paired devices, [git accounts](#git-accounts) and the forge CLIs, the git SSH key, the [agents](#agents) installed in the home; checks the Cloudflare Access token of every request itself |
 | Preview | `preview` | 8094 | Caddy, in front of whatever an agent runs on port 8080 in the pod: a web app seen from a browser; it does not authenticate |
 
 The three containers share one pod, as they shared one host before: one network (a dev server on
@@ -24,8 +25,8 @@ pause process is PID 1 and reaps what the agents leave behind, as Docker's `init
 | --- | --- |
 | Deployment `dev` | The pod, one replica, replaced with `Recreate` (its volume is `ReadWriteOnce`) |
 | PersistentVolumeClaim `dev-home` | Orca's home ([below](#the-home)); kept when the release or the Application is deleted, never pruned by Argo CD (`Prune=false,Delete=false`) |
-| Service `dev` | The three ports, for the Ingresses |
-| Ingresses `dev-runtime`, `dev-console`, `dev-preview` | One per host the instance sets ([access](#access)) |
+| Service `dev` | The three ports, inside the cluster (the Ingresses) |
+| Ingresses `dev-console`, `dev-preview` | One per host the instance sets ([access](#access)); none for the runtime |
 | Service `dev-pairing` (optional) | The runtime only, for the native clients ([access](#access)) |
 | ConfigMap `dev-backup-script` | The home's backup command ([backup](#backup)) |
 
@@ -33,20 +34,28 @@ The namespace `dev` enforces Pod Security `restricted`.
 
 ## Images
 
-Built and published to the forge's registry by the factory with each release (one image for the
-runtime and the console, [`images/orca`](../images/orca/), one for the preview proxy,
-[`images/orca-preview`](../images/orca-preview/)): a release tag `v<version>` publishes
-`<forge domain>/<organization>/orca:<version>` and `.../orca-preview:<version>`
-([images](../images/README.md)). Orca's and Claude Code's versions are pinned with their SHA-256 (the
-build fails on a mismatch) and their update paths blocked; [bump them](../images/orca/README.md#bump-orca-or-claude-code)
-in a pull request, which builds and smoke-tests the images. The chart takes them from the instance's
-values, with no default, since the registry is the instance's:
+Built and published to the forge's registry by the factory with each release, from
+[`images/orca`](../images/orca/) (the runtime and the console) and
+[`images/orca-preview`](../images/orca-preview/) (the preview proxy): a release tag `v<version>`
+publishes `<forge domain>/<organization>/orca:<version>`, `.../orca-dev:<version>` and
+`.../orca-preview:<version>` ([images](../images/README.md)).
+
+| Image | What it is | For |
+| --- | --- | --- |
+| `orca` | Ubuntu 24.04, Orca's Orca Server package (`/opt/orca-server`), git, SSH, curl, python3 and a usable terminal, the console and the scripts; no agent, no forge CLI, no desktop library | An Orca server that does not build native code (about 0.58 GB unpacked, against about 2 GB for the former AppImage image) |
+| `orca-dev` | The same, plus `build-essential` and `zlib1g-dev` (Rust, native npm and pip modules need a C compiler, which cannot be installed at run time: no root) | The factory's Dev (about 0.95 GB unpacked) |
+
+Orca's version is pinned with the SHA-256 of its tarball (the build fails on a mismatch or a
+missing checksum); [bump it](../images/orca/README.md#bump-orca) in a pull request, which builds and
+smoke-tests both images. The agents and the forge CLIs are not in the image: the console installs
+them into the home ([agents](#agents), [git accounts](#git-accounts)). The chart takes the images
+from the instance's values, with no default, since the registry is the instance's:
 
 ```yaml
 # <infra>/values/dev/values.yaml
 images:
   runtime:
-    repository: forge.example.com/example-org/orca
+    repository: forge.example.com/example-org/orca-dev   # orca-dev for the factory's Dev
     tag: 1.2.3                 # the factory release that published it; never latest
     # digest: sha256:...       # optional: pinned by content too
   preview:
@@ -59,13 +68,46 @@ imagePullSecrets:
 
 The forge's registry requires a login: the pull Secret is a `kubernetes.io/dockerconfigjson` with a
 `read:package` token, as the runner's (`forgejo-registry`, [the tools image](forge.md#the-tools-image)).
-The render fails without a repository or a tag, or with `latest`. An Orca or Claude Code upgrade
-is a new tag here; Claude Code can still be overridden from inside, in `~/.local/bin` on the home
-volume, as before.
+The render fails without a repository or a tag, or with `latest`. An Orca upgrade is a new tag here.
+
+### Orca's version
+
+**Orca on the server is the image's** ([design](orca-server-image.md#orcas-own-updates)). Orca
+Server updates itself by default (into `~/.config/orca/.orca-remote/`, whatever the image's
+version); its setting **Update <server> automatically** turns that off, and it is saved in the
+home, so it holds across restarts and new images. No flag or variable sets it:
+
+- **Turn it off once**, from the desktop app: *Settings → General → Updates*, select the server,
+  *Update <server> automatically* off (Orca Mobile: *Edit computer*). A server that starts on a
+  home without the setting (the [migration](#migration-to-the-orca-server-image), a new
+  installation, a [restore](#restore) onto an empty volume) has it on until then: turn it off right
+  after the first start.
+- **Check it** at the migration, after a restore and when Dev is turned on: the setting off, the
+  running version the image's, and no `~/.config/orca/.orca-remote/` (the entrypoint logs a
+  warning when it exists). The running version is the server's own (`orca-ide status --json`,
+  `result.runtime.appVersion`, or the server's row in the desktop app's *Settings → Remote hosts*),
+  not `orca-ide --version`, which is the image's copy even when the server booted an update.
+- **Never click *Update*** for the server in the desktop app or Orca Mobile: that update lives in
+  `.orca-remote/` and stays ahead of the image until an image with a newer Orca replaces it. If it
+  happened, bump the image past it, or delete `~/.config/orca/.orca-remote/` and restart Dev.
+- **The desktop app at another version**: it updates itself and is usually newer than the server.
+  They speak a versioned protocol: a feature the server is too old for says so where it is used,
+  and a server too old altogether shows as incompatible in *Settings → Remote hosts*. Ignore the
+  server's update in the desktop's updates pill. **Upgrade both**: keep the desktop app on
+  automatic updates, and bump the image ([`bump.sh orca`](../images/orca/README.md#bump-orca))
+  when the desktop starts asking for a newer server, or with each factory release; if the server is
+  reported incompatible, bump the image to the desktop's version first, then reconnect. For a long
+  freeze, set the desktop app to *Check* instead of *Install*, and update it right after the image.
+
+**The machine ID follows the home**: Orca Server seals the credentials it saves (integrations, MCP
+sign-ins) with a key mixed with `/etc/machine-id`. The image links `/etc/machine-id` to
+`<home>/.config/orca-machine-id`, which the entrypoint writes once, with a random ID, when it is
+missing; `home.path` must stay the image's home (`/srv/orca`). Deleting that file makes Orca refuse
+its saved credentials until they are entered again.
 
 ### Agents
 
-The console's *Agents* card installs Claude Code, Codex, OpenCode, Gemini CLI and Mistral Vibe in
+No agent is in the image. The console's *Agents* card installs Claude Code, Codex, OpenCode, Gemini CLI and Mistral Vibe in
 the home, with their publishers' official installers, at the version typed in or the latest
 ([design](orca-server-image.md#versions-and-updates)). The latest is looked up first and the installer
 always gets that number, never a channel. None of them updates by itself: the chart sets
@@ -79,18 +121,20 @@ one action at a time, each logged in the console's log.
 
 On **each paired desktop**, switch Orca's *Settings → Agents → Auto-update* to reminders, and
 install or update agents from the console, not with Orca's *Set up* or *Update*: they install from
-the latest channel, which turns Codex's own updates back on. `DISABLE_UPDATES` is not set by the
-chart (it would block `claude install`, which Claude Code's installer runs); today's image sets it
-for its own Claude Code, and the console runs the installers without it. The backup leaves every
+the latest channel, which turns Codex's own updates back on. `DISABLE_UPDATES` is set neither by
+the chart nor by the image (it would block `claude install`, which Claude Code's installer runs),
+and the console runs the installers without it. The backup leaves every
 `node_modules` out: after a [restore](#restore), install Gemini CLI again from the console.
 
 ## The home
 
 One volume, mounted at the image's home (`home.path`, `/srv/orca`, which the image's
 `/etc/passwd` names), holds everything Orca owns: the projects and their worktrees, Orca's state
-and chats, the agents' memory, the toolchains installed in `$HOME`, Claude Code's login
-(`~/.claude`), the forge CLIs and their logins, the console's [git accounts](#git-accounts)
-(`~/.config/orca-git`), and the git SSH identity (`~/.ssh`, generated at the first start).
+and chats, the agents and their logins (`~/.claude`, `~/.codex`, ...), the toolchains installed in
+`$HOME`, the forge CLIs and their logins, the console's [git accounts](#git-accounts)
+(`~/.config/orca-git`), Orca's setting that keeps its version the image's
+([Orca's version](#orcas-version)), the machine ID (`~/.config/orca-machine-id`), and the git SSH
+identity (`~/.ssh`, generated at the first start).
 Its size is the instance's (`persistence.size`, 50 GiB by default; `persistence.storageClass`).
 
 The pod runs as Orca's user (UID and GID 1000); the volume's group is set only when its root is not
@@ -118,8 +162,8 @@ Secrets itself.
 | `DEV_CONSOLE_CF_ACCESS_TEAM_DOMAIN` | `dev-console`, key `team-domain` | The console's Cloudflare Access team domain, `https://<team>.cloudflareaccess.com` |
 | `DEV_CONSOLE_CF_ACCESS_AUD` | `dev-console`, key `aud` | The audience (AUD) tag of the console's Access application. Required with the console: the pod waits for them, which the console reads at its start only |
 
-**Claude Code's login stays on the volume**, as before: sign in once from a terminal in Orca
-(`claude`, then the login link). An instance that prefers a token in the store adds it itself: an
+**The agents' logins stay on the volume**: sign in once from the desktop app (*Add account* for
+Claude Code and Codex) or from a terminal in Orca (`claude`, `opencode auth login`, ...). An instance that prefers a token in the store adds it itself: an
 entry in its `dev/external-secrets.yaml`, read through `extraEnv`:
 
 ```yaml
@@ -168,8 +212,7 @@ repository ([design](orca-server-image.md#git-accounts)):
   ([`forge-clis.json`](../images/orca/console/forge-clis.json)), pinned by version and SHA-256 per
   architecture; a checksum mismatch installs nothing. gh and glab go to `~/.local/bin`, first in
   the agents' `PATH`; tea goes to `~/.local/share/orca-git/bin/tea`, run by the image's `tea`
-  wrapper, which adds the factory forge's login (and falls back to the image's tea while it has
-  one).
+  wrapper, which adds the factory forge's login. The image has none of its own.
 - **The factory's forge** is not on this page: its token stays in the secret store, given to git
   for the forge's Service only (above), never written to disk. The console refuses its host, and
   the helper never answers for it.
@@ -200,6 +243,10 @@ leaves the forge out.
 
 ## Access
 
+There is **no browser client**: the Orca Server package has none (`webClientUrl` is null), so the
+runtime has no Ingress; the desktop app and Orca Mobile pair on the LAN or VPN. Orca's browser
+panes do not run on the server either; a web app an agent runs is seen through the preview.
+
 Every host is set by the instance, and each goes behind **Cloudflare Access** (the same single
 sign-on as the forge, [single sign-on](single-sign-on.md)): one self-hosted Access application per
 host, with the owner's Allow policy. With `ingress.enabled`, each part whose host is set gets its
@@ -211,16 +258,16 @@ Ingress, with a Let's Encrypt certificate when the instance runs cert-manager
 ingress:
   enabled: true
   hosts:
-    runtime: orca.example.com          # the browser client (WebSockets)
     console: orca-console.example.com  # the console: its Access application's AUD in the store
     preview: orca-preview.example.com  # it does not authenticate: Access is its only gate
 runtime:
   pairingAddress: orca.vpn.example.com # what the native clients dial (LAN or VPN)
-  # publicAddress: https://orca.example.com   # default: https://<hosts.runtime>
 ```
 
-- **The browser client** pairs against `wss://<runtime host>` (`runtime.publicAddress`, by default
-  `https://<ingress.hosts.runtime>`).
+The values of the former image's browser client, `ingress.hosts.runtime` and
+`runtime.publicAddress`, and its `shmSize`, are refused: remove them
+([migration](#migration-to-the-orca-server-image)).
+
 - **The native clients** (desktop app, Orca Mobile) dial `runtime.pairingAddress` (required), a LAN
   or VPN address, never published on the internet. To reach the runtime there, the instance
   turns on `pairingService` (a `LoadBalancer`, or a `NodePort` with its `nodePort`, on the
@@ -239,8 +286,8 @@ runtime:
   `server.allowedHosts`, Django's `ALLOWED_HOSTS`).
 
 `runtime.extraArgs` adds flags to `orca-ide serve`: the runtime accepts localhost, LAN and private
-addresses and refuses other public ones; the Ingress controller's pod address is private, so
-`--allow-public` is needed only if the runtime's log shows refused connections.
+addresses and refuses other public ones; `--allow-public` is needed only if the runtime's log shows
+refused connections.
 
 ## Resources
 
@@ -249,18 +296,16 @@ runs take memory. The defaults (runtime: 2 CPUs and 8 GiB requested, 16 GiB limi
 fit a few agents; the instance sizes them for its own work in `runtime.resources`, for example
 about 1 to 2 GiB per agent working at once, plus the heaviest build or test run an agent starts. An
 agent that goes over the limit gets the whole pod restarted (`OOMKilled`): the limit is the
-largest load the node can give it, not the average. `shmSize` (1 GiB) is Chromium's shared memory.
-The console and the preview need little; the console's limit (2 GiB) leaves room for the agents'
+largest load the node can give it, not the average. The console and the preview need little; the console's limit (2 GiB) leaves room for the agents'
 installers it runs on a click ([agents](#agents)).
 
 ## Pod Security
 
 The pod meets Pod Security **`restricted`**, which its namespace enforces: non-root (UID 1000),
 `RuntimeDefault` seccomp, no privilege escalation, every capability dropped, no Kubernetes token,
-no host namespace or path. Two consequences, both as on the former host:
+no host namespace or path. Orca Server runs no Chromium, so no sandbox setting is needed. One
+consequence:
 
-- Chromium's sandbox is off (`ORCA_NO_SANDBOX`): it needs user namespaces or a setuid helper, which
-  `restricted` forbids; the pod is the boundary.
 - The preview's Caddy gets `NET_BIND_SERVICE` back, the one capability `restricted` allows: its
   binary carries that file capability, and cannot run without it in the container's bounding set.
 
@@ -382,12 +427,15 @@ loses what Dev did since. Tried once when the backup is turned on.
 4. **Start Dev**: `kubectl -n dev delete job dev-restore`, then
    `technocomplex shell /run/technocomplex/ai-factory/scripts/backup/sync-hold.sh release dev`
    (Argo CD scales it back to one). Check that the console lists the paired devices, that the
-   projects and their worktrees are there, and that an agent starts; then
-   `rm -rf .pre-restore` from a terminal in Orca, in the home.
+   projects and their worktrees are there, and that an agent starts; check
+   [Orca's version](#orcas-version): *Update <server> automatically* still off (a snapshot taken
+   before it was turned off brings it back on), the running version the image's, no
+   `~/.config/orca/.orca-remote/`; then `rm -rf .pre-restore` from a terminal in Orca, in the home.
 
 What comes back: everything in the home but the caches left out (the agents rebuild them). Paired
-devices keep working (their records are in Orca's state); Claude Code's and gh's logins, and the git
-SSH key, come back with it.
+devices keep working (their records are in Orca's state); the agents and their logins, the forge
+CLIs' logins, the machine ID (so Orca's saved credentials open) and the git SSH key come back with
+it.
 
 ## Turn it on in an instance
 
@@ -406,6 +454,60 @@ SSH key, come back with it.
    `applications.k8up.enabled`); a backup now, then the restore, tried once ([restore](#restore)).
 7. **Pair** the clients again from the console, and point the remotes at the forge (or set
    `forge.externalURL`).
+8. **Orca's version and the agents**: turn *Update <server> automatically* off right after the
+   first start and check it ([Orca's version](#orcas-version)); switch *Settings → Agents →
+   Auto-update* to reminders on each paired desktop; install the agents and the forge CLIs from the
+   console ([agents](#agents), [git accounts](#git-accounts)).
+
+## Migration to the Orca Server image
+
+From an image built on Orca's desktop AppImage (up to the release before the Orca Server image) to
+the Orca Server image ([design](orca-server-image.md#migration-from-todays-image)). Once, in this
+order, with the factory release that publishes `orca` and `orca-dev`:
+
+1. **Before**, still on the AppImage image (with the console's *Agents* and *Git accounts* pages,
+   already deployed):
+   - install the agents wanted from the console's *Agents* card (Claude Code at the latest, or at
+     the image's version), and gh and tea from *Git accounts → Forge CLIs*: the new image has none
+     of its own;
+   - on **each paired desktop**, switch *Settings → Agents → Auto-update* to reminders;
+   - check that a backup ran (`kubectl -n dev get snapshots.k8up.io`);
+   - from a terminal in Orca, **copy today's machine ID onto the volume**, so that Orca's saved
+     credentials keep opening: `cat /etc/machine-id > ~/.config/orca-machine-id`;
+   - check that `~/.config/orca/.orca-remote/` **does not exist** (`ls -d ~/.config/orca/.orca-remote`
+     answers "No such file"): if it does, Orca would keep booting the newer copy in it after the
+     migration; delete it with Dev stopped, or bump the image past its version.
+2. **Deploy**, in the private infra repository's `dev/values.yaml`, with the new release's tag:
+   `images.runtime.repository` to `.../orca-dev` (the factory's Dev), and remove
+   `ingress.hosts.runtime`, `runtime.publicAddress` and `shmSize` (the chart refuses them). The home
+   is unchanged: Orca's state, pairings, projects and worktrees stay.
+3. **Machine ID**: the entrypoint finds the ID copied in step 1 and keeps it. Check that
+   `cat /etc/machine-id` in an Orca terminal prints the same value as before, and that a saved
+   integration or MCP sign-in still opens.
+4. **Orca's updates**, right after the first start: in the desktop app, *Settings → General →
+   Updates*, select the server, turn *Update <server> automatically* off. Restart Dev
+   (`kubectl -n dev rollout restart deployment dev`), then check the setting is still off, the
+   running version is the image's (`orca-ide status --json | jq -r .result.runtime.appVersion` in
+   an Orca terminal, or *Settings → Remote hosts*), `command -v orca-ide` is
+   `/opt/orca-server/bin/orca-ide` (no copy of the former image's left in `~/.local/bin`), and
+   `~/.config/orca/.orca-remote/` does not exist ([Orca's version](#orcas-version)). Check *Settings → Agents → Auto-update* is still on
+   reminders.
+5. **Agents**: the image's Claude Code (`/usr/local/bin/claude`) is gone; the one installed in step
+   1 takes over, with its login in `~/.claude`. Check the console's *Agents* card lists every agent
+   at its version, and that an agent starts.
+6. **Forge CLIs**: gh and tea from step 1 take over, with their logins in `~/.config`; the image's
+   `tea` wrapper runs the tea in the home. Check `tea login list` and `gh auth status`.
+7. **Pairing**: paired desktops and phones keep working (their records are in Orca's state). The
+   browser client's pairing stops: revoke it in the console's *Paired devices*.
+8. **Cloudflare Access**: delete the runtime host's Access application and its DNS record, in the
+   private infra repository and at Cloudflare.
+9. **cro-magnon#144** (the browser client's terminal) is moot without a browser client: close it.
+
+**Rollback**: the previous factory release as a whole (its chart and its image tag, with the
+instance's previous values: the runtime's Ingress and public address come back with them). The home
+is compatible both ways (the agents installed in the home come first in the `PATH`). Check the
+running version after a rollback: an update someone clicked in `.orca-remote/` would keep booting.
+Orca's state is not migrated back: roll back soon, or from the nightly backup ([restore](#restore)).
 
 ## Turn it off
 
@@ -421,13 +523,25 @@ On pull requests, with no cluster: [`test/dev/check.sh`](../test/dev/check.sh) (
 the Application off by default and not rendered, turned on with its chart, namespace
 `restricted`, wave after the forge, no finalizer, its ExternalSecrets and its backup; the chart
 rendered and validated with the factory's defaults and an instance's values, and refused without
-its images, with `latest`, or without a pairing address; the console's image, the parts turned off,
-one Ingress per host, the public and pairing addresses, the forge's Service; Pod Security
-`restricted` on every render with the Kyverno CLI; every Secret the pod reads written by an
+its images, with `latest`, or without a pairing address, and with the former browser client's
+values (the runtime's Ingress, `runtime.publicAddress`, `shmSize`); the console's image, the parts
+turned off, one Ingress per host and none for the runtime, no public address, shared memory or
+Chromium setting, the pairing address, the forge's Service; Pod Security `restricted` on every
+render with the Kyverno CLI; every Secret the pod reads written by an
 ExternalSecret; git run with the pod's environment (Dev's token for the forge's Service only, never
 stored, the external address rewritten); the backup command in a container that mounts it, the
 Schedule selecting the pod, and the script run on a home (the caches left out, `tar`'s
 file-changed status accepted, its errors not). [`test/bootstrap/render.sh`](../test/bootstrap/render.sh)
 renders it with the other Applications, with and without its backup.
 
-On the cluster, by hand: the restore, tried once when the backup is turned on.
+The images ([`dev-images`](../.forgejo/workflows/dev-images.yaml)): Orca pinned by version and
+SHA-256 and nothing else downloaded, no agent, forge CLI or former update switch in the
+Dockerfile; both targets built and smoke-tested with Docker
+([`smoke-test.sh`](../images/orca/smoke-test.sh)): the runtime healthy, the version the running
+server reports equal to the pinned one, no desktop library, the console up, `/etc/machine-id` on the
+home, the C toolchain in `orca-dev` only, the image's size printed.
+
+On the cluster, by hand: the restore, tried once when the backup is turned on; once, after the
+[migration](#migration-to-the-orca-server-image): the server's update setting still off after a
+restart, the running version the image's, saved credentials still open, paired devices still
+working.

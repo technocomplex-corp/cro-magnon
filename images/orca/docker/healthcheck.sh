@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 #
 # Container healthcheck for Orca Headless Docker.
 #
@@ -30,7 +30,8 @@ if ! grep -qE '"type"[[:space:]]*:[[:space:]]*"orca_server_ready"' "$log_file" 2
   exit 1
 fi
 
-if ! nc -z 127.0.0.1 "$port" 2>/dev/null; then
+# bash's /dev/tcp: the image has no netcat.
+if ! (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null; then
   echo "orca-healthcheck: nothing is listening on 127.0.0.1:${port}"
   exit 1
 fi

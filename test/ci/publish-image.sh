@@ -4,7 +4,8 @@
 # runner names the ID token with (#141); the registry's token reaches Docker as a ready token; a
 # tag already published is never built again; a new one is built, logged in again, pushed; a
 # registry error or a login page instead of JSON stops it with what came back; no token is printed
-# unmasked; a missing audience or ID token stops it before any request.
+# unmasked; a missing audience or ID token stops it before any request; the targets of a TARGETS
+# file are published too, each under its own name, and each checked on its own.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -45,6 +46,8 @@ case \$url in
     if [ -e "$work/registry-down" ]; then answer 502 ''
     elif [ -e "$work/published" ]; then answer 200 ''
     else answer 404 ''; fi ;;
+  $forge/v2/example/tool-extra/manifests/*)
+    if [ -e "$work/extra-published" ]; then answer 200 ''; else answer 404 ''; fi ;;
   *) echo "unexpected URL: \$url" >&2; exit 7 ;;
 esac
 EOF
@@ -142,4 +145,31 @@ if publish env ACTIONS_ID_TOKEN_REQUEST_TOKEN= >"$work/out" 2>&1; then fail "ran
 grep -q 'enable-openid-connect' "$work/out" || fail "no token: $(cat "$work/out")"
 if publish env FORGE_URL=https://forge.example.com/sub >"$work/out" 2>&1; then fail "ran with a FORGE_URL with a path"; fi
 [ ! -s "$work/log" ] || fail "a request was made without an audience, a token or a valid FORGE_URL"
+# A TARGETS file: the default target as images/tool, then each target under its own name, smoke
+# tested with its target; one already published is left as it is, the others still published.
+# Its last line without a newline: read too.
+printf '# more targets\ntool-extra' >"$work/repo/images/tool/TARGETS"
+printf '#!/bin/sh\necho "smoke $*" >>"%s/log"\n' "$work" >"$work/repo/images/tool/smoke-test.sh"
+chmod +x "$work/repo/images/tool/smoke-test.sh"
+: >"$work/log"
+publish >"$work/out" 2>&1 || { cat "$work/out"; fail "the publication with TARGETS failed"; }
+{ grep -qx 'docker build --file images/tool/Dockerfile --tag forgejo-http.forgejo.svc:3000/example/tool:1.2.3 .' "$work/log" \
+  && grep -qx 'docker build --file images/tool/Dockerfile --target tool-extra --tag forgejo-http.forgejo.svc:3000/example/tool-extra:1.2.3 .' "$work/log" \
+  && grep -qx 'smoke forgejo-http.forgejo.svc:3000/example/tool-extra:1.2.3 tool-extra' "$work/log" \
+  && grep -qx 'smoke forgejo-http.forgejo.svc:3000/example/tool:1.2.3' "$work/log" \
+  && grep -qx 'docker push forgejo-http.forgejo.svc:3000/example/tool-extra:1.2.3' "$work/log"; } \
+  || fail "the TARGETS file's image is not built, smoke tested and pushed: $(cat "$work/log")"
+touch "$work/published"
+: >"$work/log"
+publish >"$work/out" 2>&1 || { cat "$work/out"; fail "the publication with TARGETS, one published, failed"; }
+{ grep -q 'example/tool:1.2.3 is already published' "$work/out" \
+  && grep -qx 'docker push forgejo-http.forgejo.svc:3000/example/tool-extra:1.2.3' "$work/log" \
+  && ! grep -q 'example/tool:1.2.3$' <(grep '^docker' "$work/log"); } \
+  || fail "one image already published stops the others, or is pushed again: $(cat "$work/log")"
+rm "$work/published"
+echo 'Not_A_Name' >"$work/repo/images/tool/TARGETS"
+: >"$work/log"
+if publish >"$work/out" 2>&1; then fail "published with an invalid TARGETS line"; fi
+grep -q "is not an image name" "$work/out" || fail "an invalid TARGETS line: $(cat "$work/out")"
+rm "$work/repo/images/tool/TARGETS" "$work/repo/images/tool/smoke-test.sh"
 echo "OK: scripts/ci/publish-image.sh"

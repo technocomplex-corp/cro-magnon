@@ -678,11 +678,10 @@ def cli_path(entry: dict) -> Path:
 
 
 def tea_binary() -> str | None:
-    """The tea the image's wrapper runs: the one installed in the home, else the image's."""
+    """The tea the image's wrapper runs: the one installed in the home (the image has none)."""
     entry = catalog().get("tea")
-    for candidate in ([str(cli_path(entry))] if entry else []) + ["/opt/tea/tea"]:
-        if os.access(candidate, os.X_OK):
-            return candidate
+    if entry and os.access(cli_path(entry), os.X_OK):
+        return str(cli_path(entry))
     return None
 
 
@@ -712,13 +711,10 @@ def clis_status() -> list[dict]:
     for name, entry in catalog().items():
         path = cli_path(entry)
         installed = os.access(path, os.X_OK)
-        image = entry.get("image")
         out.append({
             "name": name, "label": entry.get("label", name), "pinned": entry["version"],
             "path": str(path), "installed": installed,
             "version": _version(path) if installed else None,
-            # The image's own copy, used while none is installed in the home.
-            "image": image if image and os.access(image, os.X_OK) else None,
         })
     return out
 

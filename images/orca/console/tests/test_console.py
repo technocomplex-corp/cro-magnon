@@ -12,6 +12,7 @@ import json
 import os
 import random
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -295,26 +296,21 @@ class HttpTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         tmp = Path(cls.tmp.name)
-        for name, body in (("orca-ide", FAKE_ORCA), ("gh", FAKE_GH),
-                           ("orca-agent-path", f"#!/bin/sh\necho {tmp}\n")):
+        for name, body in (("orca-ide", FAKE_ORCA), ("gh", FAKE_GH)):
             p = tmp / name
             p.write_text(body)
             p.chmod(p.stat().st_mode | stat.S_IEXEC)
         cls.log = tmp / "calls.log"
         os.environ.update(FAKE_LOG=str(cls.log), FAKE_QR=str(HERE / "qr-mobile.json"),
                           PATH=f"{tmp}:{os.environ['PATH']}", HOME=str(tmp),
-                          ORCA_IDE=str(tmp / "orca-ide"), ORCA_PAIRING_ADDRESS="192.0.2.10",
-                          ORCA_PUBLIC_ADDRESS="https://orca.example.com")
+                          ORCA_IDE=str(tmp / "orca-ide"), ORCA_PAIRING_ADDRESS="192.0.2.10")
         import app
         cls.app = app
         app.ORCA_IDE = str(tmp / "orca-ide")
-        app.PAIRING_ADDRESS, app.PUBLIC_ADDRESS = "192.0.2.10", "https://orca.example.com"
+        app.PAIRING_ADDRESS = "192.0.2.10"
         app.HOME = tmp
         cls.git_held = app.gitaccounts.HOME, app.gitaccounts.GIT_DIR
         app.gitaccounts.HOME, app.gitaccounts.GIT_DIR = tmp, tmp / ".config" / "orca-git"
-        # No real `claude` from the host: the agents' PATH is the fakes' directory.
-        app.CLAUDE_PINNED = tmp / "no-claude"
-        app.AGENT_PATH_SCRIPT = str(tmp / "orca-agent-path")
         app.VERIFIER = verifier()
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), app.Handler)
         cls.port = cls.server.server_address[1]
@@ -395,7 +391,9 @@ class HttpTests(unittest.TestCase):
         self.assertEqual((s["git"]["accounts"], s["git"]["rules"]), ([], []))
         self.assertEqual({c["name"] for c in s["git"]["clis"]}, {"gh", "glab", "tea"})
         self.assertFalse(s["ssh"]["present"])
-        self.assertEqual((s["claude"]["installed"], s["claude"]["override"]), (False, False))
+        # No browser client, no Claude Code of the image's: neither is in the state.
+        self.assertNotIn("publicAddress", s)
+        self.assertNotIn("claude", s)
 
     def test_csrf(self):
         ok = {"Origin": "https://console.example.com"}
@@ -405,13 +403,12 @@ class HttpTests(unittest.TestCase):
                                   headers={"Content-Type": "text/plain", **ok})[0], 415)
 
     def test_pair_targets(self):
-        for target, addr in (("desktop", "192.0.2.10"), ("browser", "https://orca.example.com")):
-            with self.subTest(target):
-                d = json.loads(self.req("POST", "/api/pair", {"target": target})[2])
-                self.assertTrue(d["ok"])
-                self.assertEqual(d["link"]["endpoint"], addr)
+        d = json.loads(self.req("POST", "/api/pair", {"target": "desktop"})[2])
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["link"]["endpoint"], "192.0.2.10")
+        # No browser client: Orca Server has none.
         d = json.loads(self.req("POST", "/api/pair", {"target": "browser"})[2])
-        self.assertEqual(d["link"]["openUrl"], "https://orca.example.com/")
+        self.assertFalse(d["ok"])
         d = json.loads(self.req("POST", "/api/pair", {"target": "mobile", "rotate": True})[2])
         self.assertTrue(d["link"]["qrSvg"].startswith("<svg"))
         last = json.loads(self.log.read_text().splitlines()[-1])
@@ -477,99 +474,24 @@ class HttpTests(unittest.TestCase):
                                   headers={"Content-Length": "abc"})[0], 413)
 
 
-FAKE_CLAUDE = """#!/bin/sh
-echo run >> "$(dirname "$0")/calls"
-[ "$1" = "--version" ] && echo "%s (Claude Code)"
-"""
 AGENT_PATH = HERE.parent.parent / "docker" / "orca-agent-path"
 
 
-class ClaudeTests(unittest.TestCase):
-    """Which `claude` the agents resolve first: the image's pinned binary, or an
-    override under $HOME. Goes through the real docker/orca-agent-path, so the
-    console and the entrypoint are tested against the same PATH."""
+class AgentPathTests(unittest.TestCase):
+    """docker/orca-agent-path, the agents' PATH: the home's bin directories that exist, first."""
 
-    def setUp(self):
-        import app
-        self.app = app
-        self.tmp = tempfile.TemporaryDirectory()
-        self.home = Path(self.tmp.name) / "home"
-        image_bin = Path(self.tmp.name) / "usr-local-bin"
-        image_bin.mkdir(parents=True)
-        self.home.mkdir()
-        self.pinned = self.fake(image_bin, "2.1.332")
-        self.held = ({k: os.environ.get(k) for k in ("PATH", "HOME")},
-                     app.CLAUDE_PINNED, app.AGENT_PATH_SCRIPT)
-        os.environ.update(PATH=f"{image_bin}:/usr/bin:/bin", HOME=str(self.home))
-        app.CLAUDE_PINNED, app.AGENT_PATH_SCRIPT = self.pinned, str(AGENT_PATH)
-        app._CLAUDE_VERSIONS.clear()
-
-    def tearDown(self):
-        env, self.app.CLAUDE_PINNED, self.app.AGENT_PATH_SCRIPT = self.held
-        for k, v in env.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        self.tmp.cleanup()
-
-    def fake(self, where: Path, version: str, body: str = FAKE_CLAUDE) -> Path:
-        where.mkdir(parents=True, exist_ok=True)
-        p = where / "claude"
-        p.write_text(body % version if "%s" in body else body)
-        p.chmod(0o755)
-        return p
-
-    def test_pinned(self):
-        c = self.app.claude_status()
-        self.assertEqual((c["path"], c["version"], c["override"]), (str(self.pinned), "2.1.332", False))
-
-    def test_home_override_wins_and_is_reported(self):
-        override = self.fake(self.home / ".local" / "bin", "2.1.337")
-        c = self.app.claude_status()
-        self.assertTrue(c["override"])
-        self.assertEqual((c["path"], c["version"]), (str(override), "2.1.337"))
-        self.assertEqual(c["pinnedVersion"], "2.1.332")
-        # Removing the override falls back to the image's binary.
-        override.unlink()
-        self.assertFalse(self.app.claude_status()["override"])
-
-    def test_bun_and_nvm_overrides_are_seen(self):
-        # The entrypoint puts these on the agents' PATH; the console must as well.
-        for where in (self.home / ".bun" / "bin", self.home / ".nvm" / "versions" / "node" / "v22.0.0" / "bin"):
-            with self.subTest(str(where)):
-                override = self.fake(where, "9.9.9")
-                c = self.app.claude_status()
-                self.assertEqual((c["path"], c["override"]), (str(override), True))
-                override.unlink()
-
-    def test_symlink_to_the_image_binary_is_not_an_override(self):
-        link_dir = self.home / ".local" / "bin"
-        link_dir.mkdir(parents=True)
-        (link_dir / "claude").symlink_to(self.pinned)
-        c = self.app.claude_status()
-        self.assertEqual((c["path"], c["override"]), (str(link_dir / "claude"), False))
-
-    def test_failing_version_is_cached(self):
-        broken = self.fake(self.home / ".local" / "bin", "", body="#!/bin/sh\necho run >> \"$(dirname \"$0\")/calls\"\nexit 1\n")
-        calls = broken.parent / "calls"
-        for _ in range(3):
-            self.assertIsNone(self.app.claude_status()["version"])
-        self.assertEqual(calls.read_text().count("run"), 1)
-
-    def test_image_without_claude(self):
-        self.pinned.unlink()
-        c = self.app.claude_status()
-        self.assertEqual((c["installed"], c["override"], c["pinnedPresent"]), (False, False, False))
-        # ... but a binary the operator put in the home is still an override.
-        self.fake(self.home / ".local" / "bin", "2.1.337")
-        c = self.app.claude_status()
-        self.assertEqual((c["installed"], c["override"], c["pinnedVersion"]), (True, True, None))
-
-    def test_pinned_not_executable(self):
-        self.pinned.chmod(0o644)
-        c = self.app.claude_status()
-        self.assertEqual((c["installed"], c["pinnedPresent"]), (False, True))
+    def test_home_directories_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            for where in (".local/bin", ".bun/bin", ".nvm/versions/node/v22.0.0/bin"):
+                (home / where).mkdir(parents=True)
+            out = subprocess.run([str(AGENT_PATH)], capture_output=True, text=True, check=True,
+                                 env={"PATH": "/usr/bin:/bin", "HOME": str(home)}).stdout.strip()
+            parts = out.split(":")
+            self.assertEqual(parts[-2:], ["/usr/bin", "/bin"])
+            for where in (".local/bin", ".bun/bin", ".nvm/versions/node/v22.0.0/bin"):
+                self.assertIn(str(home / where), parts[:-2])
+            self.assertNotIn(str(home / ".cargo" / "bin"), parts)      # only those that exist
 
 
 # --- the agents page ----------------------------------------------------------------

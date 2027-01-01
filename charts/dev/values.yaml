@@ -7,7 +7,8 @@
 # registry is the instance's, so there is no default: the instance sets each repository and tag
 # (the factory release that published them). A digest, when set, pins the image by content too.
 images:
-  # The Orca runtime (`orca-ide serve`), with Claude Code and the console's app.
+  # The Orca runtime (`orca-ide serve`) and the console's app: the factory's `orca` image, or
+  # `orca-dev` (the same with the C toolchain) for a Dev that builds code (docs/dev.md#images).
   runtime:
     repository: ""
     tag: ""
@@ -49,9 +50,6 @@ runtime:
   # (ws://host:port) is kept as is: give its port.
   # Required: the instance's.
   pairingAddress: ""
-  # The public https:// address of the browser client, for browser pairing links (a page served
-  # over https cannot open ws://). Empty: https://<ingress.hosts.runtime> when that host is set.
-  publicAddress: ""
   # Extra flags of `orca-ide serve`, word-split (for example --allow-public, when the clients
   # reach it from a public address; check the runtime's log for refused connections first).
   extraArgs: ""
@@ -64,7 +62,7 @@ runtime:
     limits:
       memory: 16Gi
 
-# The operator console: pairing links, paired devices, the git SSH key, Claude Code's version.
+# The operator console: pairing links, paired devices, the agents, the git accounts, the git SSH key.
 # It checks the Cloudflare Access token of every request itself, with the team domain and the
 # audience (AUD) of its Access application from the Secret below; without them it refuses all.
 console:
@@ -111,14 +109,14 @@ forge:
   # The Secret with Dev's forge token, key `token`.
   tokenSecret: dev-forge
 
-# Ingresses of the browser client, the console and the preview, each rendered when its host is
-# set. Put each host behind Cloudflare Access (docs/dev.md#access).
+# Ingresses of the console and the preview, each rendered when its host is set. Put each host
+# behind Cloudflare Access (docs/dev.md#access). The runtime has none: Orca Server has no browser
+# client, and the native clients pair through the pairing Service.
 ingress:
   enabled: false
   className: ""
   annotations: {}
   hosts:
-    runtime: ""
     console: ""
     preview: ""
   # A TLS Secret per host, dev-<part>-tls (cert-manager fills it in with its annotation).
@@ -151,9 +149,6 @@ podAnnotations: {}
 # token, from a Secret of the instance).
 extraEnv: []
 extraEnvFrom: []
-
-# Chromium's shared memory (Electron).
-shmSize: 1Gi
 
 nodeSelector: {}
 tolerations: []
