@@ -22,7 +22,6 @@ Stdlib only.
 from __future__ import annotations
 
 import hashlib
-import io
 import json
 import os
 import platform
@@ -41,7 +40,9 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("HOME", "/srv/orca"))
 
-VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z][0-9A-Za-z.+-]{0,40})?$")
+# X.Y.Z with an optional pre-release (Codex's 1.2.3-alpha.1, OpenCode's 0.0.0-beta-17236): what
+# every installer accepts; no build metadata (+...), which Claude Code's refuses.
+VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,40})?$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 OUTPUT_VERSION_RE = re.compile(r"\d+\.\d+\.\d+[0-9A-Za-z.+-]*")
 
@@ -70,7 +71,7 @@ def log(msg: str) -> None:
     print(f"[console] {msg}", file=sys.stderr, flush=True)
 
 
-def http_get(url: str, limit: int = 4 << 20, timeout: int = 30) -> bytes:
+def http_get(url: str, limit: int = 4 << 20, timeout: int = 15) -> bytes:
     req = urllib.request.Request(url, headers={"User-Agent": "orca-console"})
     with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 (https URLs only)
         data = r.read(limit + 1)
@@ -79,8 +80,23 @@ def http_get(url: str, limit: int = 4 << 20, timeout: int = 30) -> bytes:
     return data
 
 
+def http_download(url: str, dest: Path, limit: int, timeout: int = 60) -> str:
+    """Stream url into dest (not in memory: the console's memory is small); its SHA-256."""
+    digest, size = hashlib.sha256(), 0
+    req = urllib.request.Request(url, headers={"User-Agent": "orca-console"})
+    with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:  # noqa: S310
+        while chunk := r.read(1 << 20):
+            size += len(chunk)
+            if size > limit:
+                raise ValueError(f"{url}: larger than {limit} bytes")
+            digest.update(chunk)
+            f.write(chunk)
+    return digest.hexdigest()
+
+
 # Replaced by the tests.
 FETCH = http_get
+DOWNLOAD = http_download
 
 
 # --- the agents ---------------------------------------------------------------
@@ -290,7 +306,7 @@ def node_arch() -> str:
     return arch
 
 
-def install_node(out) -> None:
+def install_node(out, tmp: Path) -> None:
     """The current Node.js LTS from nodejs.org, checked against its SHASUMS256.txt, into
     ~/.local/share/node, with node, npm and npx linked into ~/.local/bin."""
     index = json.loads(FETCH(f"{NODE_DIST}/index.json", limit=16 << 20))
@@ -305,9 +321,10 @@ def install_node(out) -> None:
                      if line.split()[1:] == [name]), None)
     if not expected:
         raise StepFailed(f"{name} is not in SHASUMS256.txt.")
-    archive = FETCH(f"{NODE_DIST}/{version}/{name}", limit=256 << 20)
-    actual = hashlib.sha256(archive).hexdigest()
+    archive = tmp / name
+    actual = DOWNLOAD(f"{NODE_DIST}/{version}/{name}", archive, 256 << 20)
     if actual != expected:
+        archive.unlink(missing_ok=True)
         raise StepFailed(f"{name}: SHA-256 {actual}, expected {expected}. Nothing installed.")
     out(f"SHA-256 checked: {actual}")
 
@@ -316,7 +333,7 @@ def install_node(out) -> None:
     target = share / "node"
     staging = Path(tempfile.mkdtemp(prefix=".node-", dir=share))
     try:
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:xz") as tar:
+        with tarfile.open(archive, mode="r:xz") as tar:
             members = []
             for m in tar.getmembers():
                 parts = m.name.split("/", 1)
@@ -331,11 +348,17 @@ def install_node(out) -> None:
         if target.exists() or target.is_symlink():
             old = share / f".node-old-{os.getpid()}"
             os.replace(target, old)
-        os.replace(staging, target)
+        try:
+            os.replace(staging, target)
+        except OSError:
+            if old:
+                os.replace(old, target)                     # the previous Node.js stays
+            raise
         if old:
             shutil.rmtree(old, ignore_errors=True)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        archive.unlink(missing_ok=True)
     bin_dir = HOME / ".local" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     for tool in ("node", "npm", "npx"):
@@ -423,7 +446,7 @@ class Jobs:
             with tempfile.TemporaryDirectory(prefix="orca-agent-") as tmp:
                 for step in plan(agent_id, action, resolved, purge):
                     self._step(step, agent, purge, Path(tmp), who)
-        except (Refused, StepFailed, OSError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 (any failure must end the action, never leave it running)
             with self.lock:
                 self.state.update(status="error", error=str(exc)[:500], endedAt=time.time())
             log(f"{who}: agents: {action} {agent_id} -> failed: {exc}")
@@ -439,7 +462,7 @@ class Jobs:
         self._out(f"== {step.describe()}")
         log(f"{who}: agents: {agent.id}: {step.describe()}")
         if step.func == "node":
-            return install_node(self._out)
+            return install_node(self._out, tmp)
         if step.func == "gemini-settings":
             return write_gemini_settings(self._out)
         if step.func in ("remove", "remove-all"):
@@ -484,32 +507,43 @@ JOBS = Jobs()
 
 _LATEST: dict[str, tuple[float, str | None, str | None]] = {}
 _LATEST_LOCK = threading.Lock()
+_INFLIGHT: dict[str, threading.Thread] = {}
 _VERSIONS: dict[tuple, str | None] = {}
+_VERSIONS_LOCK = threading.Lock()
 
 
 def latest_versions(refresh: bool = False) -> dict[str, tuple[str | None, str | None]]:
-    """Each agent's latest release (or the error), looked up in parallel, kept LATEST_TTL."""
+    """Each agent's latest release (or the error), kept LATEST_TTL. Looked up in parallel, one
+    lookup per agent at a time; a stale value is served at once while it is looked up again, and
+    only a missing one (or a refresh asked for) is waited for."""
     now = time.time()
+    wait = []
     with _LATEST_LOCK:
-        stale = [a for a in AGENTS if refresh or a not in _LATEST or now - _LATEST[a][0] > LATEST_TTL]
-
-    def lookup(agent_id: str) -> None:
-        try:
-            v = AGENTS[agent_id].latest()
-            value, err = (v, None) if v and VERSION_RE.match(v) else (None, f"not a version: {v!r}")
-        except Exception as exc:  # noqa: BLE001
-            value, err = None, str(exc)[:200]
-        with _LATEST_LOCK:
-            _LATEST[agent_id] = (time.time(), value, err)
-
-    threads = [threading.Thread(target=lookup, args=(a,), daemon=True) for a in stale]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(40)
+        for a in AGENTS:
+            if not (refresh or a not in _LATEST or now - _LATEST[a][0] > LATEST_TTL):
+                continue
+            t = _INFLIGHT.get(a)
+            if t is None:
+                t = _INFLIGHT[a] = threading.Thread(target=_lookup, args=(a,), daemon=True)
+                t.start()
+            if refresh or a not in _LATEST:
+                wait.append(t)
+    for t in wait:
+        t.join(20)
     with _LATEST_LOCK:
-        return {a: (_LATEST[a][1], _LATEST[a][2]) if a in _LATEST else (None, "no answer")
+        return {a: (_LATEST[a][1], _LATEST[a][2]) if a in _LATEST else (None, "no answer yet")
                 for a in AGENTS}
+
+
+def _lookup(agent_id: str) -> None:
+    try:
+        v = AGENTS[agent_id].latest()
+        value, err = (v, None) if v and VERSION_RE.match(v) else (None, f"not a version: {v!r}")
+    except Exception as exc:  # noqa: BLE001 (network, JSON: all mean "unknown")
+        value, err = None, str(exc)[:200]
+    with _LATEST_LOCK:
+        _LATEST[agent_id] = (time.time(), value, err)
+        _INFLIGHT.pop(agent_id, None)
 
 
 def installed_version(path: Path) -> str | None:
@@ -520,17 +554,22 @@ def installed_version(path: Path) -> str | None:
     except OSError:
         return None
     key = (str(real), st.st_size, st.st_mtime_ns)
-    if key not in _VERSIONS:
-        version = None
-        try:
-            out = subprocess.run([str(path), "--version"], capture_output=True, text=True,
-                                 timeout=20, stdin=subprocess.DEVNULL, env=installer_env()).stdout
-            m = OUTPUT_VERSION_RE.search(ANSI_RE.sub("", out))
-            version = m.group(0) if m else None
-        except (OSError, subprocess.TimeoutExpired):
-            pass
+    with _VERSIONS_LOCK:
+        if key in _VERSIONS:
+            return _VERSIONS[key]
+    version = None
+    try:
+        out = subprocess.run([str(path), "--version"], capture_output=True, text=True,
+                             timeout=20, stdin=subprocess.DEVNULL, env=installer_env()).stdout
+        m = OUTPUT_VERSION_RE.search(ANSI_RE.sub("", out))
+        version = m.group(0) if m else None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    with _VERSIONS_LOCK:
+        if len(_VERSIONS) > 256:
+            _VERSIONS.clear()
         _VERSIONS[key] = version
-    return _VERSIONS[key]
+    return version
 
 
 def _env_on(name: str) -> bool:

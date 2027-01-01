@@ -624,6 +624,8 @@ class AgentsTests(unittest.TestCase):
                          ["2.1.358", "0.180.0", "2.7.0", "0.74.1", "3.2.10"])
         self.assertEqual(resolve("codex", "0.179.1"), "0.179.1")
         self.assertEqual(resolve("codex", "v0.179.1"), "0.179.1")
+        self.assertEqual(resolve("codex", "0.181.0-alpha.2"), "0.181.0-alpha.2")
+        self.assertEqual(resolve("opencode", "0.0.0-beta-17236"), "0.0.0-beta-17236")
         self.assertEqual(self.fetched, list(LATEST))
 
     def test_the_command_of_each_agent(self):
@@ -650,7 +652,8 @@ class AgentsTests(unittest.TestCase):
 
     def test_channels_and_options_are_refused(self):
         for agent in ("codex", "claude", "opencode", "gemini", "vibe"):
-            for version in ("latest", "stable", "", "--release", "1.2", "1.2.3 --force", "1.2.3;id"):
+            for version in ("latest", "stable", "", "--release", "1.2", "1.2.3 --force", "1.2.3;id",
+                            "2.1.0+abc"):
                 with self.subTest(agent=agent, version=version):
                     with self.assertRaises(self.agents.Refused):
                         self.agents.plan(agent, "install", version)
@@ -716,6 +719,19 @@ class AgentsTests(unittest.TestCase):
         self.assertIn("code 3", job["error"])
         self.assertIn("broken", job["log"])
 
+    def test_an_unexpected_error_still_ends_the_action(self):
+        def crash(out, tmp):
+            raise KeyError("boom")
+        held, self.agents.install_node = self.agents.install_node, crash
+        try:
+            self.agents.JOBS.start("gemini", "install", "0.74.1", False, "op@example.com")
+            job = self.wait()
+        finally:
+            self.agents.install_node = held
+        self.assertEqual(job["status"], "error")
+        self.assertTrue(self.agents.JOBS.start("gemini", "remove", "", False, "op@example.com")["ok"])
+        self.assertEqual(self.wait()["status"], "done")
+
     def test_gemini_settings_are_written_and_kept(self):
         path = self.home / ".gemini" / "settings.json"
         self.agents.write_gemini_settings(lambda line: None)
@@ -755,10 +771,17 @@ class AgentsTests(unittest.TestCase):
             "https://nodejs.org/dist/v24.1.0/SHASUMS256.txt": f"{'0' * 64}  other.tar.xz\n{digest}  {name}\n".encode(),
             f"https://nodejs.org/dist/v24.1.0/{name}": archive,
         }
+
+        def download(url, dest, limit):
+            dest.write_bytes(files[url])
+            return hashlib.sha256(files[url]).hexdigest()
         self.agents.FETCH = lambda url, limit=0: files[url]
-        held, self.agents.node_arch = self.agents.node_arch, lambda: "x64"
+        held = self.agents.node_arch, self.agents.DOWNLOAD
+        self.agents.node_arch, self.agents.DOWNLOAD = (lambda: "x64"), download
+        tmp = self.home / "tmp"
+        tmp.mkdir()
         try:
-            self.agents.install_node(lambda line: None)
+            self.agents.install_node(lambda line: None, tmp)
             node = self.home / ".local/bin/node"
             self.assertEqual(os.readlink(node), "../share/node/bin/node")
             self.assertTrue(os.access(node, os.X_OK))
@@ -767,10 +790,11 @@ class AgentsTests(unittest.TestCase):
             files[f"https://nodejs.org/dist/v24.1.0/{name}"] = archive + b"x"
             (self.home / ".local/share/node/marker").write_text("old")
             with self.assertRaises(self.agents.StepFailed):
-                self.agents.install_node(lambda line: None)
+                self.agents.install_node(lambda line: None, tmp)
             self.assertTrue((self.home / ".local/share/node/marker").exists())
+            self.assertEqual(list(tmp.iterdir()), [])
         finally:
-            self.agents.node_arch = held
+            self.agents.node_arch, self.agents.DOWNLOAD = held
 
     def test_remove_keeps_the_login_unless_asked(self):
         for rel in (".local/bin/codex", ".codex/packages/standalone/x", ".codex/auth.json"):

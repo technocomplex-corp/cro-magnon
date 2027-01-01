@@ -212,7 +212,8 @@ fit a few agents; the instance sizes them for its own work in `runtime.resources
 about 1 to 2 GiB per agent working at once, plus the heaviest build or test run an agent starts. An
 agent that goes over the limit gets the whole pod restarted (`OOMKilled`): the limit is the
 largest load the node can give it, not the average. `shmSize` (1 GiB) is Chromium's shared memory.
-The console and the preview need little.
+The console and the preview need little; the console's limit (2 GiB) leaves room for the agents'
+installers it runs on a click ([agents](#agents)).
 
 ## Pod Security
 
