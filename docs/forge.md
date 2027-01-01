@@ -217,6 +217,27 @@ What the forge does not enforce, and why:
   repository's pull requests, whatever its units (product-spec.md#forge); on a private one, the
   missing pull request unit hides them (tested).
 
+#### AGit pull requests
+
+Dev opens its pull requests from a branch it pushes, never with an AGit push
+(`git push origin HEAD:refs/for/main/<topic>`). Forgejo (checked on 17.0.5,
+`services/actions/trust.go`) treats every AGit pull request as one from a fork: its
+`pull_request` runs start only if their poster may write the Actions unit, or once the owner
+approves them. `dev` has Actions: read, and Forgejo ignores *Approve always* for a restricted
+account, which every account here is, so each push of an AGit pull request by `dev` waits for the
+owner's approval again. A pull request from a branch of the repository itself is not from a fork:
+its runs start at once.
+
+So a branch refused to Dev (`chore/...`, `docs/...`) is not a reason to switch to AGit: Dev names
+the branch `fix/` (or `feat/` for a feature) and keeps the change's type in the pull request
+title ([CONTRIBUTING.md](../CONTRIBUTING.md#branch-names)). For an AGit pull request already open,
+the owner either approves its runs with *Approve once* at each push, or has Dev open it again from
+a branch and closes it. *Approve always* runs the waiting runs once but trusts nothing for
+`dev`, and a second one on the same repository fails with
+`UNIQUE constraint failed: action_user.user_id, action_user.repo_id` (Forgejo inserts the trust row
+without checking for an existing one); the row it leaves is harmless. *Revoke* deletes it, but
+also cancels every run of `dev` on that repository that has not finished.
+
 ### Turn the accounts on
 
 Step 8 of the migration, once the forge runs (step 7):

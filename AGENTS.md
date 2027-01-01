@@ -20,7 +20,11 @@ descriptions, and documentation. Conversations with the owner may be in any lang
 
 ## Branches, commits and pull requests
 
-- Never push to `main`. Cut a branch from `main` named `<type>/<issue>-<topic>`.
+- Never push to `main`. Cut a branch from `main` named `<type>/<issue>-<topic>`. On the forge,
+  Dev pushes only `feat/`, `fix/` and `tune/` branches: documentation, maintenance or CI work
+  goes on a `fix/` branch, its title keeping its own type (`docs:`, `chore:`, `ci:`). Never open
+  a pull request with an AGit push (`refs/for/...`): its checks wait for the owner's approval at
+  each push ([docs/forge.md](docs/forge.md#agit-pull-requests)).
 - Commit messages and pull request titles follow Conventional Commits.
 - Open one pull request per issue against `main`, with `Closes #<issue>` in the description.
   Do not stack pull requests.

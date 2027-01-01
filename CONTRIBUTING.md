@@ -30,6 +30,13 @@ Other Conventional Commits types (`docs/`, `ci/`, `test/`, `perf/`) may be used 
 describe the change better. `tune` is a branch type only: the pull request title of a `tune/`
 branch uses a standard Conventional Commits type.
 
+On the forge, Dev may push only `feat/`, `fix/` and `tune/` branches
+([forge.md](docs/forge.md#accounts-and-protections)): it uses `fix/` for documentation,
+maintenance or CI work (`feat/` for a new feature), the pull request title keeping the type that
+describes the change (`docs:`, `chore:`, `ci:`). Dev never opens a pull request with an AGit push
+(`refs/for/...`): its checks would wait for the owner's approval at each push
+([why](docs/forge.md#agit-pull-requests)).
+
 Renovate is the exception: it names its own branches `renovate/<dependency>` and its pull
 requests are not tied to an issue.
 
