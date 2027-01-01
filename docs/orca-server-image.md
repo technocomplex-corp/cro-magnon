@@ -147,9 +147,11 @@ same). Today's image carries an `/etc/machine-id` written when the image was bui
 again can carry another one, and Orca then refuses its saved credentials ("its key is bound to a
 different machine ID") until they are entered again.
 
-**Recommendation**: `/etc/machine-id` in the image is a link to a file on the home volume, which the
-entrypoint writes once (a random ID) if it is missing. The ID then follows the home, not the image.
-The migration copies today's value there, so nothing is lost.
+**Recommendation**: `/etc/machine-id` in the image is a link to a file on the home volume,
+`<home>/.config/orca-machine-id`, which the entrypoint writes once (a random ID) if it is missing.
+`<home>` is the image's home (its `ORCA_HOME`, which `/etc/passwd` names); the chart's `home.path`
+must already be the same. The ID then follows the home, not the image. The migration copies
+today's value there before the first start, so nothing is lost.
 
 ## Browser client and pairing
 
@@ -174,15 +176,19 @@ web apps an agent runs are still seen through the preview proxy.
 `orca-ide pair --address <host>` without a port writes the **runtime's own port** into the link
 (tested: `--address 192.0.2.10` on a runtime listening on 16768 gives `ws://192.0.2.10:16768`; with
 `192.0.2.10:30768` or `ws://192.0.2.10:30768`, the port given is kept). Today the entrypoint appends
-the pairing Service's port to `ORCA_PAIRING_ADDRESS` for its own use, but the console runs in
-another container and passes the variable as the chart set it, without a port: its desktop and
-mobile links carry 6768 instead of the node port. `orca-pair` has the same problem.
+the pairing Service's port to `ORCA_PAIRING_ADDRESS` (`ORCA_HOST_PORT`), which the runtime and the
+terminals it starts inherit, but the console runs in another container and passes the variable as
+the chart set it, without a port: its desktop and mobile links carry 6768 instead of the node port.
+`orca-pair` in an Orca terminal is right; run through `kubectl exec`, it has the console's problem.
 
-**Fix**: the chart computes the full pairing address once (`<pairingAddress>:<port>`, with the port
-of the pairing Service, the node port for a `NodePort`), and gives that same value to the runtime
-and to the console; `orca-pair` and the console pass it as is to `--address`, and the entrypoint
-stops appending a port. A test renders the chart with a `NodePort` and checks the console's
-variable carries the node port.
+**Fix**: the chart computes the full pairing address once, with the same rule as the entrypoint:
+the pairing Service's port (the node port for a `NodePort`) is added only when the address has no
+port, is not a URL, and an IPv6 address gets its brackets (`runtime.pairingAddress` may already
+carry the port, as its values comment says). The runtime and the console get that same value, and
+the console passes it as is to `--address`. The entrypoint keeps its own rule for an address
+without a port (`ORCA_HOST_PORT`), for the image run on its own (`docker run`, the smoke test).
+A test renders the chart with a `NodePort`, with and without a port in the address, and checks the
+console's variable carries the node port once.
 
 ## Agents
 
@@ -208,8 +214,9 @@ Orca also keeps several saved accounts per agent for Claude Code, Codex and Open
 ### What is left for the console
 
 - **Gemini CLI**: install Node.js (the current LTS, from nodejs.org, checked against its
-  `SHASUMS256.txt`) into `~/.local/share/node`, then `npm install -g @google/gemini-cli` with the
-  prefix `~/.local`. Node.js is then there for the other npm-based agents too.
+  `SHASUMS256.txt`) into `~/.local/share/node`, link `node` and `npm` into `~/.local/bin` (on the
+  `PATH`: `gemini` starts with `#!/usr/bin/env node`), then `npm install -g @google/gemini-cli` with
+  the prefix `~/.local`. Node.js is then there for the other npm-based agents too.
 - **Mistral Vibe**: its official installer.
 - **One list**: each of the five agents, installed or not, its version, with *Install*, *Update*
   and *Remove*. Removal deletes the agent's program, never its login or history unless asked.
@@ -237,7 +244,10 @@ SHA-256: they are few, rarely updated, and the console installs them from a cata
 five, deduplicated by restic from one night to the next). Their programs can be left out
 (`homeBackup.excludes`: `.local/share/claude/versions`, `.codex/packages`, `.opencode/bin`,
 `.local/share/uv`, `.local/share/node`, `.local/lib/node_modules`); a restore then needs the agents
-installed again. Proposed: keep them in the backup, for a restore that works at once.
+installed again. Proposed: keep them in the backup, for a restore that works at once. One
+exception already applies: the chart leaves every `node_modules` out (`homeBackup.excludes`), which
+includes Gemini CLI (`~/.local/lib/node_modules`); after a restore, Gemini CLI is installed again
+from the console (or the exclude is narrowed to the projects).
 
 ## Git accounts
 
@@ -359,27 +369,28 @@ in the desktop app), the GitHub sign-in page (into *Git accounts*).
 
 In this order, once the new images are published:
 
-1. **Before**: note today's `/etc/machine-id` (`cat /etc/machine-id` in a terminal in Orca) and
-   check a backup ran.
+1. **Before**: check a backup ran, and copy today's machine ID onto the volume, from a terminal in
+   Orca (still today's image): `cat /etc/machine-id > ~/.config/orca-machine-id`.
 2. **Deploy** the new image (`orca-dev` for Dev) with the chart that drops the runtime's Ingress and
    passes the full pairing address. The home is unchanged: Orca's state, pairings, projects and
    worktrees stay (the same profile path, `~/.config/orca`).
-3. **Machine ID**: the entrypoint finds no ID on the volume and would write a new one; the
-   migration writes the noted one first (one command in the runbook), so Orca's saved credentials
-   keep opening.
+3. **Machine ID**: the entrypoint finds the ID copied in step 1 and keeps it, so Orca's saved
+   credentials keep opening.
 4. **Orca updates**: turn *Update automatically* off for the server in the desktop app.
 5. **Agents**: Claude Code was the image's (`/usr/local/bin/claude`); it is gone. Its login stays in
    `~/.claude`. Install it from the desktop app (*Set up*) or the console; if a newer one was already
    put in `~/.local/bin`, it keeps working. Install the other agents wanted.
 6. **gh**: install it from the console; its login in `~/.config/gh` stays. tea is installed the same
-   way; the wrapper for the factory's forge keeps working once it is there.
+   way, into `~/.local/bin`; the image's wrapper for the factory's forge (`/usr/local/bin/tea`,
+   today `exec /opt/tea/tea`) is changed to run the tea the console installed.
 7. **Pairing**: paired desktops and phones keep working (their records are in Orca's state). The
    browser client's pairing stops: revoke it in the console.
 8. **Cloudflare Access**: delete the runtime host's Access application and its DNS record, in the
    private infra repository and at Cloudflare.
 
-Rollback: the previous image's tag in the instance's values; the home is compatible both ways
-(the agents installed in the home are then found before the image's).
+Rollback: the previous factory release as a whole (its chart and its image tag, with the instance's
+previous values: the old chart's runtime Ingress and public address come back with it); the home is
+compatible both ways (the agents installed in the home are then found before the image's).
 
 ## Implementation issues
 
@@ -394,7 +405,7 @@ Proposed split, each one pull request, in this order:
 3. **feat(console): the agents page** (install, update, remove; Node.js for Gemini CLI; versions
    and sign-in status).
 4. **feat(console): git accounts and forge CLIs** (the pinned catalog of gh, glab and tea,
-   `orca-git-credential` and its rules, device flows for GitHub and GitLab, tokens for Gitea and
+   `orca-git-credential` and its rules, the tea wrapper running the tea installed in the home, device flows for GitHub and GitLab, tokens for Gitea and
    Forgejo, commit authors; tested without a cluster, with git and fake helpers).
 5. Later, separately: Dev's agents through the agent gateway (see [MCP servers](#mcp-servers)).
 
@@ -454,7 +465,8 @@ curl -fsSL https://chatgpt.com/codex/install.sh | sh    # codex 0.180.0 in ~/.co
 curl -LsSf https://mistral.ai/vibe/install.sh | bash    # vibe 3.2.10 with uv in ~/.local
 curl -fsSL https://claude.ai/install.sh | bash          # claude 2.1.358 in ~/.local/share/claude
 command -v npm                                          # none: Gemini's `npm install -g` cannot run
-# Node.js v26.15.1 (nodejs.org, SHASUMS256.txt checked) into ~/.local/share/node, then:
+# Node.js v26.15.1 (nodejs.org, SHASUMS256.txt checked) into ~/.local/share/node,
+# node and npm linked into ~/.local/bin, then:
 npm config set prefix ~/.local && npm install -g @google/gemini-cli   # gemini 0.74.1
 ```
 
