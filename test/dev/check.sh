@@ -17,8 +17,11 @@
 #      breaks it;
 #   4. the Secrets: the ExternalSecrets of values/dev/external-secrets.yaml give the Secrets and keys
 #      the chart reads;
-#   5. git with the pod's environment: Dev's token for the forge's Service only, never stored by
-#      another credential helper, the forge's external address rewritten to the Service;
+#   5. git with the pod's environment and the image's helper: Dev's token read from the forge
+#      Secret's read-only volume (the runtime's and the console's, group-readable by the pod's
+#      fsGroup only), not from ORCA_GITEA_TOKEN, which Orca removes from its terminals; for the
+#      forge's Service only, never stored by another credential helper; no password but a warning
+#      when the file is missing or malformed; the forge's external address rewritten to the Service;
 #   6. the backup: K8up's annotations name a container that mounts the script, the Schedule selects
 #      the pod; the script, run on a home: a tar of it without the caches, a file changed while
 #      read is not a failure, any other tar error is.
@@ -262,11 +265,37 @@ done < <(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[]
   || fail "Dev's forge token is not FORGE_DEV_TOKEN, the key technocomplex forge-accounts writes"
 
 echo "==> 5. git with the pod's environment"
-mkdir -p "$out/home"
-git_env=(env -i PATH="$PATH" HOME="$out/home" GIT_TERMINAL_PROMPT=0 ORCA_GITEA_TOKEN=dev-token)
+# The forge's Secret: mounted read-only by the runtime and the console, group-readable by the pod's
+# fsGroup (the runtime's user) only, the key `token` at <mount>/token.
+forge_secret="$(yq '.forge.tokenSecret' "$chart/values.yaml")"
+[[ "$(pod '.volumes[] | select(.name == "forge-token") | .secret.secretName' full.yaml)" == "$forge_secret" \
+  && "$(pod '.volumes[] | select(.name == "forge-token") | .secret.items | map(.key + "=" + .path) | join(" ")' full.yaml)" == token=token ]] \
+  || fail "the pod does not mount the key token of the Secret $forge_secret"
+mode="$(pod '.volumes[] | select(.name == "forge-token") | .secret.defaultMode' full.yaml)"
+(( mode == 8#440 )) || fail "the forge token's mode is $mode, not 0440"
+[[ "$(pod '.securityContext.fsGroup' full.yaml)" == "$(pod '.securityContext.runAsUser' full.yaml)" ]] \
+  || fail "the forge token's group (fsGroup) is not the runtime's user's"
+token_mount="$(container runtime '.volumeMounts[] | select(.name == "forge-token") | .mountPath' full.yaml)"
+for c in runtime console; do
+  [[ "$(container $c '.volumeMounts[] | select(.name == "forge-token") | .mountPath + " " + (.readOnly | tostring)' full.yaml)" == "$token_mount true" ]] \
+    || fail "the $c does not mount the forge token read-only at $token_mount"
+done
+[[ -z "$(pod '.volumes[] | select(.name == "forge-token") | .name' minimal.yaml)" ]] || fail "the forge token is mounted with forge.enabled off"
+# The helper the chart names is the image's.
+helper_bin=/usr/local/bin/orca-forge-file-credential
+grep -qx "COPY images/orca/docker/orca-forge-file-credential $helper_bin" "$root/images/orca/Dockerfile" \
+  || fail "the image does not install $helper_bin"
+# git as in a terminal of Orca: no ORCA_GITEA_TOKEN, the Secret's file instead (the image's helper
+# and the mount taken from the repository and a directory of the test).
+mkdir -p "$out/home" "$out/forge-token"
+printf 'dev-token\n' > "$out/forge-token/token"  # as External Secrets writes it, a newline or not
+git_env=(env -i PATH="$PATH" HOME="$out/home" GIT_TERMINAL_PROMPT=0)
 while IFS=$'\t' read -r name value; do
-  git_env+=("$name=$value")
+  value="${value//$helper_bin/$root/images/orca/docker/orca-forge-file-credential}"
+  git_env+=("$name=${value//$token_mount\//$out/forge-token/}")
 done < <(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[] | select(.name == "runtime") | .env[] | select(.name | test("^GIT_CONFIG_")) | .name + "\t" + .value' "$out/full.yaml")
+[[ " ${git_env[*]} " == *" GIT_CONFIG_VALUE_2=$root/images/orca/docker/orca-forge-file-credential $out/forge-token/token "* ]] \
+  || fail "git's helper for the forge is not $helper_bin $token_mount/token"
 # A login that stores credentials, as `git config --global credential.helper store` would.
 "${git_env[@]}" git config --global credential.helper store
 forge_url="$(yq '.forge.url' "$chart/values.yaml")"
@@ -280,6 +309,19 @@ other="$(printf 'protocol=https\nhost=elsewhere.example.com\n\n' | "${git_env[@]
 ! grep -q dev-token <<<"$other" || fail "git gives Dev's token to another host"
 [[ "$("${git_env[@]}" git ls-remote --get-url https://forge.example.com/org/repo.git)" == "$forge_url/org/repo.git" ]] \
   || fail "the forge's external address is not rewritten to its Service"
+# No Secret, an empty token or one with another line: no password (git asks nobody, with no
+# terminal), a warning that never shows the token.
+for bad in missing empty injected; do
+  case $bad in
+    missing) rm -f "$out/forge-token/token" ;;
+    empty) : > "$out/forge-token/token" ;;
+    injected) printf 'dev-token\nusername=other\n' > "$out/forge-token/token" ;;
+  esac
+  rc=0; filled="$(printf 'protocol=http\nhost=%s\n\n' "$forge_host" | "${git_env[@]}" git credential fill 2>&1)" || rc=$?
+  [[ "$rc" != 0 && "$filled" != *password=* && "$filled" != *dev-token* && "$filled" == *orca-forge-file-credential:* ]] \
+    || fail "git's answer with a $bad forge token (exit $rc): $filled"
+done
+shellcheck -s sh "$root/images/orca/docker/orca-forge-file-credential" || fail "the forge's credential helper breaks shellcheck"
 
 echo "==> 6. The backup"
 # K8up runs the command in the container it names, which mounts the script; the Schedule selects the pod.

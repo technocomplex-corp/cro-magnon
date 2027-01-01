@@ -158,7 +158,7 @@ Secrets itself.
 
 | Store key | Secret (namespace `dev`) | Use |
 | --- | --- | --- |
-| `FORGE_DEV_TOKEN` | `dev-forge`, key `token` | Dev's forge token ([forge.md](forge.md#tokens)): Orca's forge integration and git. Required: the pod waits for it |
+| `FORGE_DEV_TOKEN` | `dev-forge`, key `token` | Dev's forge token ([forge.md](forge.md#tokens)): Orca's forge integration (environment) and git (a read-only file, [the forge](#the-forge)). Required: the pod waits for it |
 | `DEV_CONSOLE_CF_ACCESS_TEAM_DOMAIN` | `dev-console`, key `team-domain` | The console's Cloudflare Access team domain, `https://<team>.cloudflareaccess.com` |
 | `DEV_CONSOLE_CF_ACCESS_AUD` | `dev-console`, key `aud` | The audience (AUD) tag of the console's Access application. Required with the console: the pod waits for them, which the console reads at its start only |
 
@@ -214,7 +214,7 @@ repository ([design](orca-server-image.md#git-accounts)):
   the agents' `PATH`; tea goes to `~/.local/share/orca-git/bin/tea`, run by the image's `tea`
   wrapper, which adds the factory forge's login. The image has none of its own.
 - **The factory's forge** is not on this page: its token stays in the secret store, given to git
-  for the forge's Service only (above), never written to disk. The console refuses its host, and
+  for the forge's Service only ([the forge](#the-forge)), never written to the home. The console refuses its host, and
   the helper never answers for it.
 
 **No other factory credential**: the pod mounts no Kubernetes token
@@ -229,13 +229,26 @@ Orca reaches the forge through its Service in the cluster (`forge.url`,
 dependency on the outside path, no pinned certificate.
 
 - **Orca's forge integration** (pull requests of a branch, their checks): `ORCA_GITEA_API_BASE_URL`
-  (`<forge.url>/api/v1`) and `ORCA_GITEA_TOKEN` (Dev's token).
-- **git**: a credential helper, in the environment (`GIT_CONFIG_*`), gives Dev's token to the
-  forge's Service only, as the account `forge.username` (`dev`); the token is never written to
-  disk, and another helper (a credential store a login set up) is dropped for that address, so it
+  (`<forge.url>/api/v1`) and `ORCA_GITEA_TOKEN` (Dev's token), in the environment of the runtime,
+  where the server reads them. Orca removes `ORCA_GITEA_TOKEN` from the environment of the
+  terminals and agents it starts ([tested](orca-server-image.md#orcas-own-forge-integrations)): git
+  cannot read it there.
+- **git**: the runtime and the console mount the key `token` of `forge.tokenSecret` read-only at
+  `/run/secrets/orca-forge/token` (a Secret volume: in memory, owned by root, mode 0440 for the
+  pod's group, the runtime's user, only). A credential helper set in the environment
+  (`GIT_CONFIG_*`), the image's `orca-forge-file-credential`, reads that file at each use and gives
+  the token to the forge's Service only, as the account `forge.username` (`dev`): git picks up a
+  rotated token without a restart (Orca's forge integration, which reads the environment, only
+  after the pod restarts). A missing, empty or malformed file gives git no password and a
+  warning (`orca-forge-file-credential: ...`), never the token. The token is never written to the
+  home, and another helper (a credential store a login set up) is dropped for that address, so it
   cannot keep it. With `forge.externalURL` (the instance's `https://<forge host>`), git rewrites
   that address to the Service (`url.<Service>.insteadOf`): remotes cloned with the external address
   keep working. The traffic stays in the cluster, in clear HTTP to Forgejo's pod.
+- The chart's helper is in the image from v0.21.1: run the chart with an image of the same release
+  or later. Before it (v0.21.0), git's helper read `ORCA_GITEA_TOKEN`, which Orca's terminals do not
+  have, and `git clone` of a forge repository failed with *Credentials are incorrect or have
+  expired*.
 - Links Orca shows keep the forge's external address (Forgejo's `ROOT_URL`), for the owner's browser.
 
 An instance whose Forgejo is not the `forgejo` Application sets `forge.url`; `forge.enabled: false`
@@ -528,8 +541,10 @@ values (the runtime's Ingress, `runtime.publicAddress`, `shmSize`); the console'
 turned off, one Ingress per host and none for the runtime, no public address, shared memory or
 Chromium setting, the pairing address, the forge's Service; Pod Security `restricted` on every
 render with the Kyverno CLI; every Secret the pod reads written by an
-ExternalSecret; git run with the pod's environment (Dev's token for the forge's Service only, never
-stored, the external address rewritten); the backup command in a container that mounts it, the
+ExternalSecret; the forge's Secret mounted read-only (0440, the pod's group) by the runtime and the
+console; git run with the pod's environment and the image's helper, without `ORCA_GITEA_TOKEN`
+(Dev's token read from the Secret's file, for the forge's Service only, never stored, no password
+and no token shown when the file is missing or malformed, the external address rewritten); the backup command in a container that mounts it, the
 Schedule selecting the pod, and the script run on a home (the caches left out, `tar`'s
 file-changed status accepted, its errors not). [`test/bootstrap/render.sh`](../test/bootstrap/render.sh)
 renders it with the other Applications, with and without its backup.
@@ -538,10 +553,14 @@ The images ([`dev-images`](../.forgejo/workflows/dev-images.yaml)): Orca pinned 
 SHA-256 and nothing else downloaded, no agent, forge CLI or former update switch in the
 Dockerfile; both targets built and smoke-tested with Docker
 ([`smoke-test.sh`](../images/orca/smoke-test.sh)): the runtime healthy, the version the running
-server reports equal to the pinned one, no desktop library, the console up, `/etc/machine-id` on the
-home, the C toolchain in `orca-dev` only, the image's size printed.
+server reports equal to the pinned one, git set up as the chart does getting a random token from a
+read-only Secret-like file (0440, root and group 1000) for the forge's URL only, never printed, no
+desktop library, the console up, `/etc/machine-id` on the home, the C toolchain in `orca-dev` only,
+the image's size printed.
 
-On the cluster, by hand: the restore, tried once when the backup is turned on; once, after the
+On the cluster, by hand: after a new image or Orca version, `git clone` of a forge repository from
+a terminal of Orca (Orca filters its terminals' environment, which no test above goes through); the
+restore, tried once when the backup is turned on; once, after the
 [migration](#migration-to-the-orca-server-image): the server's update setting still off after a
 restart, the running version the image's, saved credentials still open, paired devices still
 working.

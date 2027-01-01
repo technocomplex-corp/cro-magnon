@@ -184,6 +184,8 @@ COPY images/orca/docker/orca-infisical-secret /usr/local/bin/orca-infisical-secr
 # Read-only cluster access: the agents' kubeconfig, written at start (docs/kube.md).
 COPY images/orca/docker/orca-kube-setup /usr/local/bin/orca-kube-setup
 COPY images/orca/docker/orca-forge-credential /usr/local/bin/orca-forge-credential
+# charts/dev's git credential helper for the forge: the token from the pod's Secret volume.
+COPY images/orca/docker/orca-forge-file-credential /usr/local/bin/orca-forge-file-credential
 COPY images/orca/docker/tea /usr/local/bin/tea
 COPY images/orca/docker/orca-forge-api /usr/local/bin/orca-forge-api
 COPY images/orca/scripts/forge-remotes.sh /usr/local/bin/orca-forge-remotes
@@ -198,6 +200,7 @@ COPY images/orca/console/static/ /opt/orca-console/static/
 RUN chmod 0755 /usr/local/bin/orca-entrypoint /usr/local/bin/orca-healthcheck \
     /usr/local/bin/orca-pair /usr/local/bin/orca-agent-path \
     /usr/local/bin/orca-forge-setup /usr/local/bin/orca-forge-credential /usr/local/bin/tea \
+    /usr/local/bin/orca-forge-file-credential \
     /usr/local/bin/orca-forge-api /usr/local/bin/orca-forge-remotes \
     /usr/local/bin/orca-infisical-secret /usr/local/bin/orca-kube-setup \
     /usr/local/bin/orca-git-credential \
