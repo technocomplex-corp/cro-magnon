@@ -11,7 +11,8 @@ What it does, and nothing more:
   * list paired devices and revoke one;
   * connect the GitHub CLI the agents use (device flow, or a token);
   * show the git SSH public key to authorise at the git host;
-  * show which `claude` the agents actually run (the image's pinned one, or an override).
+  * show which `claude` the agents actually run (the image's pinned one, or an override);
+  * install, update and remove the coding agents in the home, on demand (agents.py).
 
 Access control: every request except /healthz must carry a valid Cloudflare
 Access JWT (see cfaccess.py). Without CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD the
@@ -34,6 +35,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agents  # noqa: E402
 import cfaccess  # noqa: E402
 from cfaccess import HEADER as ACCESS_HEADER, AccessDenied, Verifier  # noqa: E402
 
@@ -536,6 +538,10 @@ class Handler(BaseHTTPRequestHandler):
             })
         if path == "/api/github/login":
             return self._send(200, {"ok": True, **DEVICE_FLOW.snapshot()})
+        if path == "/api/agents":
+            return self._send(200, agents.status(refresh="refresh=1" in (urlsplit(self.path).query or "")))
+        if path == "/api/agents/job":
+            return self._send(200, {"ok": True, **agents.JOBS.snapshot()})
         return self._send(404, {"ok": False, "error": "Not found."})
 
     def do_POST(self):
@@ -575,6 +581,11 @@ class Handler(BaseHTTPRequestHandler):
             out = github_logout()
             log(f"{who}: GitHub logout -> {'ok' if out['ok'] else out['error']}")
             return self._send(200, out)
+        if path == "/api/agents/run":
+            # Logged by agents.JOBS: the action, each command it runs, and its result.
+            return self._send(200, agents.JOBS.start(
+                str(body.get("agent", "")), str(body.get("action", "")),
+                str(body.get("version") or ""), bool(body.get("purge")), who))
         return self._send(404, {"ok": False, "error": "Not found."})
 
 

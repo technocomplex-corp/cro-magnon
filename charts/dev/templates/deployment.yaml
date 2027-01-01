@@ -60,6 +60,7 @@ spec:
               value: "true"
             - name: ORCA_EXTRA_ARGS
               value: {{ .Values.runtime.extraArgs | quote }}
+            {{- include "dev.agentsEnv" . | nindent 12 }}
           {{- with .Values.extraEnvFrom }}
           envFrom: {{- toYaml . | nindent 12 }}
           {{- end }}
@@ -105,6 +106,7 @@ spec:
             {{- include "dev.commonEnv" . | nindent 12 }}
             - name: ORCA_CONSOLE_PORT
               value: {{ .Values.console.port | quote }}
+            {{- include "dev.agentsEnv" . | nindent 12 }}
             # Its Cloudflare Access application. Required: the pod waits for the Secret, since the
             # console reads them at its start only (without them, it refuses every request).
             - name: CF_ACCESS_TEAM_DOMAIN

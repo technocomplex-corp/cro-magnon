@@ -10,7 +10,7 @@ command (`python3 /opt/orca-console/app.py`). Its preview proxy is
 | --- | --- |
 | [`Dockerfile`](Dockerfile) | Ubuntu 24.04 (pinned by digest), Orca's AppImage extracted without FUSE, Claude Code, gh, tea, the scripts below, the console |
 | [`docker/`](docker/) | The entrypoint (git over SSH, the pairing address, `orca-ide serve`), the health check, `orca-pair`, and the optional self-hosted forge and kubeconfig helpers (`ORCA_FORGE_HOST`, the Infisical identity: unused by `charts/dev`, which gives the forge through its environment) |
-| [`console/`](console/) | The operator console (Python, stdlib only) and its tests |
+| [`console/`](console/) | The operator console (Python, stdlib only) and its tests; `agents.py`, its *Agents* card ([docs/dev.md](../../docs/dev.md#agents)) |
 | [`smoke-test.sh`](smoke-test.sh) | Starts the image as `charts/dev` runs it: the runtime's health check, the pinned versions, the console |
 | [`bump.sh`](bump.sh) | Pins a new Orca or Claude Code release with its checksums |
 
@@ -29,7 +29,8 @@ nodes' architecture); the `arm64` checksums keep an `arm64` build possible.
 **Updates blocked**: Claude Code's binary is the image's, and every update path is off
 (`DISABLE_UPDATES=1`, `DISABLE_AUTOUPDATER=1`): an upgrade is a new image. Orca does not update
 itself from an extracted AppImage. A newer Claude Code can still be put in `~/.local/bin` on the
-home volume, which comes first in the agents' `PATH`.
+home volume, which comes first in the agents' `PATH`: the console's *Agents* card installs it there
+at a chosen version, running Claude Code's installer without `DISABLE_UPDATES`, which would block it.
 
 ## Bump Orca or Claude Code
 

@@ -77,6 +77,16 @@ button.small { padding: 5px 10px; font-size: 13px; }
 .devices .who { flex: 1; min-width: 200px; }
 .devices .name { font-weight: 600; }
 .devices .sub { font-size: 13px; color: var(--muted); }
+.agents { list-style: none; margin: 14px 0 0; padding: 0; }
+.agents > li { padding: 12px 0; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.agents .name { font-weight: 600; }
+.agents .sub { font-size: 13px; color: var(--muted); }
+.agents .run { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.agents .run input { flex: 0 1 160px; padding: 5px 10px; font-size: 13px; }
+.joblog {
+  margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--code); border: 1px solid var(--line);
+  max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 14px; }
 
 .pill { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px; font-weight: 600; vertical-align: 1px; }

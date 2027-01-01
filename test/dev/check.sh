@@ -9,7 +9,8 @@
 #      missing (images, pairing address) or unpinned (latest); the main values: the console's
 #      image, the parts turned off, one Ingress per host set, the public address, the pairing
 #      Service and its port, the pairing address (its port added once, for the runtime and the
-#      console alike), the forge's Service, resources, the home kept;
+#      console alike), the forge's Service, resources, the home kept, the agents' automatic
+#      updates off (DISABLE_AUTOUPDATER, OPENCODE_DISABLE_AUTOUPDATE, never DISABLE_UPDATES);
 #   3. Pod Security `restricted` on every render (Kyverno CLI), and the policy refuses a pod that
 #      breaks it;
 #   4. the Secrets: the ExternalSecrets of values/dev/external-secrets.yaml give the Secrets and keys
@@ -192,6 +193,14 @@ for case in "orca.example.com orca.example.com:30768" "orca.example.com:30768 or
 done
 [[ "$(env_of console ORCA_PAIRING_ADDRESS nodeport.yaml)" == orca.example.com:30768 ]] \
   || fail "the console's pairing address does not carry the node port"
+# The agents' own automatic updates are off, for the runtime and the console that installs them;
+# not DISABLE_UPDATES, which would block Claude Code's installer (docs/orca-server-image.md).
+for c in runtime console; do
+  [[ "$(env_of $c DISABLE_AUTOUPDATER default.yaml)" == 1 && "$(env_of $c OPENCODE_DISABLE_AUTOUPDATE default.yaml)" == 1 ]] \
+    || fail "the $c's agents may update themselves: DISABLE_AUTOUPDATER and OPENCODE_DISABLE_AUTOUPDATE must be 1"
+  [[ -z "$(container $c '.env[] | select(.name == "DISABLE_UPDATES") | .name' default.yaml)" ]] \
+    || fail "the chart sets DISABLE_UPDATES for the $c: it blocks Claude Code's installer"
+done
 # The console reads its Access settings at its start only: the pod waits for them.
 [[ "$(container console '.env[] | select(.valueFrom.secretKeyRef) | .valueFrom.secretKeyRef.optional // false' default.yaml | sort -u | xargs)" == false ]] \
   || fail "the console starts without its Cloudflare Access settings"
