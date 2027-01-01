@@ -83,6 +83,23 @@ with one as is, so the port is never added twice.
 {{- end }}
 {{- end -}}
 
+{{- /*
+Where the runtime and the console mount the forge's Secret (key `token`): read-only, in memory,
+out of the environment of Orca's terminals and agents.
+*/ -}}
+{{- define "dev.forgeTokenMount" -}}
+/run/secrets/orca-forge
+{{- end -}}
+
+{{- /* The forge's Secret, mounted by the runtime and the console (with forge.enabled). */ -}}
+{{- define "dev.forgeTokenVolumeMount" -}}
+{{- if .Values.forge.enabled }}
+- name: forge-token
+  mountPath: {{ include "dev.forgeTokenMount" . }}
+  readOnly: true
+{{- end }}
+{{- end -}}
+
 {{- /* The environment the runtime and the console share. */ -}}
 {{- define "dev.commonEnv" -}}
 - name: HOME
@@ -95,7 +112,8 @@ with one as is, so the port is never added twice.
   value: {{ include "dev.pairingAddress" . | quote }}
 {{- if .Values.forge.enabled }}
 {{- $url := trimSuffix "/" (required "forge.url is required with forge.enabled" .Values.forge.url) }}
-# Orca's forge integration (Gitea and Forgejo), through the forge's Service.
+# Orca's forge integration (Gitea and Forgejo), through the forge's Service: the server reads both
+# from its own environment, and removes the token from its terminals' and agents'.
 - name: ORCA_GITEA_API_BASE_URL
   value: {{ printf "%s/api/v1" $url | quote }}
 - name: ORCA_GITEA_TOKEN
@@ -103,9 +121,11 @@ with one as is, so the port is never added twice.
     secretKeyRef:
       name: {{ .Values.forge.tokenSecret }}
       key: token
-# git: Dev's token for the forge's Service, from the environment, never written to disk (the empty
-# helper first drops any other helper for that address, such as a store a login configured); with
-# the forge's external address, its remotes rewritten to the Service.
+# git: Dev's token for the forge's Service, read at each use from the Secret's read-only volume
+# (dev.forgeTokenMount) by the image's helper: Orca Server removes ORCA_GITEA_TOKEN from its
+# terminals and agents, where git runs. The empty helper first drops any other helper for that
+# address, such as a store a login configured. With the forge's external address, its remotes are
+# rewritten to the Service.
 - name: GIT_CONFIG_COUNT
   value: {{ ternary "4" "3" (not (empty .Values.forge.externalURL)) | quote }}
 - name: GIT_CONFIG_KEY_0
@@ -119,7 +139,7 @@ with one as is, so the port is never added twice.
 - name: GIT_CONFIG_KEY_2
   value: {{ printf "credential.%s/.helper" $url | quote }}
 - name: GIT_CONFIG_VALUE_2
-  value: {{ "!f() { test \"$1\" = get && echo \"password=${ORCA_GITEA_TOKEN}\"; }; f" | quote }}
+  value: {{ printf "/usr/local/bin/orca-forge-file-credential %s/token" (include "dev.forgeTokenMount" .) | quote }}
 {{- with .Values.forge.externalURL }}
 - name: GIT_CONFIG_KEY_3
   value: {{ printf "url.%s/.insteadOf" $url | quote }}

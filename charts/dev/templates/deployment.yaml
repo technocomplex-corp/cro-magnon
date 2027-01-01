@@ -92,6 +92,7 @@ spec:
             - name: backup-script
               mountPath: /etc/dev-backup
               readOnly: true
+            {{- include "dev.forgeTokenVolumeMount" . | nindent 12 }}
         {{- if .Values.console.enabled }}
         - name: console
           image: {{ include "dev.image" (list . "console") | quote }}
@@ -140,6 +141,7 @@ spec:
             # the home.
             - name: home
               mountPath: {{ .Values.home.path }}
+            {{- include "dev.forgeTokenVolumeMount" . | nindent 12 }}
         {{- end }}
         {{- if .Values.preview.enabled }}
         - name: preview
@@ -201,6 +203,17 @@ spec:
           configMap:
             name: {{ .Release.Name }}-backup-script
             defaultMode: 0555
+        {{- if .Values.forge.enabled }}
+        # Dev's forge token for git (dev.commonEnv): owned by root, group-readable by the pod's
+        # fsGroup (the runtime's user) only. Updated in place when the Secret changes.
+        - name: forge-token
+          secret:
+            secretName: {{ .Values.forge.tokenSecret }}
+            items:
+              - key: token
+                path: token
+            defaultMode: 0440
+        {{- end }}
         {{- if .Values.preview.enabled }}
         - name: preview-tmp
           emptyDir:

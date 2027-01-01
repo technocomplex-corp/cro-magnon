@@ -3,7 +3,9 @@
 # runs it (UID 1000, every capability dropped, no privilege escalation, a fresh home volume) and
 # its health check passes; the version the running server reports is the pinned ORCA_VERSION; the
 # image holds no desktop library, no agent, no forge CLI and no update switch of the old image;
-# /etc/machine-id resolves to the home and keeps its ID from one container to the next; the
+# /etc/machine-id resolves to the home and keeps its ID from one container to the next; git, set
+# up as charts/dev does, gets the forge token from the Secret's read-only file through
+# orca-forge-file-credential, without ORCA_GITEA_TOKEN (the token is never printed); the
 # console, the same image with its own command, answers its health endpoint and refuses a request
 # without Cloudflare Access; `orca-dev` has the C toolchain, the light image has not. Prints the
 # image's size. Run by the dev-images workflow on pull requests, and by scripts/ci/publish-image.sh
@@ -26,7 +28,7 @@ fail() {
 }
 cleanup() {
   docker rm -f "$name" "$name-console" >/dev/null 2>&1 || true
-  docker volume rm "$name-home" >/dev/null 2>&1 || true
+  docker volume rm "$name-home" "$name-forge" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 in_runtime() { docker exec "$name" "$@"; }
@@ -39,9 +41,18 @@ docker volume create "$name-home" >/dev/null
 # The volume's root to the pod's user, as the pod's fsGroup does (docs/dev.md#the-home).
 docker run --rm --user 0 --mount "type=volume,source=$name-home,target=$home" \
   --entrypoint chown "$image" 1000:1000 "$home"
+# The forge's Secret, as charts/dev mounts it: read-only, the key `token` owned by root and
+# group-readable by the pod's fsGroup (1000) only. A random token, never printed.
+forge_mount=/run/secrets/orca-forge
+forge_token=$(od -An -tx1 -N20 /dev/urandom | tr -d ' \n')
+[[ $forge_token =~ ^[0-9a-f]{40}$ ]] || fail "could not make a random forge token"
+docker volume create "$name-forge" >/dev/null
+printf '%s\n' "$forge_token" | docker run --rm -i --user 0 --mount "type=volume,source=$name-forge,target=/forge" \
+  --entrypoint sh "$image" -c 'cat > /forge/token && chown 0:1000 /forge/token && chmod 0440 /forge/token'
 echo "==> The runtime starts and its health check passes"
 docker run --detach --name "$name" "${as_chart[@]}" \
   --mount "type=volume,source=$name-home,target=$home" \
+  --mount "type=volume,source=$name-forge,target=$forge_mount,readonly" \
   --env ORCA_PAIRING_ADDRESS=192.0.2.10 \
   "$image" >/dev/null
 healthy=''
@@ -64,6 +75,29 @@ served=$(in_runtime orca-ide status --json | jq -r '.result.runtime.appVersion /
 [ "$(in_runtime orca-ide --version)" = "$pinned" ] || fail "orca-ide on the PATH is not the pinned $pinned"
 in_runtime test ! -e "$home/.config/orca/.orca-remote" || fail "Orca installed an update into the home"
 echo "    Orca $served, as pinned"
+
+echo "==> git gets the forge token from the Secret's file (charts/dev's helper)"
+# charts/dev's GIT_CONFIG_* for the forge's Service (dev.commonEnv), without ORCA_GITEA_TOKEN: Orca
+# removes it from its terminals, where git runs.
+forge_url=http://forge.example.com:3000
+git_forge=(--env GIT_TERMINAL_PROMPT=0 --env GIT_CONFIG_COUNT=3
+  --env "GIT_CONFIG_KEY_0=credential.$forge_url/.username" --env GIT_CONFIG_VALUE_0=dev
+  --env "GIT_CONFIG_KEY_1=credential.$forge_url/.helper" --env GIT_CONFIG_VALUE_1=
+  --env "GIT_CONFIG_KEY_2=credential.$forge_url/.helper"
+  --env "GIT_CONFIG_VALUE_2=/usr/local/bin/orca-forge-file-credential $forge_mount/token")
+[ "$(in_runtime stat -c '%a %u:%g' "$forge_mount/token")" = "440 0:1000" ] \
+  || fail "the forge token's file is not 0440 root:1000 in the runtime"
+# Captured, never printed: only whether the password is the token.
+filled=$(printf 'protocol=http\nhost=forge.example.com:3000\n\n' \
+  | docker exec -i "${git_forge[@]}" "$name" git credential fill 2>/dev/null) \
+  || fail "git credential fill failed for the forge"
+grep -qx 'username=dev' <<<"$filled" || fail "git does not give the forge's account name"
+grep -qx "password=$forge_token" <<<"$filled" || fail "git does not give the token of the Secret's file to the forge"
+other=$(printf 'protocol=https\nhost=elsewhere.example.com\n\n' \
+  | docker exec -i "${git_forge[@]}" "$name" git credential fill 2>/dev/null || true)
+! grep -q "$forge_token" <<<"$other" || fail "git gives the forge token to another host"
+unset filled other
+echo "    a non-empty password from $forge_mount/token, for the forge's URL only"
 
 echo "==> No desktop library, agent, forge CLI or old update switch in the image"
 libs=$(in_runtime sh -c 'ldconfig -p | grep -oE "lib(gtk-3|gdk-3|X11|xcb|nss3|gbm|asound|cups|atk-1|GL|EGL|drm)\.so[^ ]*" | sort -u' || true)
