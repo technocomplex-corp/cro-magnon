@@ -159,6 +159,7 @@ def load_config(path):
             if a != b and b.startswith(a):
                 raise Fail(f"branch prefixes {a} and {b} overlap")
     config["_prefixes"] = sorted(prefixes)
+    complement_globs(config["_prefixes"])  # fails before any write when a rule cannot fit
     return config
 
 

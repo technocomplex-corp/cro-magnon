@@ -199,8 +199,8 @@ On every repository of the organization (an archived one is left as it is, its t
   rules, so the default branch keeps its own rule.
 - **Dev's prefixes are the commitlint types** (**Decided**, owner, 2027-01-01, issue #152): the
   types of the commitlint preset ([`presets/commitlint/index.js`](../presets/commitlint/index.js),
-  `type-enum`, those of `@commitlint/config-conventional`) and `tune/`, so that every branch type
-  of [CONTRIBUTING.md](../CONTRIBUTING.md#branch-names) can be pushed by Dev. A type is added in
+  `type-enum`, those of `@commitlint/config-conventional`) and `tune/`, so that Dev can push every
+  branch type of [CONTRIBUTING.md](../CONTRIBUTING.md#branch-names) but `renovate/`. A type is added in
   both the preset and `accounts.dev.branchPrefixes`;
   [`forge_config_globs_test.py`](../test/forge/forge_config_globs_test.py) fails while they differ.
 - **Tags**: `*` for the owners only, `v*` for the owners and `release` (Forgejo allows a tag when
@@ -216,7 +216,16 @@ What the forge does not enforce, and why:
   own by its instructions. No agent pushes outside the agents' prefixes, to the default branch or
   a tag.
 - **Branches of the owners**: a branch outside the agents' prefixes is protected, so even an owner
-  cannot delete or force-push it; an owner who needs to uses one of the prefixes.
+  cannot delete or force-push it; an owner who needs to uses one of the prefixes. Since Dev's
+  prefixes are every commitlint type (2027-01-01), an owner's branch named by the convention
+  (`docs/...`, `chore/...`) is one of them: unprotected, so Dev or Renovate could force-push or
+  delete it, as they already could `feat/...` and `fix/...`. The agents keep off the owners'
+  branches by their instructions, and the default branch stays protected.
+- **AGit pull requests**: Forgejo has no setting that refuses a push to `refs/for/...` to an
+  account that may read the repository, so Dev keeps off them by its instructions
+  ([AGit pull requests](#agit-pull-requests)). A branch name still refused to Dev (`hotfix/...`,
+  a type added to the preset before `branchPrefixes`) is renamed to one of its prefixes, never
+  pushed with AGit.
 - **Commit statuses**: an account that writes code may set a commit status, so Dev could report a
   required check as passed. The owner's approval stays the gate.
 - **Workflows**: Dev may change a workflow on its branch, and a pull request's workflow runs with

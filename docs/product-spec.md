@@ -608,7 +608,8 @@ type of the commitlint preset (`build/`, `chore/`, `ci/`, `docs/`, `feat/`, `fix
 test checks; Renovate's is `renovate/` (**Decided**, owner, 2027-01-01, issue #152, superseding
 the prefixes `feat/`, `fix/`, `tune/` of 2026-12-27: a branch refused to Dev drove it to AGit
 pull requests, whose checks wait for the owner's approval at each push; Dev never opens one,
-[forge.md](forge.md#agit-pull-requests)). The pull request unit turned off for Ops hides
+[forge.md](forge.md#agit-pull-requests); an owner's branch of these types is unprotected, like
+`feat/` and `fix/` before). The pull request unit turned off for Ops hides
 the pull requests of a private repository from it, which the same tests check. The Dev and Ops tokens live in
 Infisical; they need no copy in the owner's password manager, since the forge's admin can issue
 them again ([Secrets](#secrets)).

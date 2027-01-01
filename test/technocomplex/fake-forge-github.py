@@ -186,7 +186,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.answer(200, {"sha": rest[2]}) if ok else self.answer(404)
         if rest == ["branch_protections"] and m == "GET":
             if os.path.exists(os.path.join(STATE, f"protected-{repo}")):
-                return self.answer(200, [{"rule_name": "main"}, {"rule_name": "[!frt]**"}])
+                return self.answer(200, [{"rule_name": "main"}, {"rule_name": "[!bcdfprst]**"}])
             return self.answer(200, [])
         if rest[:1] == ["contents"] and m == "GET":
             directory = "/".join(rest[1:])

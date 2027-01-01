@@ -107,10 +107,10 @@ def all_prefixes():
 
 def preset_types():
     text = open(PRESET, encoding="utf-8").read()
-    match = re.search(r"'type-enum'\s*:\s*\[\s*2\s*,\s*'always'\s*,\s*\[([^\]]*)\]", text)
+    match = re.search(r"['\"]type-enum['\"]\s*:\s*\[\s*2\s*,\s*['\"]always['\"]\s*,\s*\[([^\]]*)\]", text)
     if not match:
         return None
-    return re.findall(r"'([a-z]+)'", match.group(1))
+    return re.findall(r"['\"]([a-z]+)['\"]", match.group(1))
 
 
 check_globs("before issue #152", ["feat/", "fix/", "renovate/", "tune/"])
