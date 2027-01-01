@@ -237,8 +237,9 @@ dependency on the outside path, no pinned certificate.
   `/run/secrets/orca-forge/token` (a Secret volume: in memory, owned by root, mode 0440 for the
   pod's group, the runtime's user, only). A credential helper set in the environment
   (`GIT_CONFIG_*`), the image's `orca-forge-file-credential`, reads that file at each use and gives
-  the token to the forge's Service only, as the account `forge.username` (`dev`): a rotated token
-  is picked up without a restart. A missing, empty or malformed file gives git no password and a
+  the token to the forge's Service only, as the account `forge.username` (`dev`): git picks up a
+  rotated token without a restart (Orca's forge integration, which reads the environment, only
+  after the pod restarts). A missing, empty or malformed file gives git no password and a
   warning (`orca-forge-file-credential: ...`), never the token. The token is never written to the
   home, and another helper (a credential store a login set up) is dropped for that address, so it
   cannot keep it. With `forge.externalURL` (the instance's `https://<forge host>`), git rewrites
@@ -557,7 +558,9 @@ read-only Secret-like file (0440, root and group 1000) for the forge's URL only,
 desktop library, the console up, `/etc/machine-id` on the home, the C toolchain in `orca-dev` only,
 the image's size printed.
 
-On the cluster, by hand: the restore, tried once when the backup is turned on; once, after the
+On the cluster, by hand: after a new image or Orca version, `git clone` of a forge repository from
+a terminal of Orca (Orca filters its terminals' environment, which no test above goes through); the
+restore, tried once when the backup is turned on; once, after the
 [migration](#migration-to-the-orca-server-image): the server's update setting still off after a
 restart, the running version the image's, saved credentials still open, paired devices still
 working.

@@ -402,8 +402,8 @@ token from the secret store, as today (`FORGE_DEV_TOKEN`).
 - **Commit identity**: the same rules can set the author per prefix (git's
   `includeIf "hasconfig:remote.*.url:<prefix>**"`), so a bot's commits carry the bot's name.
 - **SSH**: the generated SSH key stays (GitHub over SSH, as today); the rules apply to HTTPS remotes.
-- **The factory's forge**: unchanged: its token from the secret store, given to the forge's Service
-  only by the image's `orca-forge-file-credential`, which reads it from the Secret's read-only file
+- **The factory's forge**: not on this page: its token from the secret store, given to the forge's
+  Service only by the image's `orca-forge-file-credential`, which reads it from the Secret's read-only file
   (Orca removes `ORCA_GITEA_TOKEN` from its terminals, below), never written to the home
   ([dev.md](dev.md#the-forge)).
 
