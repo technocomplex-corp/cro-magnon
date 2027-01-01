@@ -60,26 +60,35 @@ registry); a digest pins it by content too. The console falls back to the runtim
 The address the native clients dial, computed once for the runtime and the console (the console
 passes it as is to `orca-ide pair --address`, which otherwise writes the runtime's own port into
 the link): the pairing port is added only to an address without one that is not a URL, and an IPv6
-address gets its brackets. The image's entrypoint keeps the same rule, with ORCA_HOST_PORT, for the
-image run on its own; it leaves an address with a port as is, so the port is never added twice.
+address gets its brackets. A URL is kept as is: it carries its own port. The image's entrypoint,
+for the image run on its own, adds ORCA_HOST_PORT to a host without a port and leaves an address
+with one as is, so the port is never added twice.
 */ -}}
 {{- define "dev.pairingAddress" -}}
 {{- $address := required "runtime.pairingAddress is required: the address the native clients dial (docs/dev.md#access)" (.Values.runtime.pairingAddress | default "" | toString | trim) }}
-{{- $port := include "dev.pairingPort" . }}
-{{- if contains "://" $address }}
+{{- $given := $address }}
+{{- $invalid := printf "runtime.pairingAddress '%s': a host name or address, optionally with :port, or a URL (docs/dev.md#access)" $given }}
+{{- $host := "[A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+\\]" }}
+{{- if regexMatch "^[A-Za-z][A-Za-z0-9+.-]*://" $address }}
 {{- $address }}
-{{- else if regexMatch "^\\[[^]]+\\]:[0-9]+$" $address }}
-{{- $address }}
-{{- else if regexMatch "^\\[[^]]+\\]$" $address }}
-{{- printf "%s:%s" $address $port }}
-{{- else if gt (len (splitList ":" $address)) 2 }}
-{{- printf "[%s]:%s" $address $port }}
-{{- else if regexMatch "^[^:]+:[0-9]+$" $address }}
-{{- $address }}
-{{- else if not (contains ":" $address) }}
-{{- printf "%s:%s" $address $port }}
 {{- else }}
-{{- fail (printf "runtime.pairingAddress '%s': a host, host:port, [IPv6]:port or a URL (docs/dev.md#access)" $address) }}
+{{- $port := "" }}
+{{- if regexMatch (printf "^(%s):[0-9]+$" $host) $address }}
+{{- $port = regexFind "[0-9]+$" $address }}
+{{- $address = regexReplaceAll ":[0-9]+$" $address "" }}
+{{- else if and (regexMatch "^[0-9A-Fa-f:.]+$" $address) (gt (len (splitList ":" $address)) 2) }}
+{{- $address = printf "[%s]" $address }}
+{{- else if not (regexMatch (printf "^(%s)$" $host) $address) }}
+{{- fail $invalid }}
+{{- end }}
+{{- if has $address (list "0.0.0.0" "[::]") }}
+{{- fail (printf "runtime.pairingAddress '%s' cannot be advertised: the address the native clients dial (docs/dev.md#access)" $given) }}
+{{- end }}
+{{- $port = $port | default (include "dev.pairingPort" .) }}
+{{- if or (lt (atoi $port) 1) (gt (atoi $port) 65535) }}
+{{- fail $invalid }}
+{{- end }}
+{{- printf "%s:%s" $address $port }}
 {{- end }}
 {{- end -}}
 

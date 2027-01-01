@@ -92,7 +92,9 @@ refused "an image tagged latest" "${instance[@]}" --set images.runtime.tag=lates
 refused "without a pairing address" "${instance[@]}" --set runtime.pairingAddress=
 refused "a NodePort pairing Service without its node port" "${instance[@]}" --set pairingService.enabled=true \
   --set pairingService.type=NodePort
-refused "a pairing address with a port that is not a number" "${instance[@]}" --set runtime.pairingAddress=orca.example.com:x
+for address in orca.example.com:x orca.example.com:99999 "[2001:db8::10]:x" "[2001:db8::10" orca.example.com/ 0.0.0.0 "::"; do
+  refused "the pairing address $address" "${instance[@]}" --set-string "runtime.pairingAddress=$address"
+done
 render default.yaml "${instance[@]}"
 render backup.yaml "${instance[@]}" --values "$root/values/dev/backup.yaml" --set 'homeBackup.excludes[0]=./.cache' \
   --set 'homeBackup.excludes[1]=node_modules' --set 'homeBackup.excludes[2]=./scratch'
