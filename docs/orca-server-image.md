@@ -160,8 +160,8 @@ managed policy (`/etc/orca/managed-policy.json`) has no update key.
   new images (it lives in the home). The migration, a restore and a new installation check it.
 - **A short window remains**: a server that starts on a home without the setting (the migration,
   a new installation, a restore onto an empty volume) has automatic updates on until someone turns
-  them off, and Orca has no supported way to set it before the first start (the setting only exists
-  from v1.4.328 or so: v1.4.327 does not have it, so today's v1.4.313 cannot be set in advance).
+  them off, and Orca has no supported way to set it before the first start (v1.4.329 has the setting,
+  v1.4.327 does not, so today's v1.4.313 cannot be set in advance).
   Turn it off right after the first start. An update that got in during that window shows as a
   `.orca-remote/` directory and a running version newer than the image's (below); the next image
   with a newer Orca replaces it. Seeding the setting in the profile from the entrypoint would close
