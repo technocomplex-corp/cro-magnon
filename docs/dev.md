@@ -42,8 +42,8 @@ publishes `<forge domain>/<organization>/orca:<version>`, `.../orca-dev:<version
 
 | Image | What it is | For |
 | --- | --- | --- |
-| `orca` | Ubuntu 24.04, Orca's Orca Server package (`/opt/orca-server`), git, SSH, curl, python3 and a usable terminal, the console and the scripts; no agent, no forge CLI, no desktop library | An Orca server that does not build native code |
-| `orca-dev` | The same, plus `build-essential` and `zlib1g-dev` (Rust, native npm and pip modules need a C compiler, which cannot be installed at run time: no root) | The factory's Dev |
+| `orca` | Ubuntu 24.04, Orca's Orca Server package (`/opt/orca-server`), git, SSH, curl, python3 and a usable terminal, the console and the scripts; no agent, no forge CLI, no desktop library | An Orca server that does not build native code (about 0.58 GB unpacked, against about 2 GB for the former AppImage image) |
+| `orca-dev` | The same, plus `build-essential` and `zlib1g-dev` (Rust, native npm and pip modules need a C compiler, which cannot be installed at run time: no root) | The factory's Dev (about 0.95 GB unpacked) |
 
 Orca's version is pinned with the SHA-256 of its tarball (the build fails on a mismatch or a
 missing checksum); [bump it](../images/orca/README.md#bump-orca) in a pull request, which builds and

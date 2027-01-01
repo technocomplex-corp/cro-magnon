@@ -12,7 +12,7 @@
 # Usage: images/orca/smoke-test.sh IMAGE [TARGET]     # TARGET: orca (default) or orca-dev
 set -euo pipefail
 
-[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { echo "usage: $0 IMAGE [orca|orca-dev]" >&2; exit 2; }
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then echo "usage: $0 IMAGE [orca|orca-dev]" >&2; exit 2; fi
 image=$1
 target=${2:-orca}
 case $target in orca | orca-dev) ;; *) echo "unknown target '$target'" >&2; exit 2 ;; esac
