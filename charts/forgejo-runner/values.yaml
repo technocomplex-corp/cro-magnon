@@ -1,8 +1,9 @@
 # Defaults of the forgejo-runner chart (see docs/forge.md#actions-runner).
 
 # The forge the runner takes its jobs from, through its in-cluster Service. With an http URL, the
-# jobs' Docker daemon may push to its registry in clear HTTP too (--insecure-registry for that host
-# only): the images workflow publishes there, never through the forge's public address.
+# jobs' Docker daemon may push to its registry in clear HTTP too (--insecure-registry for that host,
+# besides Docker's loopback default, which the flag would drop): the images workflow publishes
+# there, never through the forge's public address.
 forgejo:
   url: http://forgejo-http.forgejo.svc:3000
 

@@ -222,11 +222,13 @@ if helm template forgejo-runner "$root/charts/forgejo-runner" "${keda_api[@]}" -
   fail "the runner accepts a URL as registry.host"
 fi
 # The jobs' Docker daemon pushes to Forgejo's registry through its Service, in clear HTTP for that
-# host only (the images workflow, #141); not with an https forgejo.url.
+# host only (the images workflow, #141), and keeps Docker's loopback default, which any
+# --insecure-registry drops (#156); not with an https forgejo.url.
+insecure_wanted=$'--insecure-registry=forgejo-http.forgejo.svc:3000\n--insecure-registry=127.0.0.0/8\n--insecure-registry=::1/128'
 for template in "$out/forgejo-runner-scaledjob-pod.yaml:.spec.template" "$out/forgejo-runner-warm.txt:.spec.template"; do
   [[ "$(yq "${template#*:}.spec.initContainers[] | select(.name == \"dind\") | .command[] | select(test(\"^--insecure-registry\"))" "${template%%:*}")" \
-    == "--insecure-registry=forgejo-http.forgejo.svc:3000" ]] \
-    || fail "the Docker daemon of ${template%%:*} does not reach Forgejo's registry through its Service"
+    == "$insecure_wanted" ]] \
+    || fail "the Docker daemon of ${template%%:*} does not reach Forgejo's registry through its Service, or lost the loopback"
 done
 https_dind="$(helm template forgejo-runner "$root/charts/forgejo-runner" "${runner_instance[@]}" "${keda_api[@]}" \
   --set forgejo.url=https://forge.example.com | yq 'select(.kind == "StatefulSet") | .spec.template.spec.initContainers[] | select(.name == "dind") | .command[]')"

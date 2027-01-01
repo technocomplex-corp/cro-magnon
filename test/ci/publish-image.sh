@@ -50,7 +50,9 @@ esac
 EOF
 cat >"$work/bin/docker" <<EOF
 #!/usr/bin/env bash
-# The daemon's hosts allowed in clear HTTP: Forgejo's Service, unless the test says otherwise.
+# The daemon's hosts allowed in clear HTTP: Forgejo's Service, unless the test says otherwise;
+# its insecure CIDRs: the loopback, unless the test says otherwise.
+if [ "\$1" = info ] && [[ "\$*" == *InsecureRegistryCIDRs* ]]; then cat "$work/cidrs" 2>/dev/null || echo '["::1/128","127.0.0.0/8"]'; exit 0; fi
 if [ "\$1" = info ]; then cat "$work/insecure" 2>/dev/null || echo "forgejo-http.forgejo.svc:3000 "; exit 0; fi
 echo "docker \$*" >>"$work/log"
 [ "\$1" != push ] || cp "\$DOCKER_CONFIG/config.json" "$work/pushed-config.json"
@@ -116,6 +118,15 @@ if publish >"$work/out" 2>&1; then fail "published with a daemon that does not a
 grep -q "does not allow clear HTTP to forgejo-http.forgejo.svc:3000" "$work/out" || fail "the daemon's mismatch is not reported: $(cat "$work/out")"
 [ ! -s "$work/log" ] || fail "a request was made with the daemon's mismatch"
 rm "$work/insecure"
+
+# A Forgejo on the loopback with a daemon that dropped Docker's default insecure loopback (Docker
+# 29 with another insecure registry, #156): stops before any request.
+echo '["10.0.0.0/8"]' >"$work/cidrs"
+: >"$work/log"
+if publish env FORGE_URL=http://127.0.0.1:3000 >"$work/out" 2>&1; then fail "published with a daemon that does not allow clear HTTP to the loopback"; fi
+grep -q "does not allow clear HTTP to the loopback (127.0.0.1:3000)" "$work/out" || fail "the loopback's mismatch is not reported: $(cat "$work/out")"
+[ ! -s "$work/log" ] || fail "a request was made with the loopback's mismatch"
+rm "$work/cidrs"
 
 # A public address with a sub-path: the ID token is still asked of the Service, at api/actions/.
 : >"$work/log"

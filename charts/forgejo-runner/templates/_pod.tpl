@@ -197,10 +197,21 @@ spec:
             --mtu="$mtu" --default-network-opt="bridge=com.docker.network.driver.mtu=$mtu" "$@"
         - dind
         {{- /* Forgejo's registry through its Service, in clear HTTP inside the cluster: the images
-        workflow pushes there, never through the public address (docs/forge.md#the-tools-image). */}}
+        workflow pushes there, never through the public address (docs/forge.md#the-tools-image).
+        Docker 29 allows clear HTTP to the loopback only while no insecure registry is set, so any
+        insecure registry (this one or one of dind.extraArgs) comes with that default: a job's test
+        still pushes to a registry on 127.0.0.1. */}}
         {{- $forge := urlParse $values.forgejo.url }}
+        {{- $insecure := eq $forge.scheme "http" }}
+        {{- range $values.dind.extraArgs }}
+        {{- if hasPrefix "--insecure-registry" (toString .) }}{{ $insecure = true }}{{ end }}
+        {{- end }}
         {{- if eq $forge.scheme "http" }}
         - {{ printf "--insecure-registry=%s" $forge.host | quote }}
+        {{- end }}
+        {{- if $insecure }}
+        - "--insecure-registry=127.0.0.0/8"
+        - "--insecure-registry=::1/128"
         {{- end }}
         {{- range $values.dind.extraArgs }}
         - {{ . | quote }}
