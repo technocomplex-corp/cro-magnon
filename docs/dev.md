@@ -165,10 +165,13 @@ runtime:
 - **The native clients** (desktop app, Orca Mobile) dial `runtime.pairingAddress` (required), a LAN
   or VPN address, never published on the internet. To reach the runtime there, the instance
   turns on `pairingService` (a `LoadBalancer`, or a `NodePort` with its `nodePort`, on the
-  runtime's port only; `loadBalancerSourceRanges` limits who connects), or routes its own way;
-  without a port in the address, the pairing Service's port (the node port of a `NodePort`) is
-  appended. A pairing link grants full access to the
-  runtime: treat it as a password.
+  runtime's port only; `loadBalancerSourceRanges` limits who connects), or routes its own way.
+  The address may carry a port (`host:port`, `[IPv6]:port`) or be a URL (`ws://host:port`, which
+  must carry its port): it is then kept as is. Without one, the chart adds the pairing Service's port (the node port of a
+  `NodePort`; the runtime's port without the Service), and brackets an IPv6 address; the port is
+  never added twice. The runtime and the console get that same address, so the links from the
+  console, from `orca-pair` in an Orca terminal or through `kubectl exec` all carry it. A pairing
+  link grants full access to the runtime: treat it as a password.
 - **The console** checks the Access token itself (`Cf-Access-Jwt-Assertion`): reached without it,
   it answers `401`; without its team domain and AUD, `503`. The proxy keeps the `Host` header, which
   its same-origin check compares.

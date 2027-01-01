@@ -116,7 +116,16 @@ fi
 
 # --- advertised address ------------------------------------------------------
 # Orca advertises this address to clients; it does not change the bind address.
-case "$ORCA_PAIRING_ADDRESS" in
+# The checks read its host, without a scheme, path, port or IPv6 brackets (charts/dev gives the
+# address with its port).
+pairing_host="${ORCA_PAIRING_ADDRESS#*://}"
+pairing_host="${pairing_host%%/*}"
+case "$pairing_host" in
+  \[*\]*) pairing_host="${pairing_host#\[}"; pairing_host="${pairing_host%%\]*}" ;;
+  *:*:*) : ;;                                                         # bare IPv6
+  *:*) pairing_host="${pairing_host%:*}" ;;
+esac
+case "$pairing_host" in
   ''|'*'|'0.0.0.0'|'::')
     fail "ORCA_PAIRING_ADDRESS='${ORCA_PAIRING_ADDRESS}' cannot be advertised. Set it to the
        address clients use to reach this host (LAN IP, DNS name, Tailscale address)." ;;
