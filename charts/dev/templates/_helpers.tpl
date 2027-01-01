@@ -150,3 +150,16 @@ capabilities:
   drop: [ALL]
 runAsNonRoot: true
 {{- end -}}
+
+{{/*
+The agents' own automatic updates, off (docs/orca-server-image.md#versions-and-updates): each agent
+stays at the version installed from the console until the user updates it there. For the runtime,
+whose agents inherit it, and the console, which installs them and shows it. Not DISABLE_UPDATES: it
+would also block `claude install`, which Claude Code's installer runs.
+*/}}
+{{- define "dev.agentsEnv" -}}
+- name: DISABLE_AUTOUPDATER
+  value: "1"
+- name: OPENCODE_DISABLE_AUTOUPDATE
+  value: "1"
+{{- end }}

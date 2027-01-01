@@ -433,6 +433,31 @@ class HttpTests(unittest.TestCase):
         last = json.loads(self.log.read_text().splitlines()[-1])
         self.assertEqual(last, ["pair", "revoke", "--device-id", "9a02b793-b642-4251-8a8f-4e51d5f288ee"])
 
+    def test_agents(self):
+        import agents
+        held = agents.HOME, agents.FETCH
+        agents.HOME = Path(self.tmp.name)
+
+        def offline(url, limit=0):
+            raise OSError("offline")
+        agents.FETCH = offline
+        agents._LATEST.clear()
+        try:
+            d = json.loads(self.req("GET", "/api/agents")[2])
+            self.assertEqual([a["id"] for a in d["agents"]], ["claude", "codex", "opencode", "gemini", "vibe"])
+            self.assertEqual({a["installed"] for a in d["agents"]}, {False})
+            self.assertEqual(d["agents"][0]["latestError"], "offline")
+            d = json.loads(self.req("POST", "/api/agents/run",
+                                    {"agent": "codex", "action": "install", "version": "latest"})[2])
+            self.assertFalse(d["ok"])
+            d = json.loads(self.req("POST", "/api/agents/run", {"agent": "nope", "action": "install"})[2])
+            self.assertEqual(d, {"ok": False, "error": "Unknown agent."})
+            self.assertEqual(json.loads(self.req("GET", "/api/agents/job")[2])["status"], "idle")
+            self.assertEqual(self.req("POST", "/api/agents/run", {"agent": "codex", "action": "remove"},
+                                      headers={"Origin": "https://evil.example"})[0], 403)
+        finally:
+            agents.HOME, agents.FETCH = held
+
     def test_bad_bodies(self):
         self.assertEqual(self.req("POST", "/api/pair", ["x"])[0], 400)
         self.assertEqual(self.req("POST", "/api/pair", {"target": "desktop"},
@@ -532,6 +557,264 @@ class ClaudeTests(unittest.TestCase):
         self.pinned.chmod(0o644)
         c = self.app.claude_status()
         self.assertEqual((c["installed"], c["pinnedPresent"]), (False, True))
+
+
+# --- the agents page ----------------------------------------------------------------
+
+LATEST = {
+    "https://downloads.claude.ai/claude-code-releases/latest": b"2.1.358\n",
+    "https://releases.openai.com/codex/channels/latest": b'{"tag_name": "rust-v0.180.0"}',
+    "https://opencode.ai/update/api/latest/cli/npm": b'{"channel": "latest", "version": "2.7.0"}',
+    "https://registry.npmjs.org/@google%2fgemini-cli/latest": b'{"version": "0.74.1"}',
+    "https://pypi.org/pypi/mistral-vibe/json": b'{"info": {"version": "3.2.10"}}',
+}
+
+# An installer that records its arguments and the environment it got, and installs a fake agent.
+FAKE_INSTALLER = b"""#!/bin/sh
+printf '%s\\n' "$*" > "$HOME/installer-args"
+env > "$HOME/installer-env"
+mkdir -p "$HOME/.local/bin"
+printf '#!/bin/sh\\necho "9.9.9 (fake)"\\n' > "$HOME/.local/bin/claude"
+chmod +x "$HOME/.local/bin/claude"
+echo installed
+"""
+
+
+class AgentsTests(unittest.TestCase):
+    """The commands each action runs, without running any real installer."""
+
+    def setUp(self):
+        import agents
+        self.agents = agents
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        self.fetched = []
+        self.held = (agents.HOME, agents.FETCH, {k: os.environ.get(k) for k in
+                                                  ("DISABLE_UPDATES", "CODEX_RELEASE", "VERSION",
+                                                   "DISABLE_AUTOUPDATER", "OPENCODE_DISABLE_AUTOUPDATE")})
+        agents.HOME = self.home
+        agents.FETCH = self.fetch
+        agents._LATEST.clear()
+        agents.JOBS = agents.Jobs()
+
+    def tearDown(self):
+        self.agents.HOME, self.agents.FETCH, env = self.held
+        for k, v in env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        self.tmp.cleanup()
+
+    def fetch(self, url, limit=0):
+        self.fetched.append(url)
+        if url in LATEST:
+            return LATEST[url]
+        if url == self.agents.CLAUDE_INSTALLER:
+            return FAKE_INSTALLER
+        raise OSError(f"no network in the tests: {url}")
+
+    def argv(self, agent, action, version):
+        steps = self.agents.plan(agent, action, version)
+        return [[s.script if a == self.agents.SCRIPT else a for a in s.argv] for s in steps if s.argv]
+
+    def test_latest_is_resolved_to_a_number_first(self):
+        resolve = self.agents.resolve_version
+        self.assertEqual([resolve(a, "") for a in ("claude", "codex", "opencode", "gemini", "vibe")],
+                         ["2.1.358", "0.180.0", "2.7.0", "0.74.1", "3.2.10"])
+        self.assertEqual(resolve("codex", "0.179.1"), "0.179.1")
+        self.assertEqual(resolve("codex", "v0.179.1"), "0.179.1")
+        self.assertEqual(resolve("codex", "0.181.0-alpha.2"), "0.181.0-alpha.2")
+        self.assertEqual(resolve("opencode", "0.0.0-beta-17236"), "0.0.0-beta-17236")
+        self.assertEqual(self.fetched, list(LATEST))
+
+    def test_the_command_of_each_agent(self):
+        local, bin_dir = str(self.home / ".local"), self.home / ".local/bin"
+        cases = {
+            "claude": [["bash", "https://claude.ai/install.sh", "2.1.358"]],
+            "codex": [["sh", "https://chatgpt.com/codex/install.sh", "--release", "0.180.0"]],
+            "opencode": [["bash", "https://opencode.ai/install", "--version", "2.7.0"]],
+            "gemini": [[str(bin_dir / "npm"), "install", "-g", "--prefix", local, "@google/gemini-cli@0.74.1"]],
+            "vibe": [["sh", "https://astral.sh/uv/install.sh"],
+                     [str(bin_dir / "uv"), "python", "install", "cpython-3.14"],
+                     [str(bin_dir / "uv"), "tool", "install", "--force", "--python", "cpython-3.14+gil",
+                      "mistral-vibe==3.2.10"]],
+        }
+        for agent, expected in cases.items():
+            for action in ("install", "update"):
+                with self.subTest(agent=agent, action=action):
+                    version = self.agents.resolve_version(agent, "")
+                    self.assertEqual(self.argv(agent, action, version), expected)
+        gemini = self.agents.plan("gemini", "install", "0.74.1")
+        self.assertEqual([s.func for s in gemini], ["node", "gemini-settings", None])
+        self.assertEqual(self.agents.plan("claude", "remove")[0].func, "remove")
+        self.assertEqual(self.agents.plan("claude", "remove", purge=True)[0].func, "remove-all")
+
+    def test_channels_and_options_are_refused(self):
+        for agent in ("codex", "claude", "opencode", "gemini", "vibe"):
+            for version in ("latest", "stable", "", "--release", "1.2", "1.2.3 --force", "1.2.3;id",
+                            "2.1.0+abc"):
+                with self.subTest(agent=agent, version=version):
+                    with self.assertRaises(self.agents.Refused):
+                        self.agents.plan(agent, "install", version)
+        with self.assertRaises(self.agents.Refused):
+            self.agents.resolve_version("codex", "latest")
+        d = self.agents.JOBS.start("codex", "install", "latest", False, "op@example.com")
+        self.assertFalse(d["ok"])
+        self.assertIn("never a channel", d["error"])
+        self.assertEqual(self.agents.JOBS.snapshot()["status"], "idle")
+
+    def test_one_action_at_a_time(self):
+        with self.agents.JOBS.lock:
+            self.agents.JOBS.state = {"status": "running", "agent": "claude"}
+        d = self.agents.JOBS.start("codex", "install", "", False, "op@example.com")
+        self.assertEqual((d["ok"], self.agents.JOBS.snapshot()["agent"]), (False, "claude"))
+
+    def test_a_latest_that_is_not_a_number_is_refused(self):
+        LATEST_BAD = {**LATEST, "https://releases.openai.com/codex/channels/latest": b'{"tag_name": "latest"}'}
+        self.agents.FETCH = lambda url, limit=0: LATEST_BAD[url]
+        with self.assertRaises(self.agents.Refused):
+            self.agents.resolve_version("codex", "")
+
+    def test_installer_environment(self):
+        os.environ.update(DISABLE_UPDATES="1", CODEX_RELEASE="latest", VERSION="0.0.1",
+                          DISABLE_AUTOUPDATER="1")
+        env = self.agents.installer_env()
+        for name in ("DISABLE_UPDATES", "CODEX_RELEASE", "VERSION"):
+            self.assertNotIn(name, env)
+        self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
+        self.assertEqual(env["HOME"], str(self.home))
+        self.assertEqual(env["PATH"].split(":")[0], str(self.home / ".local/bin"))
+
+    def wait(self):
+        for _ in range(200):
+            job = self.agents.JOBS.snapshot()
+            if job["status"] != "running":
+                return job
+            time.sleep(0.05)
+        self.fail("the job did not finish")
+
+    def test_install_runs_the_installer_without_disable_updates(self):
+        os.environ.update(DISABLE_UPDATES="1", DISABLE_AUTOUPDATER="1")
+        d = self.agents.JOBS.start("claude", "install", "", False, "op@example.com")
+        self.assertTrue(d["ok"])
+        job = self.wait()
+        self.assertEqual((job["status"], job["version"]), ("done", "2.1.358"), job)
+        self.assertIn("installed", job["log"])
+        self.assertEqual((self.home / "installer-args").read_text().strip(), "2.1.358")
+        env = (self.home / "installer-env").read_text().splitlines()
+        self.assertNotIn("DISABLE_UPDATES=1", env)
+        self.assertIn("DISABLE_AUTOUPDATER=1", env)
+        s = self.agents.status()
+        claude = next(a for a in s["agents"] if a["id"] == "claude")
+        self.assertEqual((claude["installed"], claude["version"], claude["latest"]), (True, "9.9.9", "2.1.358"))
+        self.assertEqual(claude["autoUpdate"]["state"], "off")
+
+    def test_a_failing_step_is_reported(self):
+        self.agents.FETCH = lambda url, limit=0: (LATEST[url] if url in LATEST
+                                                  else b"#!/bin/sh\necho broken\nexit 3\n")
+        self.agents.JOBS.start("opencode", "update", "2.6.0", False, "op@example.com")
+        job = self.wait()
+        self.assertEqual(job["status"], "error")
+        self.assertIn("code 3", job["error"])
+        self.assertIn("broken", job["log"])
+
+    def test_an_unexpected_error_still_ends_the_action(self):
+        def crash(out, tmp):
+            raise KeyError("boom")
+        held, self.agents.install_node = self.agents.install_node, crash
+        try:
+            self.agents.JOBS.start("gemini", "install", "0.74.1", False, "op@example.com")
+            job = self.wait()
+        finally:
+            self.agents.install_node = held
+        self.assertEqual(job["status"], "error")
+        self.assertTrue(self.agents.JOBS.start("gemini", "remove", "", False, "op@example.com")["ok"])
+        self.assertEqual(self.wait()["status"], "done")
+
+    def test_gemini_settings_are_written_and_kept(self):
+        path = self.home / ".gemini" / "settings.json"
+        self.agents.write_gemini_settings(lambda line: None)
+        self.assertEqual(json.loads(path.read_text()), {"general": {"enableAutoUpdate": False}})
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        path.write_text(json.dumps({"general": {"vimMode": True, "enableAutoUpdate": True},
+                                    "ui": {"theme": "x"}}))
+        self.agents.write_gemini_settings(lambda line: None)
+        self.assertEqual(json.loads(path.read_text()),
+                         {"general": {"vimMode": True, "enableAutoUpdate": False}, "ui": {"theme": "x"}})
+        self.assertEqual(self.agents.auto_update("gemini")["state"], "off")
+        path.write_text("{not json")
+        with self.assertRaises(self.agents.StepFailed):
+            self.agents.write_gemini_settings(lambda line: None)
+        self.assertEqual(path.read_text(), "{not json")
+
+    def test_node_is_checked_against_shasums(self):
+        import io as _io
+        import tarfile as _tarfile
+        buf = _io.BytesIO()
+        with _tarfile.open(fileobj=buf, mode="w:xz") as tar:
+            for name, body in (("bin/node", b"#!/bin/sh\necho v24.1.0\n"),
+                               ("lib/node_modules/npm/bin/npm-cli.js", b"#!/bin/sh\n")):
+                info = _tarfile.TarInfo(f"node-v24.1.0-linux-x64/{name}")
+                info.size, info.mode = len(body), 0o755
+                tar.addfile(info, _io.BytesIO(body))
+            for tool in ("npm", "npx"):
+                link = _tarfile.TarInfo(f"node-v24.1.0-linux-x64/bin/{tool}")
+                link.type, link.linkname = _tarfile.SYMTYPE, "../lib/node_modules/npm/bin/npm-cli.js"
+                tar.addfile(link)
+        archive = buf.getvalue()
+        name = "node-v24.1.0-linux-x64.tar.xz"
+        digest = hashlib.sha256(archive).hexdigest()
+        files = {
+            "https://nodejs.org/dist/index.json": json.dumps(
+                [{"version": "v25.0.0", "lts": False}, {"version": "v24.1.0", "lts": "Krypton"}]).encode(),
+            "https://nodejs.org/dist/v24.1.0/SHASUMS256.txt": f"{'0' * 64}  other.tar.xz\n{digest}  {name}\n".encode(),
+            f"https://nodejs.org/dist/v24.1.0/{name}": archive,
+        }
+
+        def download(url, dest, limit):
+            dest.write_bytes(files[url])
+            return hashlib.sha256(files[url]).hexdigest()
+        self.agents.FETCH = lambda url, limit=0: files[url]
+        held = self.agents.node_arch, self.agents.DOWNLOAD
+        self.agents.node_arch, self.agents.DOWNLOAD = (lambda: "x64"), download
+        tmp = self.home / "tmp"
+        tmp.mkdir()
+        try:
+            self.agents.install_node(lambda line: None, tmp)
+            node = self.home / ".local/bin/node"
+            self.assertEqual(os.readlink(node), "../share/node/bin/node")
+            self.assertTrue(os.access(node, os.X_OK))
+            self.assertTrue((self.home / ".local/bin/npm").resolve().name == "npm-cli.js")
+            # A wrong checksum installs nothing.
+            files[f"https://nodejs.org/dist/v24.1.0/{name}"] = archive + b"x"
+            (self.home / ".local/share/node/marker").write_text("old")
+            with self.assertRaises(self.agents.StepFailed):
+                self.agents.install_node(lambda line: None, tmp)
+            self.assertTrue((self.home / ".local/share/node/marker").exists())
+            self.assertEqual(list(tmp.iterdir()), [])
+        finally:
+            self.agents.node_arch, self.agents.DOWNLOAD = held
+
+    def test_remove_keeps_the_login_unless_asked(self):
+        for rel in (".local/bin/codex", ".codex/packages/standalone/x", ".codex/auth.json"):
+            (self.home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.home / rel).write_text("x")
+        out = []
+        self.agents.remove(self.agents.AGENTS["codex"], False, out.append)
+        self.assertFalse((self.home / ".local/bin/codex").exists())
+        self.assertFalse((self.home / ".codex/packages").exists())
+        self.assertTrue((self.home / ".codex/auth.json").exists())
+        self.agents.remove(self.agents.AGENTS["codex"], True, out.append)
+        self.assertFalse((self.home / ".codex").exists())
+
+    def test_codex_auto_update_follows_its_installer(self):
+        self.assertEqual(self.agents.auto_update("codex")["state"], "off")
+        marker = self.home / ".codex/packages/standalone/auto-update-version"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("0.180.0")
+        self.assertEqual(self.agents.auto_update("codex")["state"], "on")
+        self.assertEqual(self.agents.auto_update("vibe")["state"], "not verified")
 
 
 class QrTests(unittest.TestCase):

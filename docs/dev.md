@@ -13,7 +13,7 @@ factory ([images](#images)).
 | Part | Container | Port | Role |
 | --- | --- | --- | --- |
 | Runtime | `runtime` | 6768 | `orca-ide serve` and its web client: the desktop app, the browser and Orca Mobile pair to it; the agents run in it |
-| Console | `console` | 8093 | Pairing links, paired devices, the git SSH key, Claude Code's version; checks the Cloudflare Access token of every request itself |
+| Console | `console` | 8093 | Pairing links, paired devices, the git SSH key, Claude Code's version, the [agents](#agents) installed in the home; checks the Cloudflare Access token of every request itself |
 | Preview | `preview` | 8094 | Caddy, in front of whatever an agent runs on port 8080 in the pod: a web app seen from a browser; it does not authenticate |
 
 The three containers share one pod, as they shared one host before: one network (a dev server on
@@ -62,6 +62,27 @@ The forge's registry requires a login: the pull Secret is a `kubernetes.io/docke
 The render fails without a repository or a tag, or with `latest`. An Orca or Claude Code upgrade
 is a new tag here; Claude Code can still be overridden from inside, in `~/.local/bin` on the home
 volume, as before.
+
+### Agents
+
+The console's *Agents* card installs Claude Code, Codex, OpenCode, Gemini CLI and Mistral Vibe in
+the home, with their publishers' official installers, at the version typed in or the latest
+([design](orca-server-image.md#versions-and-updates)). The latest is looked up first and the installer
+always gets that number, never a channel. None of them updates by itself: the chart sets
+`DISABLE_AUTOUPDATER=1` (Claude Code) and `OPENCODE_DISABLE_AUTOUPDATE=1` (OpenCode), the console
+writes `general.enableAutoUpdate: false` into `~/.gemini/settings.json`, and Codex installed at a
+release does not arm its own updates; Mistral Vibe's is not verified yet, and the card says so. An
+agent stays at its version until *Update*; *Remove* deletes its program, and its login and history
+only when asked. Gemini CLI brings Node.js (the current LTS from nodejs.org, checked against
+`SHASUMS256.txt`) into `~/.local/share/node`, Mistral Vibe brings uv. Nothing runs without a click,
+one action at a time, each logged in the console's log.
+
+On **each paired desktop**, switch Orca's *Settings → Agents → Auto-update* to reminders, and
+install or update agents from the console, not with Orca's *Set up* or *Update*: they install from
+the latest channel, which turns Codex's own updates back on. `DISABLE_UPDATES` is not set by the
+chart (it would block `claude install`, which Claude Code's installer runs); today's image sets it
+for its own Claude Code, and the console runs the installers without it. The backup leaves every
+`node_modules` out: after a [restore](#restore), install Gemini CLI again from the console.
 
 ## The home
 
@@ -191,7 +212,8 @@ fit a few agents; the instance sizes them for its own work in `runtime.resources
 about 1 to 2 GiB per agent working at once, plus the heaviest build or test run an agent starts. An
 agent that goes over the limit gets the whole pod restarted (`OOMKilled`): the limit is the
 largest load the node can give it, not the average. `shmSize` (1 GiB) is Chromium's shared memory.
-The console and the preview need little.
+The console and the preview need little; the console's limit (2 GiB) leaves room for the agents'
+installers it runs on a click ([agents](#agents)).
 
 ## Pod Security
 

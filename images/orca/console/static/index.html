@@ -59,6 +59,20 @@
       <p class="muted lead">The version of <code>claude</code> the agents run.</p>
       <div id="claude"><p class="muted">Loading…</p></div>
     </section>
+
+    <section class="card" aria-labelledby="agents-title">
+      <div class="card-head">
+        <h2 id="agents-title">Agents</h2>
+        <button class="ghost" id="agents-refresh">Check for new versions</button>
+      </div>
+      <p class="muted lead">Installed in the home by their official installers, at the version you choose.
+        None of them updates by itself: each stays at its version until you click <em>Update</em>.</p>
+      <p class="warn" id="agents-reminder">On each paired desktop, switch Orca's <strong>Settings → Agents →
+        Auto-update</strong> to reminders, and install or update the agents here, not with Orca's
+        <em>Set up</em> or <em>Update</em>: they take the latest channel, which turns Codex's own updates back on.</p>
+      <div id="agents"><p class="muted">Loading…</p></div>
+      <div id="agents-job" hidden></div>
+    </section>
   </main>
 
   <div id="toast" role="status" aria-live="polite"></div>

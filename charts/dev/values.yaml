@@ -74,12 +74,14 @@ console:
   command: [python3, /opt/orca-console/app.py]
   # The Secret with `team-domain` (https://<team>.cloudflareaccess.com) and `aud`.
   accessSecret: dev-console
+  # Little at rest; the agents' installers it runs on a click (npm, uv, Claude Code's) need more
+  # for a few minutes.
   resources:
     requests:
       cpu: 50m
       memory: 128Mi
     limits:
-      memory: 512Mi
+      memory: 2Gi
 
 # The preview proxy: whatever listens on `targetPort` in the pod (a dev server an agent runs),
 # through `port`. It does not authenticate: put its host behind Cloudflare Access.

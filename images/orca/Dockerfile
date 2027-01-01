@@ -345,7 +345,7 @@ COPY images/orca/docker/tea /usr/local/bin/tea
 COPY images/orca/docker/orca-forge-api /usr/local/bin/orca-forge-api
 COPY images/orca/scripts/forge-remotes.sh /usr/local/bin/orca-forge-remotes
 # Operator console (sidecar). Stdlib-only Python, baked into the image, without its tests.
-COPY images/orca/console/app.py images/orca/console/cfaccess.py /opt/orca-console/
+COPY images/orca/console/app.py images/orca/console/agents.py images/orca/console/cfaccess.py /opt/orca-console/
 COPY images/orca/console/static/ /opt/orca-console/static/
 
 # /opt/orca/bin is a stable CLI entry point, independent of HOME: `orca serve`

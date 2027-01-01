@@ -359,6 +359,124 @@ function renderClaude(c) {
       'To go back to the image\'s version, delete ', h('code', {}, c.path), '.'));
 }
 
+// --- agents ----------------------------------------------------------------------
+
+const ACTION_WORDS = { install: 'Installing', update: 'Updating', remove: 'Removing' };
+let agentsPoll;
+let agentsState = null;
+
+async function loadAgents(refresh) {
+  const d = await api(refresh ? '/api/agents?refresh=1' : '/api/agents');
+  if (!d.ok) {
+    $('#agents').replaceChildren(h('div', { class: 'error' }, d.error || 'Agents unavailable.'));
+    return;
+  }
+  agentsState = d;
+  renderAgents();
+  renderJob(d.job);
+}
+
+function jobRunning() {
+  return agentsState && agentsState.job && agentsState.job.status === 'running';
+}
+
+function renderAgents() {
+  const d = agentsState;
+  const rows = d.agents.map(agentRow);
+  const node = d.node.installed
+    ? h('p', { class: 'note' }, `Node.js ${d.node.version || ''} in ~/.local/share/node (installed with Gemini CLI).`)
+    : null;
+  $('#agents').replaceChildren(h('ul', { class: 'agents' }, rows), node);
+}
+
+function agentRow(a) {
+  const busy = jobRunning();
+  const au = a.autoUpdate || {};
+  const auPill = { off: 'ok', on: 'bad' }[au.state] || 'warn';
+  const li = h('li', {});
+  const info = [
+    h('div', { class: 'status' },
+      h('span', { class: 'name grow' }, a.name),
+      a.installed
+        ? h('span', { class: 'pill ok' }, `installed ${a.version || '(unknown version)'}`)
+        : h('span', { class: 'pill off' }, 'not installed'),
+      a.signedIn ? h('span', { class: 'pill ok' }, 'signed in') : h('span', { class: 'pill off' }, 'not signed in')),
+    h('div', { class: 'sub' },
+      'Latest: ', a.latest ? h('strong', {}, a.latest) : `unknown (${a.latestError || '?'})`,
+      a.installed && a.latest && a.version && a.version !== a.latest ? ' · an update is available' : '',
+      ' · automatic update ', h('span', { class: `pill ${auPill}` }, au.state || '?'),
+      au.detail ? ` ${au.detail}` : ''),
+    a.installed && !a.signedIn ? h('div', { class: 'sub' }, `Sign in: ${a.signIn}`) : null,
+  ];
+  const version = h('input', {
+    type: 'text', placeholder: a.latest ? `latest (${a.latest})` : 'latest', autocomplete: 'off',
+    'aria-label': `${a.name} version`, spellcheck: 'false',
+  });
+  const run = (action) => runAgent(a, action, version.value.trim());
+  const showButtons = () => li.replaceChildren(...info, h('div', { class: 'run' },
+    version,
+    a.installed
+      ? h('button', { class: 'small primary', disabled: busy, onclick: () => run('update') }, 'Update')
+      : h('button', { class: 'small primary', disabled: busy, onclick: () => run('install') }, 'Install'),
+    a.installed ? h('button', { class: 'small', disabled: busy, onclick: showConfirm }, 'Remove') : null));
+  const showConfirm = () => {
+    const purge = h('input', { type: 'checkbox', id: `purge-${a.id}` });
+    li.replaceChildren(...info, h('div', { class: 'confirm' },
+      h('span', {}, `Remove ${a.name}'s program?`),
+      h('label', { for: `purge-${a.id}` }, purge, ` also delete its login and history (${a.data.join(', ')})`),
+      h('button', { class: 'small', onclick: showButtons }, 'Cancel'),
+      h('button', { class: 'small danger', onclick: () => runAgent(a, 'remove', '', purge.checked) }, 'Remove')));
+  };
+  showButtons();
+  return li;
+}
+
+async function runAgent(a, action, version, purge) {
+  const d = await api('/api/agents/run', { agent: a.id, action, version, purge: !!purge });
+  if (!d.ok) return toast(d.error || 'Failed');
+  agentsState.job = d;
+  renderAgents();
+  renderJob(d);
+}
+
+function renderJob(job) {
+  clearTimeout(agentsPoll);
+  const box = $('#agents-job');
+  if (!job || job.status === 'idle') {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const name = (agentsState.agents.find((a) => a.id === job.agent) || {}).name || job.agent;
+  const what = `${ACTION_WORDS[job.action] || job.action} ${name}${job.version ? ` ${job.version}` : ''}`;
+  const head = {
+    running: h('div', { class: 'status' }, h('span', { class: 'pill warn' }, 'running'), h('span', { class: 'grow' }, `${what}…`)),
+    done: h('div', { class: 'status' }, h('span', { class: 'pill ok' }, 'done'), h('span', { class: 'grow' }, what)),
+    error: h('div', { class: 'error' }, `${what}: ${job.error || 'failed'}`),
+  }[job.status];
+  box.hidden = false;
+  const log = h('pre', { class: 'joblog mono' }, (job.log || []).join('\n'));
+  box.replaceChildren(h('div', { class: 'result' }, head, log));
+  log.scrollTop = log.scrollHeight;
+  if (job.status === 'running') agentsPoll = setTimeout(pollJob, 2000);
+}
+
+async function pollJob() {
+  const job = await api('/api/agents/job');
+  if (!job.ok) return renderJob(agentsState.job);
+  const was = agentsState.job && agentsState.job.status;
+  agentsState.job = job;
+  if (job.status !== 'running' && was === 'running') {
+    toast(job.status === 'done' ? 'Done' : 'Failed');
+    loadAgents();
+    loadAll();
+    return;
+  }
+  renderJob(job);
+}
+
+$('#agents-refresh').addEventListener('click', () => loadAgents(true));
+
 // --- load ------------------------------------------------------------------------
 
 async function loadAll(flow) {
@@ -380,3 +498,4 @@ async function loadAll(flow) {
 }
 
 loadAll();
+loadAgents();
