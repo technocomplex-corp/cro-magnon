@@ -7,6 +7,7 @@
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/app.css">
   <script src="/app.js" defer></script>
+  <script src="/git.js" defer></script>
 </head>
 <body>
   <header class="top">
@@ -42,10 +43,10 @@
       <div id="devices"><p class="muted">Loading…</p></div>
     </section>
 
-    <section class="card" aria-labelledby="gh-title">
-      <h2 id="gh-title">GitHub</h2>
-      <p class="muted lead">The account the agents use for <code>gh</code> and repositories over HTTPS.</p>
-      <div id="github"><p class="muted">Loading…</p></div>
+    <section class="card" aria-labelledby="git-title">
+      <h2 id="git-title">Git accounts</h2>
+      <p class="muted lead">The accounts git and the forge CLIs use over HTTPS, and which one each repository uses: the longest matching prefix wins.</p>
+      <div id="git"><p class="muted">Loading…</p></div>
     </section>
 
     <section class="card" aria-labelledby="ssh-title">

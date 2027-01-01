@@ -344,8 +344,12 @@ COPY images/orca/docker/orca-forge-credential /usr/local/bin/orca-forge-credenti
 COPY images/orca/docker/tea /usr/local/bin/tea
 COPY images/orca/docker/orca-forge-api /usr/local/bin/orca-forge-api
 COPY images/orca/scripts/forge-remotes.sh /usr/local/bin/orca-forge-remotes
-# Operator console (sidecar). Stdlib-only Python, baked into the image, without its tests.
-COPY images/orca/console/app.py images/orca/console/agents.py images/orca/console/cfaccess.py /opt/orca-console/
+# Operator console (sidecar). Stdlib-only Python, baked into the image, without its tests; with
+# the catalog of the forge CLIs it installs (gh, glab, tea: pinned by version and SHA-256).
+COPY images/orca/console/app.py images/orca/console/agents.py images/orca/console/cfaccess.py images/orca/console/gitaccounts.py \
+     images/orca/console/forge-clis.json /opt/orca-console/
+# git's credential helper for the console's Git accounts (the account per repository).
+COPY images/orca/console/orca-git-credential /usr/local/bin/orca-git-credential
 COPY images/orca/console/static/ /opt/orca-console/static/
 
 # /opt/orca/bin is a stable CLI entry point, independent of HOME: `orca serve`
@@ -357,6 +361,7 @@ RUN chmod 0755 /usr/local/bin/orca-entrypoint /usr/local/bin/orca-healthcheck \
     /usr/local/bin/orca-forge-setup /usr/local/bin/orca-forge-credential /usr/local/bin/tea \
     /usr/local/bin/orca-forge-api /usr/local/bin/orca-forge-remotes \
     /usr/local/bin/orca-infisical-secret /usr/local/bin/orca-kube-setup \
+    /usr/local/bin/orca-git-credential \
  # git settings for the forge are written at start to the tmpfs (orca-forge-setup);
  # the system config only includes them. git ignores a missing include, so without
  # a forge nothing changes. The persistent ~/.gitconfig is never touched.

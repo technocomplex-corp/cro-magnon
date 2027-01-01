@@ -10,7 +10,7 @@ command (`python3 /opt/orca-console/app.py`). Its preview proxy is
 | --- | --- |
 | [`Dockerfile`](Dockerfile) | Ubuntu 24.04 (pinned by digest), Orca's AppImage extracted without FUSE, Claude Code, gh, tea, the scripts below, the console |
 | [`docker/`](docker/) | The entrypoint (git over SSH, the pairing address, `orca-ide serve`), the health check, `orca-pair`, and the optional self-hosted forge and kubeconfig helpers (`ORCA_FORGE_HOST`, the Infisical identity: unused by `charts/dev`, which gives the forge through its environment) |
-| [`console/`](console/) | The operator console (Python, stdlib only) and its tests; `agents.py`, its *Agents* card ([docs/dev.md](../../docs/dev.md#agents)) |
+| [`console/`](console/) | The operator console (Python, stdlib only) and its tests; `agents.py`, its *Agents* card ([docs/dev.md](../../docs/dev.md#agents)); `gitaccounts.py`, its Git accounts page, with `orca-git-credential` (installed as `/usr/local/bin/orca-git-credential`) and `forge-clis.json`, the catalog of the forge CLIs it installs |
 | [`smoke-test.sh`](smoke-test.sh) | Starts the image as `charts/dev` runs it: the runtime's health check, the pinned versions, the console |
 | [`bump.sh`](bump.sh) | Pins a new Orca or Claude Code release with its checksums |
 
@@ -50,3 +50,15 @@ release's tag.
 gh and tea are bumped by hand the same way: the version and the SHA-256 of each architecture's
 download (`GH_*` from the release's assets, `TEA_*` from the `.sha256` file next to each binary).
 The base image's digest is Renovate's.
+
+## The forge CLIs' catalog
+
+The console installs gh, glab and tea into the home from
+[`console/forge-clis.json`](console/forge-clis.json) ([git accounts](../../docs/dev.md#git-accounts)):
+per CLI, its `version`, the download `url` (`{version}` and `{arch}`, `amd64` or `arm64`, filled
+in), the archive's `member` holding the binary (none for tea, a bare binary), the `sha256` of each
+architecture's download, where it goes (`dest`), and the image's own copy (`image`), used while
+none is installed. A bump changes the version and both checksums, from the publisher's list:
+`gh_<version>_checksums.txt` on gh's release, `checksums.txt` on glab's
+(`https://gitlab.com/gitlab-org/cli/-/releases/v<version>/downloads/checksums.txt`), and the
+`.sha256` file next to each tea binary. The console refuses an install whose checksum differs.
