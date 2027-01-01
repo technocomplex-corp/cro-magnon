@@ -1,10 +1,18 @@
 # Design: a light Orca Server image, agents, git accounts and MCP à la carte
 
-Design for cro-magnon#145 (the design only: the implementation issues are cut once the owner has reviewed it). It changes the
-`dev` component's image ([`images/orca`](../images/orca/)) and its console, described today in
-[Dev in the cluster](dev.md). One choice is **Decided** by the owner (2027-01-01): the image pins
-Orca's version and Orca's auto-updater does not move it ([Orca's own updates](#orcas-own-updates)).
-Every other choice is **Proposed** until the owner decides.
+Design for cro-magnon#145. It changes the `dev` component's image
+([`images/orca`](../images/orca/)) and its console, described today in
+[Dev in the cluster](dev.md).
+
+**Validated by the owner (2027-01-01)**, with one change: the agents are not pinned (Claude Code and
+Codex keep Orca's default automatic updates, and no agent package is pinned in the image). Its
+choices are therefore **Decided** (owner, 2027-01-01), in particular:
+
+- the image pins Orca's version, and Orca's auto-updater does not move it
+  ([Orca's own updates](#orcas-own-updates));
+- the agents update automatically and are not pinned ([versions and updates](#versions-and-updates)).
+
+The implementation issues are [listed below](#implementation-issues).
 
 Checked on 2027-01-01 against Orca **v1.4.329** (released 2026-12-31), by running its official Orca
 Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's documentation
@@ -12,7 +20,7 @@ Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's doc
 
 ## In short
 
-**Recommendations**
+**Decisions** (the recommendations, validated by the owner on 2027-01-01)
 
 1. **Image**: build it on Orca's official **Orca Server** tarball (`orca-server-linux-x64.tar.gz`,
    pinned by version and SHA-256 as today) instead of the desktop AppImage. It keeps git, SSH, the
@@ -29,8 +37,8 @@ Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's doc
    Claude Code and Codex from the desktop, and can keep Claude Code and Codex up to date. The
    console adds what Orca does not do: Gemini CLI (it needs Node.js), Mistral Vibe (Orca has no
    installer for it), a list of versions, and removal. Everything lands in the home volume.
-   **Question for the owner**: pin Claude Code and Codex too (their automatic updates can all be
-   turned off), or let them update themselves ([versions and updates](#versions-and-updates)).
+   **Decided** (owner, 2027-01-01): the agents are not pinned; Claude Code and Codex keep Orca's
+   default automatic updates ([versions and updates](#versions-and-updates)).
 4. **Git accounts**: the forges' own CLIs sign in (gh and glab with a link and a code; Gitea and
    Forgejo with a token), and one small credential helper from the image picks the account per
    repository from rules the console writes (host, organization or repository prefix). Git
@@ -45,8 +53,8 @@ Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's doc
 - No more `orca.<domain>` page in a browser: use the desktop app or Orca Mobile (the terminal bug
   of cro-magnon#144 goes away with the browser client).
 - Pairing links from the console work the first time (today they carry the wrong port).
-- The first time, install the agents you want: from the console (or the desktop app's *Set up*
-  on an agent, if agents are not pinned: question below); sign them in from the desktop app.
+- The first time, install the agents you want: from the desktop app (*Set up* on an agent) or from
+  the console; sign them in from the desktop app. They then keep themselves up to date.
 - Orca on the server changes version only with a new image. The desktop app keeps updating itself;
   when it says the server needs an update, the upgrade is the image's
   ([Orca's own updates](#orcas-own-updates)).
@@ -282,7 +290,7 @@ home as the runtime's. Orca sees a new agent on its next check, without a restar
 ### Versions and updates
 
 Who updates Claude Code and Codex today, and how each one is turned off (checked on v1.4.329 and in
-the agents' own installers):
+the agents' own installers; these are the switches the decision below leaves on):
 
 | Updater | Claude Code | Codex | How to turn it off |
 | --- | --- | --- | --- |
@@ -293,36 +301,32 @@ Both official installers take a version (`install.sh <version>` for Claude Code,
 <version>` for Codex), so a pinned version is possible without a catalog of our own. OpenCode,
 Gemini CLI and Mistral Vibe are not in Orca's update check; OpenCode updates itself.
 
-| Option | For | Against |
-| --- | --- | --- |
-| **A. Pinned, like Orca**: Orca's agent auto-update on reminders, the agents' own updaters off, each agent installed at a version the console records; an upgrade is a click in the console (or a new version in its list) | The same rule as Orca: nothing changes by itself; a bad release does not reach the agents unnoticed | New models can need a newer Claude Code or Codex (Orca says so in the model list); security fixes wait for the click; Orca's update reminders keep showing |
-| B. Automatic | Always the latest, nothing to do; what Orca does by default | An agent can change under a running factory; no version is recorded |
+**Decided** (owner, 2027-01-01): **automatic updates, no pin**. Claude Code and Codex keep Orca's
+default (*Settings → Agents → Auto-update* on), and their own updaters stay on; OpenCode updates
+itself; Gemini CLI and Mistral Vibe are updated from the console (*Update* runs their installer
+again). No agent package is pinned, neither in the image nor by the console: each agent is its
+publisher's current release, installed by its official installer. What this means:
 
-In both, the version is the agent's official release, not pinned by SHA-256 in this repository: a
-catalog with checksums for five agents released weekly (or daily) would be a pull request each
-time. The forge CLIs (gh, glab, tea) do stay pinned by version and SHA-256: they are few, rarely
-updated, and the console installs them from a catalog in the image ([git](#git-accounts)).
+- The image sets neither `DISABLE_AUTOUPDATER` nor `DISABLE_UPDATES` (today's image sets both, to
+  lock its own Claude Code; they go away with it).
+- The desktop app's *Set up* and the console install the same thing; either can be used.
+- The console shows each agent's version; it records none and enforces none.
+- The trade-off accepted: an agent can change version under a running factory, without a pull
+  request; in return, new models and security fixes arrive without any action.
 
-**Question for the owner**: A or B for Claude Code and Codex? Recommended: **A**, for the same
-reason as Orca, with the console showing when a newer version is out. OpenCode, Gemini CLI and
-Mistral Vibe follow the same answer where their installers allow it (to check in the agents issue).
+The option that was not chosen, for the record: each agent pinned at a version the console records
+(both installers take a version: `install.sh <version>` for Claude Code, `--release <version>` for
+Codex), with Orca's agent auto-update on reminders and the agents' own updaters off.
 
-What each answer implies for the image and the console:
-
-- **A**: the chart sets `DISABLE_AUTOUPDATER=1` (not `DISABLE_UPDATES=1`, which would also block the
-  console's own reinstall through Claude Code); the console installs and updates agents only through
-  their installers with a version (`install.sh <version>`, `install.sh --release <version>`), and
-  agents are installed from the console, not with the desktop app's *Set up* (which installs the
-  latest, and Codex from the `latest` channel, which updates itself). An agent found installed
-  another way is shown as not pinned, with *Reinstall at the recorded version*.
-- **B**: neither variable is set (today's image sets both, to lock its own Claude Code: they go away
-  with it); *Set up* in the desktop app and the console are equivalent.
+The forge CLIs (gh, glab, tea) stay pinned by version and SHA-256 in a catalog in the image, which
+the console installs from ([git](#git-accounts)): they are few and rarely updated, and they are not
+agents.
 
 **In the backup**: the agents are in the home, so the nightly backup holds them (about 2 GB for all
 five, deduplicated by restic from one night to the next). Their programs can be left out
 (`homeBackup.excludes`: `.local/share/claude/versions`, `.codex/packages`, `.opencode/bin`,
 `.local/share/uv`, `.local/share/node`, `.local/lib/node_modules`); a restore then needs the agents
-installed again. Proposed: keep them in the backup, for a restore that works at once. One
+installed again. Kept in the backup, for a restore that works at once. One
 exception already applies: the chart leaves every `node_modules` out (`homeBackup.excludes`), which
 includes Gemini CLI (`~/.local/lib/node_modules`); after a restore, Gemini CLI is installed again
 from the console (or the exclude is narrowed to the projects).
@@ -460,11 +464,11 @@ In this order, once the new images are published:
 4. **Orca updates**, right after the first start: in the desktop app, *Settings → General →
    Updates*, select the server and turn *Update <server> automatically* off; check it is still off
    after the next restart, and that the running version is the image's
-   ([which version runs](#orcas-own-updates)). With the owner's answer on agents (A), also switch
-   *Settings → Agents → Auto-update* to reminders.
+   ([which version runs](#orcas-own-updates)). Leave *Settings → Agents → Auto-update* as it is
+   (on): the agents update themselves.
 5. **Agents**: Claude Code was the image's (`/usr/local/bin/claude`); it is gone. Its login stays in
-   `~/.claude`. Install it from the console (or the desktop app's *Set up*, with answer B); if a newer one was already
-   put in `~/.local/bin`, it keeps working. Install the other agents wanted.
+   `~/.claude`. Install it from the desktop app (*Set up*) or the console; if one was already put in
+   `~/.local/bin`, it keeps working. Install the other agents wanted.
 6. **gh**: install it from the console; its login in `~/.config/gh` stays. tea is installed the same
    way, into `~/.local/bin`; the image's wrapper for the factory's forge (`/usr/local/bin/tea`,
    today `exec /opt/tea/tea`) is changed to run the tea the console installed.
@@ -483,23 +487,28 @@ roll back soon, or from the nightly backup ([restore](dev.md#restore)).
 
 ## Implementation issues
 
-Proposed split, each one pull request, in this order:
+Five issues, one pull request each. Issue 1 ships first, with today's image; issues 3 and 4 need
+issue 2; issue 5 needs issues 2, 3 and 4.
 
-1. **fix(dev): pairing links with the pairing Service's port** (console and `orca-pair`): small,
-   independent, can ship first with today's image.
-2. **feat(images): the Orca Server image** (the light image and `orca-dev`, the tarball pinned by
-   version and SHA-256, `bump.sh`, the machine ID on the volume, no agents or CLIs, the smoke test
-   without a desktop library, checking the version it serves is the pinned one); the chart without
-   the runtime's Ingress, `publicAddress` and `shmSize`; `docs/dev.md` (Orca's version pinned by
-   the image, *Update <server> automatically* off, the desktop app at another version; the same
-   check added to the restore and to turning it on) and the migration runbook. Closes cro-magnon#144 as moot.
-3. **feat(console): the agents page** (install, update, remove; Node.js for Gemini CLI; versions
-   and sign-in status; with answer A, each agent installed at a recorded version, its own updater
-   off, and *Update* to a newer version, the Orca server's update setting shown).
-4. **feat(console): git accounts and forge CLIs** (the pinned catalog of gh, glab and tea,
-   `orca-git-credential` and its rules, the tea wrapper running the tea installed in the home, device flows for GitHub and GitLab, tokens for Gitea and
-   Forgejo, commit authors; tested without a cluster, with git and fake helpers).
-5. Later, separately: Dev's agents through the agent gateway (see [MCP servers](#mcp-servers)).
+1. **fix(dev): pairing links carry the pairing Service's port**: the chart computes the full
+   pairing address once and gives it to the runtime and the console; the entrypoint keeps its rule
+   for an address without a port.
+2. **feat(images): the Orca Server image**: the light image and `orca-dev` on the Orca Server
+   tarball pinned by version and SHA-256, `bump.sh orca` on its checksum file, the machine ID on the
+   volume, no agent, gh or tea, no update switches for Claude Code; the chart without the runtime's
+   Ingress, `publicAddress` and `shmSize`. Closes cro-magnon#144 as moot.
+3. **feat(console): the agents page**: the five agents installed, updated and removed with their
+   official installers (Node.js for Gemini CLI), their versions and sign-in status; the Orca
+   server's version and its update setting on *This server*.
+4. **feat(console): git accounts and forge CLIs**: the pinned catalog of gh, glab and tea,
+   `orca-git-credential` and its rules, device flows for GitHub and GitLab, tokens for Gitea and
+   Forgejo, commit authors, the tea wrapper on the tea in the home.
+5. **docs(dev): the move to the Orca Server image**: `docs/dev.md` (Orca pinned by the image, its
+   update setting off, the desktop app at another version, agents à la carte, git accounts), the
+   migration runbook, the restore's check of the update setting.
+
+Later, separately, not in this design: Dev's agents through the agent gateway
+([MCP servers](#mcp-servers)).
 
 ## How it was tested
 
