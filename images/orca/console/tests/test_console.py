@@ -310,6 +310,7 @@ class HttpTests(unittest.TestCase):
         app.ORCA_IDE = str(tmp / "orca-ide")
         app.PAIRING_ADDRESS, app.PUBLIC_ADDRESS = "192.0.2.10", "https://orca.example.com"
         app.HOME = tmp
+        cls.git_held = app.gitaccounts.HOME, app.gitaccounts.GIT_DIR
         app.gitaccounts.HOME, app.gitaccounts.GIT_DIR = tmp, tmp / ".config" / "orca-git"
         # No real `claude` from the host: the agents' PATH is the fakes' directory.
         app.CLAUDE_PINNED = tmp / "no-claude"
@@ -321,6 +322,7 @@ class HttpTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.app.gitaccounts.HOME, cls.app.gitaccounts.GIT_DIR = cls.git_held
         cls.server.shutdown()
         cls.tmp.cleanup()
 

@@ -1,6 +1,7 @@
 'use strict';
 // Orca Console: the Git accounts page (gitaccounts.py). Uses h, api, toast, copy and loadAll
-// from app.js. Every value from the server is put in the page with textContent, never as HTML.
+// from app.js, at call time (this file loads first). Every value from the server is put in the
+// page with textContent, never as HTML.
 
 let gitPoll;
 let gitState = null;

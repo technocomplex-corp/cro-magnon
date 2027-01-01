@@ -6,8 +6,9 @@
   <title>Orca · Console</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/app.css">
-  <script src="/app.js" defer></script>
+  <!-- git.js first: it only defines renderGit, which app.js calls once /api/state answers. -->
   <script src="/git.js" defer></script>
+  <script src="/app.js" defer></script>
 </head>
 <body>
   <header class="top">
