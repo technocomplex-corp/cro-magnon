@@ -53,9 +53,17 @@ forge=${FORGE_URL:-}
 forge=${forge%/}
 forge=${forge,,}
 [[ $forge =~ ^(https?)://([a-z0-9.-]+(:[0-9]+)?)$ ]] || fail "FORGE_URL is not http(s)://<host>[:<port>]"
+scheme=${BASH_REMATCH[1]}
 registry=${BASH_REMATCH[2]}
-# Docker allows clear HTTP to the loopback by itself (the permission tests' throwaway Forgejo).
-if [ "${BASH_REMATCH[1]}" = http ] && [[ ! $registry =~ ^(127\.[0-9.]+|localhost)(:[0-9]+)?$ ]]; then
+# The loopback (the permission tests' throwaway Forgejo): Docker allows clear HTTP to it by default,
+# but Docker 29 drops that default once any insecure registry is set, so the daemon must list it
+# (charts/forgejo-runner sets it back next to Forgejo's Service).
+if [ "$scheme" = http ] && [[ $registry =~ ^(127\.[0-9.]+|localhost)(:[0-9]+)?$ ]]; then
+  cidrs=$(docker info --format '{{json .RegistryConfig.InsecureRegistryCIDRs}}') \
+    || fail "cannot read the Docker daemon's settings"
+  [[ $cidrs == *'"127.0.0.0/8"'* ]] \
+    || fail "the Docker daemon does not allow clear HTTP to the loopback ($registry): its insecure CIDRs are $cidrs; add --insecure-registry=127.0.0.0/8 (charts/forgejo-runner)"
+elif [ "$scheme" = http ]; then
   # The daemon must allow clear HTTP for this very host (charts/forgejo-runner: --insecure-registry
   # from forgejo.url); otherwise the push would fail after the build, or go elsewhere.
   insecure=$(docker info --format '{{range $name, $index := .RegistryConfig.IndexConfigs}}{{if not $index.Secure}}{{$name}} {{end}}{{end}}') \

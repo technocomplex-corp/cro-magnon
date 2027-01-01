@@ -696,10 +696,10 @@ such as Cloudflare's caps uploads below an image layer. So the job asks for its 
 Service (the runner names it on the public address, Forgejo's `ROOT_URL`), gets the registry's
 token from the Service's `/v2/token`, and hands it to Docker as a ready token (Forgejo's challenge
 would send Docker to the public address for it); it pushes to the registry at the Service's host,
-in clear HTTP inside the cluster, which the runner's Docker daemon allows for that host only
-(`--insecure-registry`, from `forgejo.url`), besides the loopback: Docker 29 drops its default
-`127.0.0.0/8` and `::1/128` once an insecure registry is set, so the runner sets them too, for the
-jobs whose tests push to a registry on `127.0.0.1`. The package is the organization's whatever the host:
+in clear HTTP inside the cluster, which the runner's Docker daemon allows for that host and the
+loopback only (`--insecure-registry`, from `forgejo.url`). The loopback is Docker's default, which
+Docker 29 drops once any insecure registry is set, so the runner sets `127.0.0.0/8` and `::1/128`
+too, for the jobs whose tests push to a registry on `127.0.0.1`. The package is the organization's whatever the host:
 the cluster pulls it as `<forge domain>/<organization>/<name>`.
 
 **Its login: an Authorized Integration, no secret** (Forgejo 16 and later). The job asks Forgejo
