@@ -8,7 +8,8 @@
 #      Pod Security level of each namespace) with the Kyverno CLI, and checks that they refuse a
 #      privileged pod elsewhere and any other privileged container in the runner's namespace;
 #   4. checks that pinned versions agree (tools image, Forgejo image of the sidecar);
-#   5. lints the scripts, tests the restore layout on a synthetic dump, the warm runners' janitor,
+#   5. lints the scripts, tests the restore layout on a synthetic dump, forge-config's branch
+#      protection globs and Dev's prefixes against the commitlint preset, the warm runners' janitor,
 #      the CI's path filter (scripts/ci/changed.sh) and the copy of Forgejo's volume
 #      (scripts/forge/forge-volume.sh) with a stub of kubectl;
 #   6. generates BuildKit certificates and checks them.
@@ -361,6 +362,7 @@ shellcheck "$root"/scripts/forge/*.sh "$root"/charts/forgejo-runner/files/*.sh \
 python3 -c 'import ast, sys; [ast.parse(open(f).read(), f) for f in sys.argv[1:]]' \
   "$root"/charts/forge-config/scripts/*.py "$root"/scripts/forge/*.py "$root"/test/forge/*.py
 python3 "$root/test/forge/restore_layout_test.py"
+python3 "$root/test/forge/forge_config_globs_test.py"
 python3 "$root/test/forge/restore_in_cluster_test.py"
 bash "$root/test/forge/runner-janitor.sh"
 bash "$root/test/ci/changed.sh"

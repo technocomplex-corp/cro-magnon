@@ -59,14 +59,19 @@ class Fail(Exception):
 # --- Desired state ---------------------------------------------------------------------------
 
 
-def complement_globs(prefixes):
+# Longest rule name: Forgejo stores it in a VARCHAR(255) column (`branch_name`).
+MAX_RULE_NAME = 255
+
+
+def complement_globs(prefixes, max_length=MAX_RULE_NAME):
     """Globs that together match every branch name that starts with none of `prefixes`.
 
     Forgejo matches a protection rule with gobwas/glob and `/` as separator. For each node of
     the prefixes' trie that is not a whole prefix, a name either ends there (the node's own
     text) or goes on with a character that leaves the trie (`node[!children]**`). One glob per
-    first character keeps each rule name short; the globs do not overlap the prefixes, so their
-    order does not matter.
+    first character keeps each rule name short; a glob longer than `max_length` is split into
+    one for its node and one per child, and so on. The globs do not overlap the prefixes, so
+    their order does not matter.
     """
     trie = {}
     for prefix in prefixes:
@@ -84,13 +89,27 @@ def complement_globs(prefixes):
         for char in children:
             walk(text + char, node[char], out)
 
+    def group(text, node, globs):
+        out = []
+        walk(text, node, out)
+        glob = "{" + ",".join(out) + "}"
+        if len(glob) <= max_length or "" in node:
+            globs.append(glob)
+            return
+        children = sorted(k for k in node if k)
+        globs.append("{" + f"{text},{text}[!{''.join(children)}]**" + "}")
+        for char in children:
+            if "" not in node[char]:
+                group(text + char, node[char], globs)
+
     if not trie:
         return ["**"]
     globs = [f"[!{''.join(sorted(trie))}]**"]
     for char in sorted(trie):
-        out = []
-        walk(char, trie[char], out)
-        globs.append("{" + ",".join(out) + "}")
+        group(char, trie[char], globs)
+    for glob in globs:
+        if len(glob) > max_length:
+            raise Fail(f"branch protection glob longer than {max_length} characters: {glob}")
     return globs
 
 
@@ -140,6 +159,7 @@ def load_config(path):
             if a != b and b.startswith(a):
                 raise Fail(f"branch prefixes {a} and {b} overlap")
     config["_prefixes"] = sorted(prefixes)
+    complement_globs(config["_prefixes"])  # fails before any write when a rule cannot fit
     return config
 
 
@@ -482,9 +502,8 @@ def ensure_protections(forge, config, repo, owners, writers):
     path = f"/repos/{q(repo['owner']['login'])}/{q(repo['name'])}"
     wanted = branch_rules(config, repo, owners, writers)
     current = {r["rule_name"]: r for r in forge.get(f"{path}/branch_protections") or []}
-    for name in sorted(set(current) - set(wanted)):
-        log(f"{full}: delete branch rule {name}")
-        forge.call("DELETE", f"{path}/branch_protections/{q(name)}", write=True)
+    # The new rules first, then the old ones deleted: a change of the prefixes leaves no moment
+    # when a branch outside them is unprotected.
     for name, rule in wanted.items():
         if name not in current:
             log(f"{full}: create branch rule {name}")
@@ -492,6 +511,9 @@ def ensure_protections(forge, config, repo, owners, writers):
         elif rule_differs(current[name], rule):
             log(f"{full}: update branch rule {name}")
             forge.call("PATCH", f"{path}/branch_protections/{q(name)}", rule, write=True)
+    for name in sorted(set(current) - set(wanted)):
+        log(f"{full}: delete branch rule {name}")
+        forge.call("DELETE", f"{path}/branch_protections/{q(name)}", write=True)
     wanted_tags = tag_rules(config, owners, writers)
     tags = forge.get(f"{path}/tag_protections") or []
     seen = set()

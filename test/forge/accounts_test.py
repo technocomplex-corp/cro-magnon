@@ -178,13 +178,13 @@ def main(config_path):
 
     print("==> Dev")
     base = commit("dev")
-    for branch in ("feat/1-a", "fix/2-b", "tune/3-c"):
+    for branch in ("feat/1-a", "fix/2-b", "tune/3-c", "docs/5-e", "chore/6-f", "refactor/7-g", "revert/8-h"):
         check("dev", f"push {branch}", push(dev, work, app, f"HEAD:refs/heads/{branch}")[0])
     git(work, "commit", "-q", "--amend", "--allow-empty", "-m", "dev amended")
     check("dev", "force-push its branch", push(dev, work, app, "+HEAD:refs/heads/feat/1-a")[0])
     check("dev", "delete its branch", push(dev, work, app, ":refs/heads/tune/3-c")[0])
     git(work, "reset", "-q", "--hard", base)
-    for branch in ("main", "chore/4-d", "feature", "feat", "release/1.0"):
+    for branch in ("main", "misc/4-d", "feature", "feat", "release/1.0", "re/9", "refactoring/10", "docs"):
         ok, out = push(dev, work, app, f"HEAD:refs/heads/{branch}")
         check("dev", f"push {branch} refused", not ok, out)
     for tag in ("v9.9.9", "x-1"):

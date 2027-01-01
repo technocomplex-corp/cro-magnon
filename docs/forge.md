@@ -163,7 +163,7 @@ owners, and the repositories whose checks are required yet.
 | Account (team) | Team units | Branches it pushes | Tags | Token scopes ([tokens](#tokens)) |
 | --- | --- | --- | --- | --- |
 | Owners (`owners`, default: the local admin) | Admin | Every branch; the only ones on the default branch, with `release` | Every tag | Their own |
-| `dev` | Code, issues, pull requests, wiki, projects: write; releases, packages, Actions: read | `feat/*`, `fix/*`, `tune/*` | None | `write:repository`, `write:issue`, `read:user` |
+| `dev` | Code, issues, pull requests, wiki, projects: write; releases, packages, Actions: read | One per type of the commitlint preset (`build/*`, `chore/*`, `ci/*`, `docs/*`, `feat/*`, `fix/*`, `perf/*`, `refactor/*`, `revert/*`, `style/*`, `test/*`), and `tune/*` | None | `write:repository`, `write:issue`, `read:user` |
 | `ops` | Code: read; issues: write; no pull request unit | None | None | `read:repository`, `write:issue`, `read:user` |
 | `renovate` | Code, issues, pull requests: write; releases, packages, Actions: read | `renovate/*` | None | `write:repository`, `write:issue`, `read:user`, `read:organization` |
 | `release` | Code, releases, packages: write; Actions: read | The default branch (the release commit) | `v*` | `write:repository`, `write:package`, `read:user` |
@@ -191,9 +191,18 @@ On every repository of the organization (an archived one is left as it is, its t
   (checked on 15.0) refuses to delete or force-push a protected branch, whoever pushes and
   whatever the rule says, so protecting `renovate/*` would break Renovate, which force-pushes and
   deletes its branches. So the agents' prefixes stay unprotected, and their complement is covered
-  by glob rules: for the prefixes `feat/`, `fix/`, `renovate/` and `tune/`, one rule per first
-  character, such as `{t,t[!u]**,tu,tu[!n]**,tun,tun[!e]**,tune,tune[!/]**}`, plus `[!frt]**`.
-  Forgejo applies plain rules before glob rules, so the default branch keeps its own rule.
+  by glob rules: one rule per first character of the prefixes, such as
+  `{d,d[!o]**,do,do[!c]**,doc,doc[!s]**,docs,docs[!/]**}`, plus one for every other first
+  character (`[!bcdfprst]**`). A rule longer than Forgejo's 255 characters is split into one per
+  next character (`{r,r[!e]**}`, `{re,re[!fnv]**}`, `{ref,...}`). A change of the prefixes
+  creates the new rules before it deletes the old ones. Forgejo applies plain rules before glob
+  rules, so the default branch keeps its own rule.
+- **Dev's prefixes are the commitlint types** (**Decided**, owner, 2027-01-01, issue #152): the
+  types of the commitlint preset ([`presets/commitlint/index.js`](../presets/commitlint/index.js),
+  `type-enum`, those of `@commitlint/config-conventional`) and `tune/`, so that Dev can push every
+  branch type of [CONTRIBUTING.md](../CONTRIBUTING.md#branch-names) but `renovate/`. A type is added in
+  both the preset and `accounts.dev.branchPrefixes`;
+  [`forge_config_globs_test.py`](../test/forge/forge_config_globs_test.py) fails while they differ.
 - **Tags**: `*` for the owners only, `v*` for the owners and `release` (Forgejo allows a tag when
   any rule that matches it allows the pusher).
 - **Teams**: a team that can write gets a repository only after the repository's protections
@@ -204,10 +213,19 @@ What the forge does not enforce, and why:
 
 - **One agent's prefixes against another's** (**Decided**, owner, 2026-12-27): Dev may push
   `renovate/*` and Renovate `feat/*`, since both prefixes are unprotected; each agent keeps to its
-  own by its instructions. No agent pushes outside the four prefixes, to the default branch or a
-  tag.
+  own by its instructions. No agent pushes outside the agents' prefixes, to the default branch or
+  a tag.
 - **Branches of the owners**: a branch outside the agents' prefixes is protected, so even an owner
-  cannot delete or force-push it; an owner who needs to uses one of the prefixes.
+  cannot delete or force-push it; an owner who needs to uses one of the prefixes. Since Dev's
+  prefixes are every commitlint type (2027-01-01), an owner's branch named by the convention
+  (`docs/...`, `chore/...`) is one of them: unprotected, so Dev or Renovate could force-push or
+  delete it, as they already could `feat/...` and `fix/...`. The agents keep off the owners'
+  branches by their instructions, and the default branch stays protected.
+- **AGit pull requests**: Forgejo has no setting that refuses a push to `refs/for/...` to an
+  account that may read the repository, so Dev keeps off them by its instructions
+  ([AGit pull requests](#agit-pull-requests)). A branch name still refused to Dev (`hotfix/...`,
+  a type added to the preset before `branchPrefixes`) is renamed to one of its prefixes, never
+  pushed with AGit.
 - **Commit statuses**: an account that writes code may set a commit status, so Dev could report a
   required check as passed. The owner's approval stays the gate.
 - **Workflows**: Dev may change a workflow on its branch, and a pull request's workflow runs with
@@ -216,6 +234,25 @@ What the forge does not enforce, and why:
 - **Ops on a public repository**: Forgejo lets any signed-in account see and comment on a public
   repository's pull requests, whatever its units (product-spec.md#forge); on a private one, the
   missing pull request unit hides them (tested).
+
+#### AGit pull requests
+
+Dev opens its pull requests from a branch it pushed, never with an AGit push
+(`git push origin HEAD:refs/for/main/<topic>`). Forgejo (checked on 17.0.5,
+`services/actions/trust.go`) treats every AGit pull request as one from a fork: its
+`pull_request` runs start only if their poster (or the account that pushed) may write the Actions
+unit, or once the owner approves them. `dev` has Actions: read, and *Approve always* approves only
+the runs already waiting: Forgejo never trusts a restricted account, which every account here is,
+so each later push of an AGit pull request by `dev` waits for the owner's approval again. A pull
+request from a branch of the repository itself is not from a fork: its runs start at once. Dev
+is not given Actions: write for this (**Decided**, owner, 2027-01-01, issue #152).
+
+For an AGit pull request already open, the owner either approves its runs with *Approve once* at
+each push, or has Dev open it again from a branch and closes it; never *Approve always*. It trusts
+nothing for `dev`, and a second one on the same repository fails with
+`UNIQUE constraint failed: action_user.user_id, action_user.repo_id` (Forgejo inserts the trust row
+without checking for an existing one). The row it leaves is harmless. *Revoke* deletes it, but
+also cancels every run of `dev` on that repository that has not finished.
 
 ### Turn the accounts on
 
@@ -1065,7 +1102,10 @@ On pull requests, the `forge` workflow (nothing runs on a cluster):
   namespace `forgejo-runner` is labelled `privileged` and the daemon is a native sidecar in every
   tier, that pinned versions agree (the Deployment, the sidecar and the backup run the same Forgejo
   image), lints the scripts, tests the restore layout on a synthetic
-  dump, the warm runners' janitor against a stub `docker`
+  dump, the branch protection globs of `forge-config`
+  ([`test/forge/forge_config_globs_test.py`](../test/forge/forge_config_globs_test.py): they
+  protect exactly the names outside the agents' prefixes, each fits in 255 characters, and Dev's
+  prefixes are the commitlint preset's types and `tune/`), the warm runners' janitor against a stub `docker`
   ([`test/forge/runner-janitor.sh`](../test/forge/runner-janitor.sh): old leftovers removed, those
   of a running job kept, a prune above the bound only while no container runs) and the CI's path
   filter ([`test/ci/changed.sh`](../test/ci/changed.sh)) and npm cache

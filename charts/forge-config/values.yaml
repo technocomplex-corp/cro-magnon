@@ -64,7 +64,10 @@ accounts:
     username: dev
     fullName: Dev agent
     repositories: ["*"]
-    branchPrefixes: [feat/, fix/, tune/]
+    # Every Conventional Commits type of the commitlint preset (presets/commitlint/index.js,
+    # `type-enum`), plus tune/: the same list, checked by test/forge/forge_config_globs_test.py
+    # (Decided, owner, 2027-01-01; docs/forge.md#how-the-protections-work).
+    branchPrefixes: [build/, chore/, ci/, docs/, feat/, fix/, perf/, refactor/, revert/, style/, test/, tune/]
     team:
       permission: write
       units:

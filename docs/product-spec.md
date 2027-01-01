@@ -582,7 +582,7 @@ enforced by the forge on every repository, private included.
 | Account | Repository permissions | Token scopes | Limits enforced by the forge |
 | --- | --- | --- | --- |
 | Owner | Admin | Personal | The only one allowed to merge to `main` of the factory's repositories; with the release identity, the only one allowed to push tags |
-| Dev | Write on every repository: `ai-factory`, the instance and cluster repositories, the projects | Repository and issue read and write; no admin, no organization, no package write | Cannot push to `main` or create a tag (branch and tag protection), cannot merge on the factory's repositories; works on its branches `feat/*`, `fix/*`, `tune/*` |
+| Dev | Write on every repository: `ai-factory`, the instance and cluster repositories, the projects | Repository and issue read and write; no admin, no organization, no package write | Cannot push to `main` or create a tag (branch and tag protection), cannot merge on the factory's repositories; works on its branches, one prefix per Conventional Commits type and `tune/*` (see below) |
 | Ops | Through a team with per-unit access on every repository: code read, issues write, pull requests none (**Proposed**: Forgejo lets any reader comment on pull requests, so the pull request unit is turned off for Ops; to check at implementation) | Repository read, issue read and write | Cannot push any branch, see, comment on or approve a pull request: it has no write permission and no pull request unit; its account may create no repository (limit of 0), so it cannot open a pull request from a fork either |
 | Renovate | Write on every repository | Repository and issue read and write | Its branches `renovate/*` only |
 | Mirror | None on the forge; push on the GitHub mirrors only | GitHub token, contents write on the mirrors | Only identity allowed to push to GitHub |
@@ -598,11 +598,18 @@ disabled ([Workflows](#workflows)), the owner's approval is required on every re
 is enabled, the protection of the projects gains its path (for example a merge by Dev allowed
 when the mode B check is green), the factory's repositories keep the owner's approval. Limiting Dev to its
 own branch prefixes was checked on Forgejo 15 (2026-12-27, issue #71): Forgejo forbids deleting
-or force-pushing any protected branch, whitelist or not, so the agents' prefixes (`feat/`, `fix/`,
-`tune/`, `renovate/`) stay unprotected and every other branch is protected by glob rules that
-match their complement; no agent can push the default branch, a tag or a branch outside the four
-prefixes, and each agent keeps to its own prefixes by its instructions (**Decided**, owner, 2026-12-27; details in
-[forge.md](forge.md#how-the-protections-work)). The pull request unit turned off for Ops hides
+or force-pushing any protected branch, whitelist or not, so the agents' prefixes stay unprotected
+and every other branch is protected by glob rules that match their complement; no agent can push
+the default branch, a tag or a branch outside its prefixes, and each agent keeps to its own
+prefixes by its instructions (**Decided**, owner, 2026-12-27; details in
+[forge.md](forge.md#how-the-protections-work)). Dev's prefixes are every Conventional Commits
+type of the commitlint preset (`build/`, `chore/`, `ci/`, `docs/`, `feat/`, `fix/`, `perf/`,
+`refactor/`, `revert/`, `style/`, `test/`) and `tune/`, the same list as the preset's, which a
+test checks; Renovate's is `renovate/` (**Decided**, owner, 2027-01-01, issue #152, superseding
+the prefixes `feat/`, `fix/`, `tune/` of 2026-12-27: a branch refused to Dev drove it to AGit
+pull requests, whose checks wait for the owner's approval at each push; Dev never opens one,
+[forge.md](forge.md#agit-pull-requests); an owner's branch of these types is unprotected, like
+`feat/` and `fix/` before). The pull request unit turned off for Ops hides
 the pull requests of a private repository from it, which the same tests check. The Dev and Ops tokens live in
 Infisical; they need no copy in the owner's password manager, since the forge's admin can issue
 them again ([Secrets](#secrets)).
@@ -831,7 +838,7 @@ label, `incident`, `optimization` or `security`. A fix to the factory itself sti
 | Write to the cluster | No, except emergency mode validated by the owner | `dev` namespaces (previews) | No | Yes | Yes (the only one in prod) |
 | Create an issue | Yes | Yes | Yes (dashboard) | Yes | No |
 | Comment on an issue | Yes | Yes | No | Yes | No |
-| Push a branch | No | `feat/*`, `fix/*`, `tune/*` | `renovate/*` | Yes | No |
+| Push a branch | No | One prefix per Conventional Commits type, and `tune/*` | `renovate/*` | Yes | No |
 | Open a pull request | No | Yes | Yes | Yes | No |
 | Approve a pull request | No | Those of Renovate | No | Yes | No |
 | Merge to `main` | No | Depending on the validation mode | No | Yes | No |
@@ -1025,8 +1032,9 @@ live in `ai-factory/presets` and are checked by CI, not only by the agents' inst
 
 - `main` is the only permanent branch: protected, green CI required.
 - Short-lived branches named `<type>/<issue number>-<topic>`: `feat/` (Dev), `fix/` (Dev),
-  `tune/` (Dev, on an Ops issue), `chore/`, `docs/`, `ci/`, `test/`, `perf/` when they
-  describe the change better, and `renovate/`. [CONTRIBUTING.md](../CONTRIBUTING.md) is the reference.
+  `tune/` (Dev, on an Ops issue), the other Conventional Commits types of the commitlint preset
+  (`chore/`, `docs/`, `ci/`, `test/`, `perf/`...) when they describe the change better, and
+  `renovate/`. Dev may push every one but `renovate/` ([Forge](#forge)). [CONTRIBUTING.md](../CONTRIBUTING.md) is the reference.
 - No `develop` branch; a `release/X.Y` branch only to fix an older version still in production
   when `main` has moved too far ahead.
 - Squash merge: the pull request title becomes the commit message.
