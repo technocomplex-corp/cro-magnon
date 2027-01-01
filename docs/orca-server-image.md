@@ -19,8 +19,9 @@ Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's doc
    console and a few system packages, and drops the AppImage, the desktop libraries, Xvfb, Claude
    Code, gh and tea. About **0.45 GB** instead of about **2 GB**. A second image built from the same
    Dockerfile adds the C toolchain for the factory's Dev, which builds code.
-   **Orca's version is the image's** (**Decided**, owner, 2027-01-01): the server's own updates
-   are turned off, and an Orca upgrade is a new image.
+   **Orca's version is the image's** (**Decided**, owner, 2027-01-01): the server's automatic
+   updates are turned off (nobody clicks *Update* for the server by hand), and an Orca upgrade is a
+   new image.
 2. **No browser client**: the runtime's public Ingress goes away. The desktop app and Orca Mobile
    pair on the LAN or VPN, as the owner already does. The preview stays.
 3. **Agents**: none in the image. Orca's desktop app already installs Claude Code, Codex and
@@ -44,8 +45,8 @@ Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's doc
 - No more `orca.<domain>` page in a browser: use the desktop app or Orca Mobile (the terminal bug
   of cro-magnon#144 goes away with the browser client).
 - Pairing links from the console work the first time (today they carry the wrong port).
-- The first time, install the agents you want: from the desktop app (*Set up* on an agent) or from
-  the console; sign them in from the desktop app.
+- The first time, install the agents you want: from the console (or the desktop app's *Set up*
+  on an agent, if agents are not pinned: question below); sign them in from the desktop app.
 - Orca on the server changes version only with a new image. The desktop app keeps updating itself;
   when it says the server needs an update, the upgrade is the image's
   ([Orca's own updates](#orcas-own-updates)).
@@ -156,7 +157,19 @@ managed policy (`/etc/orca/managed-policy.json`) has no update key.
 
 - `orca-ide serve` without `--supervise` (Kubernetes restarts the container), as today.
 - *Update <server> automatically* off, once, from the desktop app; it stays off across restarts and
-  new images (it lives in the home). The migration and the restore check it.
+  new images (it lives in the home). The migration, a restore and a new installation check it.
+- **A short window remains**: a server that starts on a home without the setting (the migration,
+  a new installation, a restore onto an empty volume) has automatic updates on until someone turns
+  them off, and Orca has no supported way to set it before the first start (the setting only exists
+  from v1.4.328 or so: v1.4.327 does not have it, so today's v1.4.313 cannot be set in advance).
+  Turn it off right after the first start. An update that got in during that window shows as a
+  `.orca-remote/` directory and a running version newer than the image's (below); the next image
+  with a newer Orca replaces it. Seeding the setting in the profile from the entrypoint would close
+  the window but is not a supported interface: not done, as the owner asked.
+- **Which version runs**: read it from the running server, not from `orca-ide --version` (which is
+  the image's copy on the `PATH`, even when the server booted a newer copy from `.orca-remote/`):
+  the server's row in the desktop app's *Settings → Remote hosts*, or the console's *This server*
+  page, which asks the running server. `~/.config/orca/.orca-remote/` should not exist.
 - An Orca upgrade goes through the existing flow: `images/orca/bump.sh orca` in a pull request, the
   next factory release publishes the image, the instance moves to its tag.
 - What the setting does not block: a person choosing **Update** for the server by hand in the
@@ -274,7 +287,7 @@ the agents' own installers):
 | Updater | Claude Code | Codex | How to turn it off |
 | --- | --- | --- | --- |
 | Orca (*Settings → Agents → Auto-update*, on by default: it installs updates while the agent is idle; its check listed both, tested) | Yes | Yes | Switch it to reminders in the desktop app |
-| The agent itself | Claude Code's own auto-updater | The standalone Codex install updates itself only when installed from the `latest` channel (its installer writes `auto-update-version` only then) | Claude Code: `DISABLE_AUTOUPDATER=1` (and `DISABLE_UPDATES=1` for `claude update`), in the image's environment as today; Codex: install a given version (`install.sh --release <version>`) |
+| The agent itself | Claude Code's own auto-updater | The standalone Codex install updates itself only when installed from the `latest` channel (its installer writes `auto-update-version` only then) | Claude Code: `DISABLE_AUTOUPDATER=1` in the runtime's environment (today's image sets it, with `DISABLE_UPDATES=1`); Codex: install a given version (`install.sh --release <version>`) |
 
 Both official installers take a version (`install.sh <version>` for Claude Code, `--release
 <version>` for Codex), so a pinned version is possible without a catalog of our own. OpenCode,
@@ -293,6 +306,17 @@ updated, and the console installs them from a catalog in the image ([git](#git-a
 **Question for the owner**: A or B for Claude Code and Codex? Recommended: **A**, for the same
 reason as Orca, with the console showing when a newer version is out. OpenCode, Gemini CLI and
 Mistral Vibe follow the same answer where their installers allow it (to check in the agents issue).
+
+What each answer implies for the image and the console:
+
+- **A**: the chart sets `DISABLE_AUTOUPDATER=1` (not `DISABLE_UPDATES=1`, which would also block the
+  console's own reinstall through Claude Code); the console installs and updates agents only through
+  their installers with a version (`install.sh <version>`, `install.sh --release <version>`), and
+  agents are installed from the console, not with the desktop app's *Set up* (which installs the
+  latest, and Codex from the `latest` channel, which updates itself). An agent found installed
+  another way is shown as not pinned, with *Reinstall at the recorded version*.
+- **B**: neither variable is set (today's image sets both, to lock its own Claude Code: they go away
+  with it); *Set up* in the desktop app and the console are equivalent.
 
 **In the backup**: the agents are in the home, so the nightly backup holds them (about 2 GB for all
 five, deduplicated by restic from one night to the next). Their programs can be left out
@@ -424,19 +448,22 @@ in the desktop app), the GitHub sign-in page (into *Git accounts*).
 In this order, once the new images are published:
 
 1. **Before**: check a backup ran, and copy today's machine ID onto the volume, from a terminal in
-   Orca (still today's image): `cat /etc/machine-id > ~/.config/orca-machine-id`.
+   Orca (still today's image): `cat /etc/machine-id > ~/.config/orca-machine-id`. Check that
+   `~/.config/orca/.orca-remote/` does not exist (it is expected not to: the image's README says Orca
+   does not update an extracted AppImage, not tested here); if it does, a newer Orca would keep
+   booting from it after the migration.
 2. **Deploy** the new image (`orca-dev` for Dev) with the chart that drops the runtime's Ingress and
    passes the full pairing address. The home is unchanged: Orca's state, pairings, projects and
    worktrees stay (the same profile path, `~/.config/orca`).
 3. **Machine ID**: the entrypoint finds the ID copied in step 1 and keeps it, so Orca's saved
    credentials keep opening.
-4. **Orca updates**: in the desktop app, *Settings → General → Updates*, select the server and turn
-   *Update <server> automatically* off; check it is still off after the next restart. Today's image
-   does not update itself (Orca does not update an extracted AppImage), so the server is exactly at
-   the image's version; check `orca-ide --version` in a terminal. With the owner's answer on agents
-   (A), also switch *Settings → Agents → Auto-update* to reminders.
+4. **Orca updates**, right after the first start: in the desktop app, *Settings → General →
+   Updates*, select the server and turn *Update <server> automatically* off; check it is still off
+   after the next restart, and that the running version is the image's
+   ([which version runs](#orcas-own-updates)). With the owner's answer on agents (A), also switch
+   *Settings → Agents → Auto-update* to reminders.
 5. **Agents**: Claude Code was the image's (`/usr/local/bin/claude`); it is gone. Its login stays in
-   `~/.claude`. Install it from the desktop app (*Set up*) or the console; if a newer one was already
+   `~/.claude`. Install it from the console (or the desktop app's *Set up*, with answer B); if a newer one was already
    put in `~/.local/bin`, it keeps working. Install the other agents wanted.
 6. **gh**: install it from the console; its login in `~/.config/gh` stays. tea is installed the same
    way, into `~/.local/bin`; the image's wrapper for the factory's forge (`/usr/local/bin/tea`,
@@ -451,7 +478,7 @@ previous values: the old chart's runtime Ingress and public address come back wi
 compatible both ways (the agents installed in the home are then found before the image's). The same
 holds for an Orca upgrade that goes wrong: the previous image's tag brings the previous Orca back,
 unless something in `.orca-remote/` is newer (an update someone clicked), which Orca then keeps
-booting: check `orca-ide --version` after a rollback. Orca's state in the home is not migrated back:
+booting: check the running version after a rollback ([which version runs](#orcas-own-updates)). Orca's state in the home is not migrated back:
 roll back soon, or from the nightly backup ([restore](dev.md#restore)).
 
 ## Implementation issues
@@ -464,8 +491,8 @@ Proposed split, each one pull request, in this order:
    version and SHA-256, `bump.sh`, the machine ID on the volume, no agents or CLIs, the smoke test
    without a desktop library, checking the version it serves is the pinned one); the chart without
    the runtime's Ingress, `publicAddress` and `shmSize`; `docs/dev.md` (Orca's version pinned by
-   the image, *Update <server> automatically* off, the desktop app at another version) and the
-   migration runbook. Closes cro-magnon#144 as moot.
+   the image, *Update <server> automatically* off, the desktop app at another version; the same
+   check added to the restore and to turning it on) and the migration runbook. Closes cro-magnon#144 as moot.
 3. **feat(console): the agents page** (install, update, remove; Node.js for Gemini CLI; versions
    and sign-in status; with answer A, each agent installed at a recorded version, its own updater
    off, and *Update* to a newer version, the Orca server's update setting shown).
