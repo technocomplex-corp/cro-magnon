@@ -26,16 +26,19 @@ Branches are named `<type>/<issue>-<topic>`, for example `feat/12-preview-namesp
 | `chore/` | Maintenance |
 | `renovate/` | Dependency updates (Renovate only) |
 
-Other Conventional Commits types (`docs/`, `ci/`, `test/`, `perf/`) may be used when they
-describe the change better. `tune` is a branch type only: the pull request title of a `tune/`
-branch uses a standard Conventional Commits type.
+Other Conventional Commits types (`docs/`, `ci/`, `test/`, `perf/`, `refactor/`, `build/`,
+`revert/`, `style/`) may be used when they describe the change better. `tune` is a branch type
+only: the pull request title of a `tune/` branch uses a standard Conventional Commits type.
 
-On the forge, Dev may push only `feat/`, `fix/` and `tune/` branches
-([forge.md](docs/forge.md#accounts-and-protections)): it uses `fix/` for documentation,
-maintenance or CI work (`feat/` for a new feature), the pull request title keeping the type that
-describes the change (`docs:`, `chore:`, `ci:`). Dev never opens a pull request with an AGit push
-(`refs/for/...`): its checks would wait for the owner's approval at each push
-([why](docs/forge.md#agit-pull-requests)).
+On the forge, Dev may push a branch of every type above but `renovate/`: its prefixes are the
+types of the commitlint preset ([`presets/commitlint/index.js`](presets/commitlint/index.js),
+`type-enum`) and `tune/`. A new type is added in both places, the preset and `branchPrefixes` of
+[`charts/forge-config/values.yaml`](charts/forge-config/values.yaml); a test fails while they
+differ ([forge.md](docs/forge.md#how-the-protections-work)).
+
+Dev never opens a pull request with an AGit push (`refs/for/...`): it pushes a branch, then opens
+the pull request from it. The forge treats an AGit pull request as one from a fork, so its checks
+would wait for the owner's approval at each push ([why](docs/forge.md#agit-pull-requests)).
 
 Renovate is the exception: it names its own branches `renovate/<dependency>` and its pull
 requests are not tied to an issue.

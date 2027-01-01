@@ -4,6 +4,8 @@ Rules for any agent (human or AI) working on {{ name }}.
 
 - Write everything in **English**: code, comments, commits, pull requests and documentation.
 - Branch from `main`, named `<type>/<issue>-<topic>`. One pull request per issue; do not stack them.
+  Push the branch, then open the pull request from it: never with an AGit push (`refs/for/...`),
+  whose checks wait for the owner's approval at each push.
 - Pull requests are squash merged, so their titles follow
   [Conventional Commits](https://www.conventionalcommits.org/). Only the owner merges.
 - Source code and its tests live in `src/`. The root only holds the `Dockerfile` and the files of the template.
