@@ -156,12 +156,14 @@ repository ([design](orca-server-image.md#git-accounts)):
 - **Rules** (`~/.config/orca-git/accounts.json`): a URL prefix (`https://github.com/`,
   `https://github.com/acme-bots/`, `https://gitlab.example.com/team/repo`) names the account, and
   optionally the commit author (`includeIf "hasconfig:remote.*.url:<prefix>/**"`). The longest
-  prefix wins, on a path boundary. The console writes git's settings into
-  `~/.config/orca-git/gitconfig`, included once from `~/.gitconfig`: for each host with a rule, the
-  image's `orca-git-credential` is its only credential helper (the helpers `~/.gitconfig` set for
-  that host, such as gh's `setup-git`, are removed), with `credential.useHttpPath`. A URL of that host
-  no rule covers gets no credentials; a covered URL whose token cannot be read stops git, rather
-  than trying another account.
+  prefix wins, on a path boundary and without regard to case (the author's `includeIf` does
+  regard it: write the prefix as the remotes do). The console writes git's settings into
+  `~/.config/orca-git/gitconfig`, included from the end of `~/.gitconfig` (moved back there at
+  each change, so that it comes after what gh, glab or `git config --global` add): for each host
+  with a rule, the image's `orca-git-credential` is its only credential helper, with
+  `credential.useHttpPath`. A URL of that host no rule covers gets no credentials; a covered URL
+  whose token cannot be read stops git, rather than trying another account. A host without rules
+  keeps gh's or glab's own helper (set up at their sign-in), with their active account.
 - **Forge CLIs**: gh, glab and tea are installed into the home from the image's catalog
   ([`forge-clis.json`](../images/orca/console/forge-clis.json)), pinned by version and SHA-256 per
   architecture; a checksum mismatch installs nothing. gh and glab go to `~/.local/bin`, first in

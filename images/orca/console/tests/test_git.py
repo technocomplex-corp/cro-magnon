@@ -153,6 +153,10 @@ class HelperTests(Sandbox):
         out, _ = self.helper(request("github.com", "acme-bots-two/tool.git"))
         self.assertEqual(out, "username=alice\npassword=fake-token-alice\n")
 
+    def test_case_does_not_matter(self):
+        out, _ = self.helper(request("github.com", "Acme-Bots/Tool.git"))
+        self.assertEqual(out, "username=acme-bot\npassword=fake-token-bot\n")
+
     def test_glab_account(self):
         out, _ = self.helper(request("gitlab.example.com", "team/repo.git"))
         self.assertEqual(out, "username=glab\npassword=fake-token-gitlab\n")
@@ -249,7 +253,7 @@ class GitEndToEndTests(Sandbox):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
-        # gh's own `setup-git`, left by an earlier sign-in: the console takes the host over.
+        # gh's own `setup-git`, left by an earlier sign-in: the console's settings come after it.
         (self.home / ".gitconfig").write_text(
             f'[credential "{self.base}"]\n\thelper =\n\thelper = !gh auth git-credential\n')
         self.accounts = [
@@ -277,11 +281,29 @@ class GitEndToEndTests(Sandbox):
             ("/bots/tool.git", "bot", "fake-token-bot"),
             ("/bots-not/x.git", "human", "fake-token-human"),
         ])
-        # gh's helper for that host was removed, and the include added once.
-        self.assertNotIn("gh auth git-credential", (self.home / ".gitconfig").read_text())
+        # The include is there once, and last, even after something appended to ~/.gitconfig.
+        with open(self.home / ".gitconfig", "a") as f:
+            f.write('[user]\n\tname = Global\n[credential "%s"]\n\thelper =\n' % self.base)
         gitaccounts.save(gitaccounts.load())
         includes = self.git("config", "--global", "--get-all", "include.path").stdout.split()
         self.assertEqual(includes, [str(self.git_dir / "gitconfig")])
+        self.assertTrue((self.home / ".gitconfig").read_text().endswith(
+            f"[include]\n\tpath = {self.git_dir / 'gitconfig'}\n"))
+        self.git("ls-remote", f"{self.base}/bots/tool.git")
+        self.assertEqual(RecordingServer.seen[-1], ("/bots/tool.git", "bot", "fake-token-bot"))
+
+    def test_without_rules_the_hosts_own_helper_answers(self):
+        # A helper of the user's own (gh's setup-git, say) for that host, before the rules.
+        (self.home / ".gitconfig").write_text(
+            f'[credential "{self.base}"]\n\thelper =\n'
+            '\thelper = "!f() { echo username=gh-user; echo password=fake-token-gh; }; f"\n')
+        gitaccounts.save(gitaccounts.load())
+        self.git("ls-remote", f"{self.base}/team/app.git")
+        gitaccounts.remove_rule(f"{self.base}/bots/")
+        gitaccounts.remove_rule(f"{self.base}/")
+        self.git("ls-remote", f"{self.base}/team/app.git")
+        self.assertEqual(RecordingServer.seen, [("/team/app.git", "human", "fake-token-human"),
+                                                ("/team/app.git", "gh-user", "fake-token-gh")])
 
     def test_author_per_prefix(self):
         for remote, name in ((f"{self.base}/team/app.git", "Human"), (f"{self.base}/bots/tool", "Acme Bot"),
@@ -371,6 +393,33 @@ class TokenAccountTests(Sandbox):
         gitaccounts.remove_account(out["id"])
         self.assertFalse(path.exists())
         self.assertEqual(gitaccounts.load(), {"version": 1, "accounts": [], "rules": []})
+
+    def test_token_not_sent_on_a_redirect(self):
+        seen = []
+
+        class Redirecting(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(302)
+                self.send_header("Location", "/elsewhere")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Redirecting)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        real = gitaccounts.urllib.request.Request
+
+        def plain_http(url, **kw):
+            return real(url.replace("https://", "http://"), **kw)
+        with mock.patch.object(gitaccounts.urllib.request, "Request", plain_http):
+            with self.assertRaisesRegex(gitaccounts.Refused, "redirects"):
+                gitaccounts.forge_user("gitea", f"127.0.0.1:{server.server_address[1]}", "fake-token-r")
+        self.assertEqual(seen, [("/api/v1/user", "token fake-token-r")])
 
     def test_bad_tokens(self):
         for token in ("", "a b", "x" * 2000, "é"):

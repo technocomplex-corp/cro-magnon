@@ -27,6 +27,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -107,8 +108,9 @@ def load() -> dict:
 
 
 def save(data: dict) -> None:
+    rendered = render_gitconfig(data)              # first: a bad rule fails before anything is written
     _write(GIT_DIR / "accounts.json", json.dumps(data, indent=2) + "\n")
-    write_gitconfig(data)
+    write_gitconfig(data, rendered)
 
 
 def token_path(account_id: str) -> Path:
@@ -218,13 +220,8 @@ def normalize_any(prefix: str) -> str:
     return f"{parts.scheme}://{host}{path}"
 
 
-def _git_global(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "config", "--global", *args], capture_output=True, text=True,
-                          timeout=CLI_TIMEOUT, stdin=subprocess.DEVNULL)
-
-
-def write_gitconfig(data: dict) -> None:
-    text, authors = render_gitconfig(data)
+def write_gitconfig(data: dict, rendered: tuple[str, dict] | None = None) -> None:
+    text, authors = rendered or render_gitconfig(data)
     authors_dir = _private_dir(GIT_DIR / "authors")
     for path, body in authors.items():
         _write(Path(path), body, 0o644)
@@ -233,13 +230,27 @@ def write_gitconfig(data: dict) -> None:
             stale.unlink(missing_ok=True)
     config = GIT_DIR / "gitconfig"
     _write(config, text, 0o644)
-    # ~/.gitconfig includes it once. gh's and glab's own `setup-git` write a helper for their
-    # host there, after which ours would be dropped: those hosts' helpers are the console's.
-    includes = _git_global("--get-all", "include.path").stdout.split("\n")
-    if str(config) not in includes:
-        _git_global("--add", "include.path", str(config))
-    for host in {host_url(normalize_any(r["prefix"])) for r in data.get("rules") or []}:
-        _git_global("--unset-all", f"credential.{host}.helper")
+    _include_last(config)
+
+
+def _include_last(config: Path) -> None:
+    """~/.gitconfig includes the console's settings once, at its very end, moved back there at
+    each write: git reads a file in order, so what comes after the include wins over it. That
+    keeps the hosts with rules on orca-git-credential alone, even after a later `gh auth
+    setup-git` (whose own helper, left in place, serves the host again once it has no rule), and
+    the rules' authors over a global [user] written later."""
+    gitconfig = HOME / ".gitconfig"
+    block = f"[include]\n\tpath = {config}\n"
+    try:
+        text = gitconfig.read_text()
+        mode = stat.S_IMODE(gitconfig.stat().st_mode)
+    except FileNotFoundError:
+        text, mode = "", 0o644
+    text = text.replace(block, "")
+    text = "".join(ln for ln in text.splitlines(keepends=True) if ln.strip() != f"path = {config}")
+    if text and not text.endswith("\n"):
+        text += "\n"
+    _write(gitconfig, text + block, mode)
 
 
 # --- the CLIs ---------------------------------------------------------------------------
@@ -297,6 +308,16 @@ def glab_login(host: str) -> str | None:
     return user or "?"
 
 
+class _Refuse(urllib.request.HTTPRedirectHandler):
+    """urllib would send the token's header on to wherever a redirect points."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT = urllib.request.build_opener(_Refuse)
+
+
 def forge_user(forge: str, host: str, token: str) -> str:
     """Who a token belongs to, from the forge's API (GitLab, Gitea, Forgejo)."""
     if forge == "gitlab":
@@ -305,9 +326,12 @@ def forge_user(forge: str, host: str, token: str) -> str:
         url, header = f"https://{host}/api/v1/user", ("Authorization", f"token {token}")
     req = urllib.request.Request(url, headers={header[0]: header[1], "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with _NO_REDIRECT.open(req, timeout=20) as resp:
             body = json.loads(resp.read(1024 * 1024) or b"{}")
     except urllib.error.HTTPError as exc:
+        if 300 <= exc.code < 400:
+            raise Refused(f"{host} redirects its API (HTTP {exc.code}): give the host the API "
+                          "answers on.")
         raise Refused(f"{host} refused the token (HTTP {exc.code}).")
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise Refused(f"{host} cannot be reached: {getattr(exc, 'reason', exc)}"[:300])
@@ -372,7 +396,7 @@ def add_token(forge: str, host: str, token: str, bot: bool) -> dict:
             held = glab_login(host)
             if held is None:
                 proc = cli("glab", "auth", "login", "--hostname", host, "--insecure-storage",
-                           "--stdin", stdin=token + "\n")
+                           "--setup-git-credential-helper", "--stdin", stdin=token + "\n")
                 if proc.returncode != 0:
                     raise _failure(proc, "glab refused the token")
                 account = {"forge": forge, "host": host, "login": login, "store": "glab"}
@@ -398,8 +422,7 @@ def _tea_login_add(name: str, host: str, token: str) -> bool:
     tea = tea_binary()
     if not tea:
         return False
-    subprocess.run([tea, "logout", name], capture_output=True, timeout=CLI_TIMEOUT, env=cli_env(),
-                   stdin=subprocess.DEVNULL)
+    _tea_logout(tea, name)
     env = cli_env()
     env.update(GITEA_SERVER_URL=f"https://{host}", GITEA_SERVER_TOKEN=token)
     try:
@@ -408,6 +431,14 @@ def _tea_login_add(name: str, host: str, token: str) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     return proc.returncode == 0
+
+
+def _tea_logout(tea: str, name: str) -> None:
+    try:
+        subprocess.run([tea, "logout", name], capture_output=True, timeout=CLI_TIMEOUT, env=cli_env(),
+                       stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
 
 
 def _gh_new_login(host: str, before: list[dict]) -> str:
@@ -421,6 +452,9 @@ def _gh_new_login(host: str, before: list[dict]) -> str:
     previous = next((a for a in before if a["active"]), None)
     if previous and previous["login"] != active["login"]:
         cli("gh", "auth", "switch", "--hostname", host, "--user", previous["login"])
+    # git on that host, for the repositories no rule covers: gh's helper, with its active account
+    # (the console's settings, included last, still win on a host with rules).
+    cli("gh", "auth", "setup-git", "--hostname", host)
     return active["login"]
 
 
@@ -444,8 +478,7 @@ def remove_account(account_id_: str) -> dict:
         elif store == "file":
             token_path(account["id"]).unlink(missing_ok=True)
             if account.get("tea") and tea_binary():
-                subprocess.run([tea_binary(), "logout", account["id"]], capture_output=True,
-                               timeout=CLI_TIMEOUT, env=cli_env(), stdin=subprocess.DEVNULL)
+                _tea_logout(tea_binary(), account["id"])
         data["accounts"] = [a for a in data["accounts"] if a.get("id") != account_id_]
         data["rules"] = [r for r in data["rules"] if r.get("account") != account_id_]
         save(data)
@@ -553,7 +586,8 @@ class DeviceFlow:
             if held:
                 raise Refused(f"glab already holds {held} on {host} (one account per host): "
                               "add another account of this host with a token.")
-            cmd = ["glab", "auth", "login", "--hostname", host, "--device", "--insecure-storage"]
+            cmd = ["glab", "auth", "login", "--hostname", host, "--device", "--insecure-storage",
+                   "--setup-git-credential-helper"]
         with self.lock:
             if self.proc and self.proc.poll() is None:
                 return dict(self.state)
@@ -700,42 +734,42 @@ def install_cli(name: str) -> dict:
         raise Refused(f"The catalog has no SHA-256 for {name} on {arch()}.")
     url = _expand(entry["url"], entry)
     dest = cli_path(entry)
-    with LOCK:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=dest.parent, prefix=f".{name}-") as tmp:
-            download = Path(tmp) / "download"
-            digest = hashlib.sha256()
-            size = 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    # Not under LOCK: a slow download must not hold the other actions back; os.replace is atomic.
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix=f".{name}-") as tmp:
+        download = Path(tmp) / "download"
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with urllib.request.urlopen(url, timeout=60) as resp, open(download, "wb") as f:
+                while chunk := resp.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > MAX_DOWNLOAD:
+                        raise Refused(f"{name}: the download is larger than expected.")
+                    digest.update(chunk)
+                    f.write(chunk)
+        except (urllib.error.URLError, OSError) as exc:
+            raise Refused(f"{name}: download failed: {getattr(exc, 'reason', exc)}"[:300])
+        if digest.hexdigest() != expected:
+            raise Refused(f"{name} {entry['version']}: checksum mismatch (expected {expected}, "
+                          f"got {digest.hexdigest()}): not installed.")
+        binary = Path(tmp) / name
+        member = entry.get("member")
+        if member:
+            member = _expand(member, entry)
             try:
-                with urllib.request.urlopen(url, timeout=60) as resp, open(download, "wb") as f:
-                    while chunk := resp.read(1024 * 1024):
-                        size += len(chunk)
-                        if size > MAX_DOWNLOAD:
-                            raise Refused(f"{name}: the download is larger than expected.")
-                        digest.update(chunk)
-                        f.write(chunk)
-            except (urllib.error.URLError, OSError) as exc:
-                raise Refused(f"{name}: download failed: {getattr(exc, 'reason', exc)}"[:300])
-            if digest.hexdigest() != expected:
-                raise Refused(f"{name} {entry['version']}: checksum mismatch (expected {expected}, "
-                              f"got {digest.hexdigest()}): not installed.")
-            binary = Path(tmp) / name
-            member = entry.get("member")
-            if member:
-                member = _expand(member, entry)
-                try:
-                    with tarfile.open(download) as tar:
-                        info = tar.getmember(member)
-                        if not info.isfile():
-                            raise KeyError(member)
-                        with tar.extractfile(info) as src, open(binary, "wb") as dst:
-                            shutil.copyfileobj(src, dst)
-                except (KeyError, tarfile.TarError) as exc:
-                    raise Refused(f"{name}: {member} is not in the archive ({exc}).")
-            else:
-                download.rename(binary)
-            os.chmod(binary, 0o755)
-            os.replace(binary, dest)
+                with tarfile.open(download) as tar:
+                    info = tar.getmember(member)
+                    if not info.isfile():
+                        raise KeyError(member)
+                    with tar.extractfile(info) as src, open(binary, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+            except (KeyError, tarfile.TarError) as exc:
+                raise Refused(f"{name}: {member} is not in the archive ({exc}).")
+        else:
+            download.rename(binary)
+        os.chmod(binary, 0o755)
+        os.replace(binary, dest)
     _VERSIONS.clear()
     return {"ok": True, "version": entry["version"]}
 

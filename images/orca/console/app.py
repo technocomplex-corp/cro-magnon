@@ -471,6 +471,8 @@ class Handler(BaseHTTPRequestHandler):
                 out = {"ok": False, "error": str(exc)}
             except OSError as exc:
                 out = {"ok": False, "error": f"The home cannot be written: {exc}"[:300]}
+            except Exception as exc:  # noqa: BLE001 - a JSON answer rather than a dropped request
+                out = {"ok": False, "error": f"Failed: {type(exc).__name__}: {exc}"[:300]}
             # What was asked and its result, never a token.
             log(f"{who}: {describe(body)} -> {'ok' if out.get('ok', True) else out['error']}")
             return self._send(200, {"ok": True, **out})

@@ -170,7 +170,7 @@ function renderRules(g) {
     h('div', { class: 'tokenrow' }, prefix, account),
     h('div', { class: 'tokenrow' }, name, email, h('button', { type: 'submit' }, 'Save the rule')),
     h('p', { class: 'note' }, 'A host (https://github.com/), an organization (https://github.com/acme/) or a repository. ',
-      'A host with a rule gets its credentials from these rules only. The author applies to the commits of repositories whose remote is under the prefix.'))
+      'A host with a rule gets its credentials from these rules only; a host without one, from its CLI\'s active account. The author applies to the commits of repositories whose remote is under the prefix (written with the same case).'))
     : h('p', { class: 'note' }, 'Add an account first.');
   return h('div', {}, rows.length ? h('ul', { class: 'devices' }, rows) : h('p', { class: 'muted' }, 'No rule: git uses no account from this page.'), form);
 }
