@@ -310,6 +310,8 @@ class HttpTests(unittest.TestCase):
         app.ORCA_IDE = str(tmp / "orca-ide")
         app.PAIRING_ADDRESS, app.PUBLIC_ADDRESS = "192.0.2.10", "https://orca.example.com"
         app.HOME = tmp
+        cls.git_held = app.gitaccounts.HOME, app.gitaccounts.GIT_DIR
+        app.gitaccounts.HOME, app.gitaccounts.GIT_DIR = tmp, tmp / ".config" / "orca-git"
         # No real `claude` from the host: the agents' PATH is the fakes' directory.
         app.CLAUDE_PINNED = tmp / "no-claude"
         app.AGENT_PATH_SCRIPT = str(tmp / "orca-agent-path")
@@ -320,6 +322,7 @@ class HttpTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.app.gitaccounts.HOME, cls.app.gitaccounts.GIT_DIR = cls.git_held
         cls.server.shutdown()
         cls.tmp.cleanup()
 
@@ -341,8 +344,9 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(self.req("GET", "/healthz", token=False)[0], 200)
 
     def test_everything_else_requires_access(self):
-        for method, path, body in (("GET", "/", None), ("GET", "/app.js", None),
-                                   ("GET", "/api/state", None), ("POST", "/api/pair", {"target": "desktop"})):
+        for method, path, body in (("GET", "/", None), ("GET", "/app.js", None), ("GET", "/git.js", None),
+                                   ("GET", "/api/state", None), ("POST", "/api/pair", {"target": "desktop"}),
+                                   ("POST", "/api/git/token", {"forge": "gitea", "token": "x"})):
             with self.subTest(path):
                 self.assertEqual(self.req(method, path, body, token=False)[0], 401)
         forged = sign(OTHER_KEY, claims())
@@ -388,7 +392,8 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(s["user"], "op@example.com")
         self.assertEqual(s["orcaVersion"], "1.4.291")
         self.assertEqual(s["devices"]["devices"][0]["name"], "<img src=x onerror=alert(1)>")
-        self.assertFalse(s["github"]["authenticated"])
+        self.assertEqual((s["git"]["accounts"], s["git"]["rules"]), ([], []))
+        self.assertEqual({c["name"] for c in s["git"]["clis"]}, {"gh", "glab", "tea"})
         self.assertFalse(s["ssh"]["present"])
         self.assertEqual((s["claude"]["installed"], s["claude"]["override"]), (False, False))
 
@@ -457,6 +462,14 @@ class HttpTests(unittest.TestCase):
                                       headers={"Origin": "https://evil.example"})[0], 403)
         finally:
             agents.HOME, agents.FETCH = held
+
+    def test_git_actions(self):
+        d = json.loads(self.req("POST", "/api/git/rule", {"prefix": "http://x", "account": "a"})[2])
+        self.assertEqual(d, {"ok": False, "error": d["error"]})
+        self.assertIn("https://", d["error"])
+        d = json.loads(self.req("POST", "/api/git/cli/install", {"name": "nope"})[2])
+        self.assertEqual(d, {"ok": False, "error": "Unknown CLI."})
+        self.assertEqual(json.loads(self.req("GET", "/api/git/login")[2]), {"ok": True, "status": "idle"})
 
     def test_bad_bodies(self):
         self.assertEqual(self.req("POST", "/api/pair", ["x"])[0], 400)

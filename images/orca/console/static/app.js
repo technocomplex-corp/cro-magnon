@@ -200,114 +200,6 @@ function deviceRow(dev) {
 
 $('#refresh').addEventListener('click', () => loadAll());
 
-// --- GitHub ----------------------------------------------------------------------
-
-let ghPoll;
-
-function renderGithub(g, flow) {
-  const box = $('#github');
-  if (!g.installed) {
-    box.replaceChildren(h('div', { class: 'error' }, 'gh is not available in this image.'));
-    return;
-  }
-  if (flow && (flow.status === 'starting' || flow.status === 'waiting')) {
-    box.replaceChildren(renderFlow(flow));
-    return;
-  }
-  const parts = [];
-  if (g.authenticated) {
-    parts.push(h('div', { class: 'status' },
-      h('span', { class: 'pill ok' }, 'connected'),
-      h('span', { class: 'grow' }, h('strong', {}, g.login || '?'),
-        g.scopes ? h('span', { class: 'muted' }, ` · ${g.scopes}`) : null),
-      g.fromEnv ? null : h('button', { class: 'small', onclick: logout }, 'Disconnect')));
-  } else if (g.login) {
-    parts.push(h('div', { class: 'status' },
-      h('span', { class: 'pill bad' }, 'error'),
-      h('span', { class: 'grow' }, `The token of ${g.login} no longer works.`)));
-  } else {
-    parts.push(h('div', { class: 'status' },
-      h('span', { class: 'pill off' }, 'not connected'),
-      h('span', { class: 'grow muted' }, 'The agents can use public repositories only.')));
-  }
-  if (g.fromEnv) {
-    parts.push(h('p', { class: 'warn' },
-      "This account comes from the GH_TOKEN variable of the environment: it takes precedence over anything ",
-      "the console would store. To change it, change GH_TOKEN in the deployment's environment."));
-  } else {
-    if (flow && flow.status === 'error') parts.push(h('div', { class: 'error' }, flow.error || 'Failed.'));
-    if (!g.authenticated || !g.login) {
-      parts.push(h('div', { class: 'actions' },
-        h('button', { class: 'primary', onclick: startLogin }, 'Sign in with GitHub')));
-    }
-    parts.push(h('details', {},
-      h('summary', {}, 'Use a token instead (fine-grained, narrower)'),
-      h('form', { class: 'tokenrow', onsubmit: saveToken },
-        h('input', { id: 'tok', type: 'password', placeholder: 'github_pat_…', autocomplete: 'off', 'aria-label': 'GitHub token' }),
-        h('button', { type: 'submit' }, 'Save'))));
-  }
-  box.replaceChildren(...parts);
-}
-
-function renderFlow(flow) {
-  if (flow.status === 'starting') {
-    return h('div', { class: 'status' }, h('span', { class: 'muted grow' }, 'Starting…'),
-      h('button', { class: 'small ghost', onclick: cancelLogin }, 'Cancel'));
-  }
-  return h('div', { class: 'result', style: null },
-    h('ol', { class: 'steps' },
-      h('li', {}, 'Open ', h('a', { href: flow.url, target: '_blank', rel: 'noopener noreferrer' }, flow.url), '.'),
-      h('li', {}, 'Enter this code and authorize GitHub CLI:')),
-    h('div', { class: 'status' },
-      h('span', { class: 'code-big mono grow' }, flow.code),
-      h('button', { onclick: () => copy(flow.code) }, 'Copy')),
-    h('div', { class: 'status' },
-      h('span', { class: 'muted grow' }, 'Waiting for your authorization…'),
-      h('button', { class: 'small ghost', onclick: cancelLogin }, 'Cancel')));
-}
-
-async function startLogin() {
-  const d = await api('/api/github/login', {});
-  if (!d.ok) return toast(d.error || 'Failed');
-  pollLogin();
-}
-
-async function pollLogin() {
-  clearTimeout(ghPoll);
-  const flow = await api('/api/github/login');
-  if (flow.status === 'starting' || flow.status === 'waiting') {
-    renderGithub({ installed: true }, flow);
-    ghPoll = setTimeout(pollLogin, 2000);
-    return;
-  }
-  if (flow.status === 'done') toast('GitHub connected');
-  loadAll(flow);
-}
-
-async function cancelLogin() {
-  clearTimeout(ghPoll);
-  await api('/api/github/login/cancel', {});
-  loadAll();
-}
-
-async function saveToken(ev) {
-  ev.preventDefault();
-  const input = $('#tok');
-  const token = input.value.trim();
-  if (!token) return;
-  input.value = '';
-  const d = await api('/api/github/token', { token });
-  toast(d.ok ? 'Token saved' : (d.error || 'Token refused'));
-  loadAll();
-}
-
-async function logout() {
-  if (!confirm('Disconnect GitHub? The token will be revoked and the agents will lose access to private repositories.')) return;
-  const d = await api('/api/github/logout', {});
-  toast(d.ok ? 'GitHub disconnected' : (d.error || 'Failed'));
-  loadAll();
-}
-
 // --- SSH -------------------------------------------------------------------------
 
 function renderSsh(s) {
@@ -479,20 +371,18 @@ $('#agents-refresh').addEventListener('click', () => loadAgents(true));
 
 // --- load ------------------------------------------------------------------------
 
-async function loadAll(flow) {
+async function loadAll() {
   const s = await api('/api/state');
   if (!s.ok) {
     const err = h('div', { class: 'error' }, s.error || 'Console unavailable.');
-    for (const id of ['#devices', '#github', '#ssh', '#claude']) $(id).replaceChildren(err.cloneNode(true));
+    for (const id of ['#devices', '#git', '#ssh', '#claude']) $(id).replaceChildren(err.cloneNode(true));
     return;
   }
   $('#meta').textContent = [s.orcaVersion ? `Orca ${s.orcaVersion}` : null, s.user].filter(Boolean).join(' · ');
   if (s.pairingAddress) $('#t-desktop').textContent = `local network · ${s.pairingAddress}`;
   if (s.publicAddress) $('#t-browser').textContent = s.publicAddress.replace(/^https?:\/\//, '');
   renderDevices(s.devices);
-  const f = flow || s.githubLogin;
-  renderGithub(s.github, f);
-  if (f && (f.status === 'starting' || f.status === 'waiting')) ghPoll = setTimeout(pollLogin, 2000);
+  renderGit(s.git); // git.js
   renderSsh(s.ssh);
   renderClaude(s.claude);
 }

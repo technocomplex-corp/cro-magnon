@@ -13,7 +13,7 @@ factory ([images](#images)).
 | Part | Container | Port | Role |
 | --- | --- | --- | --- |
 | Runtime | `runtime` | 6768 | `orca-ide serve` and its web client: the desktop app, the browser and Orca Mobile pair to it; the agents run in it |
-| Console | `console` | 8093 | Pairing links, paired devices, the git SSH key, Claude Code's version, the [agents](#agents) installed in the home; checks the Cloudflare Access token of every request itself |
+| Console | `console` | 8093 | Pairing links, paired devices, [git accounts](#git-accounts) and the forge CLIs, the git SSH key, Claude Code's version, the [agents](#agents) installed in the home; checks the Cloudflare Access token of every request itself |
 | Preview | `preview` | 8094 | Caddy, in front of whatever an agent runs on port 8080 in the pod: a web app seen from a browser; it does not authenticate |
 
 The three containers share one pod, as they shared one host before: one network (a dev server on
@@ -89,7 +89,8 @@ for its own Claude Code, and the console runs the installers without it. The bac
 One volume, mounted at the image's home (`home.path`, `/srv/orca`, which the image's
 `/etc/passwd` names), holds everything Orca owns: the projects and their worktrees, Orca's state
 and chats, the agents' memory, the toolchains installed in `$HOME`, Claude Code's login
-(`~/.claude`), the gh login, and the git SSH identity (`~/.ssh`, generated at the first start).
+(`~/.claude`), the forge CLIs and their logins, the console's [git accounts](#git-accounts)
+(`~/.config/orca-git`), and the git SSH identity (`~/.ssh`, generated at the first start).
 Its size is the instance's (`persistence.size`, 50 GiB by default; `persistence.storageClass`).
 
 The pod runs as Orca's user (UID and GID 1000); the volume's group is set only when its root is not
@@ -134,7 +135,44 @@ extraEnv:
       secretKeyRef: {name: dev-claude, key: token}
 ```
 
-A GitHub token for `gh` goes the same way (`GH_TOKEN`), or through the console's sign-in.
+A GitHub token for `gh` goes the same way (`GH_TOKEN`), or through the console's
+[git accounts](#git-accounts), which keep several.
+
+### Git accounts
+
+The console's *Git accounts* page holds the accounts git and the forge CLIs use over HTTPS, on
+GitHub, GitLab, Gitea and Forgejo, bots included, and picks one per host, organization or
+repository ([design](orca-server-image.md#git-accounts)):
+
+- **Sign-in**: GitHub with a link and a code (`gh auth login`), GitLab with a link and a code
+  (`glab auth login --device`, GitLab 17.9 or later) or a token, Gitea and Forgejo with a token
+  pasted in the page. *Remove* signs the account out of its CLI and deletes its token.
+- **Tokens**: where their CLI keeps them (`~/.config/gh`, `~/.config/glab-cli`, plain files with
+  mode 0600: there is no keyring in the container); gh holds several accounts per host, glab one.
+  The tokens no CLI can give back next to another account of the same host (a second GitLab
+  account, Gitea and Forgejo, which tea cannot give back per account) are kept in
+  `~/.config/orca-git/tokens/`, mode 0600. A GitHub account added after another does not become
+  gh's active account: the agents' `gh` and Orca's pull request panel keep the first one.
+- **Rules** (`~/.config/orca-git/accounts.json`): a URL prefix (`https://github.com/`,
+  `https://github.com/acme-bots/`, `https://gitlab.example.com/team/repo`) names the account, and
+  optionally the commit author (`includeIf "hasconfig:remote.*.url:<prefix>/**"`). The longest
+  prefix wins, on a path boundary and without regard to case (the author's `includeIf` does
+  regard it: write the prefix as the remotes do). The console writes git's settings into
+  `~/.config/orca-git/gitconfig`, included from the end of `~/.gitconfig` (moved back there at
+  each change, so that it comes after what gh, glab or `git config --global` add): for each host
+  with a rule, the image's `orca-git-credential` is its only credential helper, with
+  `credential.useHttpPath`. A URL of that host no rule covers gets no credentials; a covered URL
+  whose token cannot be read stops git, rather than trying another account. A host without rules
+  keeps gh's or glab's own helper (set up at their sign-in), with their active account.
+- **Forge CLIs**: gh, glab and tea are installed into the home from the image's catalog
+  ([`forge-clis.json`](../images/orca/console/forge-clis.json)), pinned by version and SHA-256 per
+  architecture; a checksum mismatch installs nothing. gh and glab go to `~/.local/bin`, first in
+  the agents' `PATH`; tea goes to `~/.local/share/orca-git/bin/tea`, run by the image's `tea`
+  wrapper, which adds the factory forge's login (and falls back to the image's tea while it has
+  one).
+- **The factory's forge** is not on this page: its token stays in the secret store, given to git
+  for the forge's Service only (above), never written to disk. The console refuses its host, and
+  the helper never answers for it.
 
 **No other factory credential**: the pod mounts no Kubernetes token
 (`automountServiceAccountToken: false`). The agents keep what Orca has today: Dev's forge token, and

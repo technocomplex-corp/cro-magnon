@@ -9,7 +9,8 @@ running for this profile), so no Docker socket is involved.
 What it does, and nothing more:
   * create pairing links (desktop app on the LAN, browser client, Orca Mobile + QR);
   * list paired devices and revoke one;
-  * connect the GitHub CLI the agents use (device flow, or a token);
+  * git accounts on GitHub, GitLab, Gitea and Forgejo, the rules that pick one per
+    repository, and the forge CLIs (gitaccounts.py);
   * show the git SSH public key to authorise at the git host;
   * show which `claude` the agents actually run (the image's pinned one, or an override);
   * install, update and remove the coding agents in the home, on demand (agents.py).
@@ -28,8 +29,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -37,6 +36,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agents  # noqa: E402
 import cfaccess  # noqa: E402
+import gitaccounts  # noqa: E402
 from cfaccess import HEADER as ACCESS_HEADER, AccessDenied, Verifier  # noqa: E402
 
 ORCA_IDE = os.environ.get("ORCA_IDE", "/opt/orca/bin/orca-ide")
@@ -221,137 +221,6 @@ def revoke_device(device_id: str) -> dict:
     return {"ok": out["ok"], **({} if out["ok"] else {"error": out["error"]})}
 
 
-# --- GitHub CLI --------------------------------------------------------------
-
-def gh(*args: str, stdin: str | None = None, timeout: int = 30) -> subprocess.CompletedProcess:
-    return subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout,
-                          input=stdin if stdin is not None else "")
-
-
-def github_status() -> dict:
-    try:
-        proc = gh("auth", "status", "--hostname", "github.com", "--json", "hosts")
-        accounts = (json.loads(proc.stdout or "{}").get("hosts") or {}).get("github.com") or []
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
-        return {"installed": False, "error": str(exc)}
-    active = next((a for a in accounts if a.get("active")), accounts[0] if accounts else None)
-    if not active:
-        return {"installed": True, "authenticated": False}
-    return {
-        "installed": True,
-        "authenticated": active.get("state") == "success",
-        "state": active.get("state"),
-        "login": active.get("login"),
-        "scopes": active.get("scopes") or "",
-        "source": active.get("tokenSource"),
-        # A GH_TOKEN in the environment wins over anything stored: the console
-        # cannot change it, only the stack environment can.
-        "fromEnv": active.get("tokenSource") in ("GH_TOKEN", "GITHUB_TOKEN"),
-    }
-
-
-class DeviceFlow:
-    """`gh auth login --web` without a terminal: gh prints the one-time code and
-    polls GitHub until the code is approved or expires. No prompts to answer."""
-
-    CODE_RE = re.compile(r"\b([A-Z0-9]{4}-[A-Z0-9]{4})\b")
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.proc: subprocess.Popen | None = None
-        self.state = {"status": "idle"}
-
-    def snapshot(self) -> dict:
-        with self.lock:
-            return dict(self.state)
-
-    def start(self) -> dict:
-        with self.lock:
-            if self.proc and self.proc.poll() is None:
-                return dict(self.state)
-            env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}
-            env.update(NO_COLOR="1", BROWSER="true")
-            try:
-                self.proc = subprocess.Popen(
-                    ["gh", "auth", "login", "--hostname", "github.com", "--git-protocol", "https",
-                     "--skip-ssh-key", "--web", "--expiring"],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                    text=True, env=env)
-            except OSError as exc:
-                self.state = {"status": "error", "error": f"Cannot run gh: {exc}"}
-                return dict(self.state)
-            self.state = {"status": "starting", "startedAt": time.time()}
-            threading.Thread(target=self._watch, args=(self.proc,), daemon=True).start()
-            return dict(self.state)
-
-    def cancel(self) -> dict:
-        with self.lock:
-            if self.proc and self.proc.poll() is None:
-                self.proc.terminate()
-            self.state = {"status": "idle"}
-            return dict(self.state)
-
-    def _watch(self, proc: subprocess.Popen) -> None:
-        tail: list[str] = []
-        for line in proc.stdout:  # type: ignore[union-attr]
-            line = ANSI_RE.sub("", line).strip()
-            if not line:
-                continue
-            tail = (tail + [line])[-6:]
-            m = self.CODE_RE.search(line)
-            if m and "code" in line.lower():
-                with self.lock:
-                    if self.proc is proc:
-                        self.state = {"status": "waiting", "code": m.group(1),
-                                      "url": "https://github.com/login/device"}
-        code = proc.wait()
-        with self.lock:
-            if self.proc is not proc or self.state.get("status") == "idle":
-                return                                      # cancelled or superseded
-            if code == 0:
-                self.state = {"status": "done"}
-            else:
-                self.state = {"status": "error",
-                              "error": " ".join(tail[-3:]) or f"gh failed (code {code})"}
-        if code == 0:
-            try:
-                gh("auth", "setup-git")
-            except (OSError, subprocess.TimeoutExpired):
-                pass                                        # the login itself succeeded
-
-
-DEVICE_FLOW = DeviceFlow()
-
-
-def github_token(token: str) -> dict:
-    token = token.strip()
-    if not token or len(token) > 512 or any(c.isspace() for c in token):
-        return {"ok": False, "error": "Invalid token."}
-    try:
-        # --with-token reads stdin: the token never appears in argv (ps) or in a log.
-        env_proc = gh("auth", "login", "--hostname", "github.com", "--git-protocol", "https",
-                      "--with-token", stdin=token + "\n")
-        if env_proc.returncode != 0:
-            return {"ok": False, "error": (env_proc.stderr or env_proc.stdout).strip()[:300]}
-        gh("auth", "setup-git")
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"ok": False, "error": f"gh did not answer: {exc}"[:300]}
-    return {"ok": True}
-
-
-def github_logout() -> dict:
-    status = github_status()
-    if not status.get("login"):
-        return {"ok": True}
-    try:
-        proc = gh("auth", "logout", "--hostname", "github.com", "--user", status["login"])
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"ok": False, "error": f"gh did not answer: {exc}"[:300]}
-    if proc.returncode != 0:
-        return {"ok": False, "error": (proc.stderr or proc.stdout).strip()[:300]}
-    return {"ok": True}
-
-
 # --- SSH identity -------------------------------------------------------------
 
 def ssh_identity() -> dict:
@@ -454,7 +323,38 @@ SECURITY_HEADERS = {
 }
 ASSETS = {"/": ("index.html", "text/html; charset=utf-8"),
           "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+          "/git.js": ("git.js", "text/javascript; charset=utf-8"),
           "/app.css": ("app.css", "text/css; charset=utf-8")}
+
+
+def _s(body: dict, key: str) -> str:
+    return str(body.get(key, "") or "")
+
+
+# The Git accounts page's actions: POST path -> (action, what the log says).
+GIT_ACTIONS = {
+    "/api/git/login": (
+        lambda b: gitaccounts.DEVICE_FLOW.start(_s(b, "forge"), _s(b, "host"), bool(b.get("bot"))),
+        lambda b: f"git sign-in ({_s(b, 'forge')} {_s(b, 'host')})"),
+    "/api/git/login/cancel": (lambda b: gitaccounts.DEVICE_FLOW.cancel(),
+                              lambda b: "git sign-in cancelled"),
+    "/api/git/token": (
+        lambda b: {"account": gitaccounts.add_token(_s(b, "forge"), _s(b, "host"), _s(b, "token"),
+                                                    bool(b.get("bot")))},
+        lambda b: f"git token ({_s(b, 'forge')} {_s(b, 'host')})"),
+    "/api/git/account/remove": (lambda b: gitaccounts.remove_account(_s(b, "id")),
+                                lambda b: f"git account removed ({_s(b, 'id')})"),
+    "/api/git/rule": (
+        lambda b: gitaccounts.set_rule(_s(b, "prefix"), _s(b, "account"), _s(b, "authorName"),
+                                       _s(b, "authorEmail")),
+        lambda b: f"git rule {_s(b, 'prefix')} -> {_s(b, 'account')}"),
+    "/api/git/rule/remove": (lambda b: gitaccounts.remove_rule(_s(b, "prefix")),
+                             lambda b: f"git rule removed ({_s(b, 'prefix')})"),
+    "/api/git/cli/install": (lambda b: gitaccounts.install_cli(_s(b, "name")),
+                             lambda b: f"forge CLI install ({_s(b, 'name')})"),
+    "/api/git/cli/remove": (lambda b: gitaccounts.remove_cli(_s(b, "name")),
+                            lambda b: f"forge CLI removed ({_s(b, 'name')})"),
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -531,13 +431,12 @@ class Handler(BaseHTTPRequestHandler):
                 "pairingAddress": PAIRING_ADDRESS,
                 "publicAddress": PUBLIC_ADDRESS,
                 "devices": list_devices(),
-                "github": github_status(),
-                "githubLogin": DEVICE_FLOW.snapshot(),
+                "git": gitaccounts.state(),
                 "ssh": ssh_identity(),
                 "claude": claude_status(),
             })
-        if path == "/api/github/login":
-            return self._send(200, {"ok": True, **DEVICE_FLOW.snapshot()})
+        if path == "/api/git/login":
+            return self._send(200, {"ok": True, **gitaccounts.DEVICE_FLOW.snapshot()})
         if path == "/api/agents":
             return self._send(200, agents.status(refresh="refresh=1" in (urlsplit(self.path).query or "")))
         if path == "/api/agents/job":
@@ -564,23 +463,19 @@ class Handler(BaseHTTPRequestHandler):
             out = revoke_device(device_id)
             log(f"{who}: revoke {device_id} -> {'ok' if out['ok'] else out['error']}")
             return self._send(200, out)
-        if path == "/api/github/login":
-            if github_status().get("fromEnv"):
-                return self._send(200, {"ok": False, "error": "GitHub is managed by GH_TOKEN."})
-            log(f"{who}: GitHub device login")
-            return self._send(200, {"ok": True, **DEVICE_FLOW.start()})
-        if path == "/api/github/login/cancel":
-            return self._send(200, {"ok": True, **DEVICE_FLOW.cancel()})
-        if path == "/api/github/token":
-            if github_status().get("fromEnv"):
-                return self._send(200, {"ok": False, "error": "GitHub is managed by GH_TOKEN."})
-            out = github_token(str(body.get("token", "")))
-            log(f"{who}: GitHub token -> {'ok' if out['ok'] else 'refused'}")
-            return self._send(200, out)
-        if path == "/api/github/logout":
-            out = github_logout()
-            log(f"{who}: GitHub logout -> {'ok' if out['ok'] else out['error']}")
-            return self._send(200, out)
+        if path in GIT_ACTIONS:
+            action, describe = GIT_ACTIONS[path]
+            try:
+                out = action(body)
+            except gitaccounts.Refused as exc:
+                out = {"ok": False, "error": str(exc)}
+            except OSError as exc:
+                out = {"ok": False, "error": f"The home cannot be written: {exc}"[:300]}
+            except Exception as exc:  # noqa: BLE001 - a JSON answer rather than a dropped request
+                out = {"ok": False, "error": f"Failed: {type(exc).__name__}: {exc}"[:300]}
+            # What was asked and its result, never a token.
+            log(f"{who}: {describe(body)} -> {'ok' if out.get('ok', True) else out['error']}")
+            return self._send(200, {"ok": True, **out})
         if path == "/api/agents/run":
             # Logged by agents.JOBS: the action, each command it runs, and its result.
             return self._send(200, agents.JOBS.start(

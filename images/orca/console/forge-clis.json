@@ -1,0 +1,36 @@
+{
+  "gh": {
+    "label": "GitHub CLI",
+    "version": "2.108.0",
+    "url": "https://github.com/cli/cli/releases/download/v{version}/gh_{version}_linux_{arch}.tar.gz",
+    "member": "gh_{version}_linux_{arch}/bin/gh",
+    "sha256": {
+      "amd64": "09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e",
+      "arm64": "46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02"
+    },
+    "dest": "~/.local/bin/gh",
+    "image": "/usr/local/bin/gh"
+  },
+  "glab": {
+    "label": "GitLab CLI",
+    "version": "1.141.0",
+    "url": "https://gitlab.com/gitlab-org/cli/-/releases/v{version}/downloads/glab_{version}_linux_{arch}.tar.gz",
+    "member": "bin/glab",
+    "sha256": {
+      "amd64": "0147da1669cc0833533cc31d444294a9cac14577637eb181a327383c7a063893",
+      "arm64": "0ecd71faac5a744fbf0abd35224d2bda3a008f6211effd7190020c1f461d0e5e"
+    },
+    "dest": "~/.local/bin/glab"
+  },
+  "tea": {
+    "label": "Gitea and Forgejo CLI",
+    "version": "0.16.0",
+    "url": "https://dl.gitea.com/tea/{version}/tea-{version}-linux-{arch}",
+    "sha256": {
+      "amd64": "9c142c8a0b31485eea2387031c1c404f12b7141075eb4ffbd7ced49441590636",
+      "arm64": "0e14a036322eeb1fc55e266acafeb8490e523ed99f9232034ae74861e2339879"
+    },
+    "dest": "~/.local/share/orca-git/bin/tea",
+    "image": "/opt/tea/tea"
+  }
+}

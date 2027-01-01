@@ -1,15 +1,28 @@
 #!/bin/sh
-# tea (Forgejo / Gitea CLI) on the self-hosted forge, signed in as its account.
+# tea (Forgejo / Gitea CLI), signed in to the self-hosted forge as its account.
 #
-# Wraps the pinned binary (/opt/tea/tea): tea's environment login
-# (GITEA_INSTANCE_URL + GITEA_TOKEN) is built from the tmpfs that orca-forge-setup
-# fills at container start, so the token is never written to tea's config file.
-# tea matches it against the repository's remote, like any other login.
+# Runs the tea the console installed in the home (its Git accounts page, pinned by version and
+# SHA-256), or the image's pinned binary (/opt/tea/tea) while there is none. When the forge is
+# configured, tea's environment login (GITEA_INSTANCE_URL + GITEA_TOKEN) is built from the tmpfs
+# that orca-forge-setup fills at container start, so its token is never written to tea's config
+# file. tea then uses that login whatever the repository (tested with tea 0.16.0), so it is given
+# only outside a repository, or in one with a remote on the forge, and without --login: elsewhere
+# tea picks among the logins the console added.
+tea=""
+for candidate in "${HOME}/.local/share/orca-git/bin/tea" /opt/tea/tea; do
+  if [ -x "$candidate" ]; then tea="$candidate"; break; fi
+done
+if [ -z "$tea" ]; then
+  echo "tea: not installed. Install it from the console (Git accounts, Forge CLIs)." >&2
+  exit 127
+fi
+# tea falls back to GH_TOKEN when GITEA_TOKEN is empty: never send a GitHub token to a Gitea
+# server. And never skip TLS verification: tea runs only on a publicly trusted certificate.
+unset GH_TOKEN GITHUB_TOKEN GITEA_INSTANCE_INSECURE
 dir="${ORCA_FORGE_RUN_DIR:-/run/orca-forge}"
 if [ ! -r "${dir}/token" ] || [ ! -r "${dir}/url" ]; then
-  echo "tea: the forge is not configured in this container (no token in ${dir})." >&2
-  echo "     Set ORCA_FORGE_HOST and its credentials, then restart Orca." >&2
-  exit 1
+  # No forge in this container: the logins added from the console only.
+  exec "$tea" "$@"
 fi
 if [ "$(cat "${dir}/tls" 2>/dev/null)" = pinned ]; then
   echo "tea: the forge's certificate is not publicly trusted yet; it is pinned by key, which tea" >&2
@@ -19,10 +32,12 @@ if [ "$(cat "${dir}/tls" 2>/dev/null)" = pinned ]; then
   exit 1
 fi
 GITEA_INSTANCE_URL=$(cat "${dir}/url")
+case " $* " in *" --login "* | *" -l "* | *" --login="*) exec "$tea" "$@" ;; esac
+forge_host=$(printf '%s\n' "$GITEA_INSTANCE_URL" | sed -E 's#^[a-z]+://##; s#[:/].*##')
+if remotes=$(git remote -v 2>/dev/null) && [ -n "$remotes" ] \
+   && ! printf '%s\n' "$remotes" | grep -qF "$forge_host"; then
+  exec "$tea" "$@"
+fi
 GITEA_TOKEN=$(cat "${dir}/token")
 export GITEA_INSTANCE_URL GITEA_TOKEN
-# tea falls back to GH_TOKEN when GITEA_TOKEN is empty: never send a GitHub token
-# to the forge. And never skip TLS verification: tea runs only on a publicly
-# trusted certificate (system roots).
-unset GH_TOKEN GITHUB_TOKEN GITEA_INSTANCE_INSECURE
-exec /opt/tea/tea "$@"
+exec "$tea" "$@"
