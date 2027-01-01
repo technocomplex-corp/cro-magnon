@@ -38,7 +38,7 @@ content: documentation specific to one installation lives in the private infra r
 - [Design: a light Orca Server image](orca-server-image.md): Dev's image on Orca's server-only
   package, without the browser client; agents, git accounts and forge CLIs à la carte from the
   console, MCP servers in Orca's own settings (cro-magnon#145; **Decided**, validated by the
-  owner: Orca pinned by the image, the agents updated automatically), with what was tested.
+  owner: Orca pinned by the image, the agents updated on demand), with what was tested.
 - [Agent gateway](agent-gateway.md): `agent-gateway`, agentgateway in front of the factory's MCP
   servers: agents identified by their ServiceAccount token, every tool denied until an access rule
   allows it, every call logged; its version and how to bump it, how to turn it on.
