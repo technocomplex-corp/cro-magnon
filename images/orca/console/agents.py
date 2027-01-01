@@ -14,8 +14,8 @@ The other automatic updates are off by other means: the chart sets DISABLE_AUTOU
 Code) and OPENCODE_DISABLE_AUTOUPDATE (OpenCode); this module writes Gemini CLI's setting. Mistral
 Vibe's behaviour is not verified yet, and the page says so.
 
-Today's image sets DISABLE_UPDATES for its own Claude Code; it would also block `claude install`,
-which Claude Code's installer runs, so the installers run without it.
+DISABLE_UPDATES would also block `claude install`, which Claude Code's installer runs: the image
+does not set it (the AppImage image did), and the installers run without it whoever sets it.
 
 Stdlib only.
 """

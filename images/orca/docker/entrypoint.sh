@@ -3,25 +3,25 @@
 # Entrypoint of the Orca headless container.
 #
 #   * refuse a home directory Orca cannot use (it would crash later, obscurely);
+#   * keep the machine ID on the home (/etc/machine-id links to it), written once;
 #   * put agents installed under $HOME on PATH;
 #   * bootstrap git over SSH (known_hosts + a persistent identity);
 #   * translate ORCA_* variables into `orca-ide serve` arguments;
 #   * mirror the output into a log file the healthcheck reads;
-#   * exec the server (tini, from `init: true`, stays PID 1 and forwards signals).
+#   * exec the server, without --supervise: the container's restart policy (Kubernetes) restarts it.
 #
 # Reference: https://github.com/stablyai/orca/blob/main/docs/site/content/docs/remote-servers.mdx
 
 set -euo pipefail
 
-ORCA_APP_DIR="${ORCA_APP_DIR:-/opt/orca/app}"
-ORCA_LAUNCHER="${ORCA_APP_DIR}/AppRun"
+ORCA_SERVER_DIR="${ORCA_SERVER_DIR:-/opt/orca-server}"
+ORCA_LAUNCHER="${ORCA_SERVER_DIR}/bin/orca-ide"
 ORCA_LOG_FILE="${ORCA_LOG_FILE:-/tmp/orca-serve.log}"
 ORCA_PORT="${ORCA_PORT:-6768}"
 # Port published on the host; it goes into the advertised address.
 ORCA_HOST_PORT="${ORCA_HOST_PORT:-$ORCA_PORT}"
 ORCA_PAIRING_ADDRESS="${ORCA_PAIRING_ADDRESS:-127.0.0.1}"
 ORCA_JSON="${ORCA_JSON:-true}"
-ORCA_NO_SANDBOX="${ORCA_NO_SANDBOX:-true}"
 ORCA_GIT_SSH_HOSTS="${ORCA_GIT_SSH_HOSTS:-github.com}"
 
 log() { printf '[entrypoint] %s\n' "$*" >&2; }
@@ -32,8 +32,8 @@ uid="$(id -u)"; gid="$(id -g)"
 
 [ -x "$ORCA_LAUNCHER" ] || fail "Orca launcher not found or not executable: ${ORCA_LAUNCHER}"
 
-# An unusable home makes Orca die inside Electron with "Failed to get 'userData'
-# path" (exit 132), which names no permission. Stop here with the actual cause.
+# An unusable home makes Orca fail later with an error that names no permission. Stop here with
+# the actual cause.
 if [ -z "${HOME:-}" ] || [ ! -d "$HOME" ]; then fail "home directory '${HOME:-}' does not exist."; fi
 if [ ! -x "$HOME" ] || [ ! -w "$HOME" ]; then
   fail "'${HOME}' is owned by $(stat -c '%u:%g mode %a' "$HOME") and uid ${uid} cannot write it.
@@ -55,10 +55,34 @@ for dir in "${HOME}/.config" "${HOME}/orca/workspaces" "${HOME}/projects"; do
   fi
 done
 
+# --- machine ID ----------------------------------------------------------------
+# Orca Server seals the credentials it saves (integrations, MCP sign-ins) with a key mixed with
+# /etc/machine-id. The image links that file into the home (its /etc/passwd home, which the chart's
+# home.path must equal), so the ID follows the home, not the image: written once here, with a
+# random ID, when it is missing; the migration from the AppImage image copies the old one there
+# first (docs/dev.md#migration-to-the-orca-server-image).
+machine_id_file="$(readlink /etc/machine-id 2>/dev/null || true)"
+if [ -n "$machine_id_file" ]; then
+  if [ ! -s "$machine_id_file" ]; then
+    mkdir -p "$(dirname "$machine_id_file")" 2>/dev/null || true
+    if tr -d '-' </proc/sys/kernel/random/uuid >"${machine_id_file}.tmp" 2>/dev/null \
+       && mv "${machine_id_file}.tmp" "$machine_id_file"; then
+      log "machine ID: written to ${machine_id_file} (a new home)"
+    else
+      rm -f "${machine_id_file}.tmp" 2>/dev/null || true
+      log "WARNING: cannot write the machine ID to ${machine_id_file} (is the home at $(dirname "$(dirname "$machine_id_file")")?):"
+      log "         Orca's saved credentials will not open after a restart."
+    fi
+  fi
+  case "$(cat /etc/machine-id 2>/dev/null)" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]*) : ;;
+    *) log "WARNING: /etc/machine-id (${machine_id_file}) does not hold a machine ID." ;;
+  esac
+fi
+
 # --- PATH for agents installed under $HOME -----------------------------------
 # The image's PATH names the build-time home; agents installed later by hand
 # (~/.local/bin, bun, nvm) are only found if their bin directories are added.
-# orca-agent-path is shared with the console, which shows the resolved `claude`.
 PATH="$(/usr/local/bin/orca-agent-path)"
 export PATH
 
@@ -146,10 +170,9 @@ esac
 
 # --- command -------------------------------------------------------------------
 
-# Chromium switches must precede the `serve` subcommand.
-args=()
-[ "$ORCA_NO_SANDBOX" = "true" ] && args+=(--no-sandbox)
-args+=(serve --port "$ORCA_PORT" --pairing-address "$ORCA_PAIRING_ADDRESS")
+# No --supervise: Kubernetes restarts the container. Orca's own updates stay off by its
+# serverAutomaticUpdates setting (docs/dev.md#orcas-version), not by a flag.
+args=(serve --port "$ORCA_PORT" --pairing-address "$ORCA_PAIRING_ADDRESS")
 [ "$ORCA_JSON" = "true" ] && args+=(--json)
 if [ -n "${ORCA_EXTRA_ARGS:-}" ]; then
   # shellcheck disable=SC2206 # word-split on purpose: a list of flags
@@ -209,13 +232,14 @@ fi
 # the environment the runtime and every agent inherit.
 unset INFISICAL_CLIENT_ID INFISICAL_CLIENT_SECRET
 
-log "starting Orca $(cat /opt/orca/VERSION 2>/dev/null || echo '?')"
+log "starting Orca $(cat "${ORCA_SERVER_DIR}/PINNED_VERSION" 2>/dev/null || echo '?') (Orca Server)"
 log "  listen port     : ${ORCA_PORT} (published as ${ORCA_HOST_PORT})"
 log "  pairing address : ${ORCA_PAIRING_ADDRESS}"
 log "  extra args      : ${ORCA_EXTRA_ARGS:-none}"
-if [ "$ORCA_NO_SANDBOX" = "true" ]; then sandbox='disabled (the container is the boundary)'; else sandbox=enabled; fi
-log "  sandbox         : ${sandbox}"
-log "  Chromium logs D-Bus / keyring errors below: expected in a container, harmless."
+if [ -d "${HOME}/.config/orca/.orca-remote" ]; then
+  log "WARNING: ${HOME}/.config/orca/.orca-remote exists: Orca installed an update there, and may run"
+  log "         it instead of the image's version. Check the running version (docs/dev.md#orcas-version)."
+fi
 log "  Pair a client from the console, or run orca-pair in this container."
 
 exec "$ORCA_LAUNCHER" "${args[@]}"

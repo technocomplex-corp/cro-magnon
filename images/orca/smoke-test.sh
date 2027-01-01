@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # Smoke test of Dev's runtime image (images/orca), with Docker: the runtime starts as charts/dev
 # runs it (UID 1000, every capability dropped, no privilege escalation, a fresh home volume) and
-# its health check passes, Orca and Claude Code are the pinned versions with their updates
-# blocked, and the console, the same image with its own command, answers its health endpoint and
-# refuses a request without Cloudflare Access. Run by the dev-images workflow on pull requests,
-# and by scripts/ci/publish-image.sh before it pushes a release.
+# its health check passes; the version the running server reports is the pinned ORCA_VERSION; the
+# image holds no desktop library, no agent, no forge CLI and no update switch of the old image;
+# /etc/machine-id resolves to the home and keeps its ID from one container to the next; the
+# console, the same image with its own command, answers its health endpoint and refuses a request
+# without Cloudflare Access; `orca-dev` has the C toolchain, the light image has not. Prints the
+# image's size. Run by the dev-images workflow on pull requests, and by scripts/ci/publish-image.sh
+# before it pushes a release.
 #
-# Usage: images/orca/smoke-test.sh IMAGE
+# Usage: images/orca/smoke-test.sh IMAGE [TARGET]     # TARGET: orca (default) or orca-dev
 set -euo pipefail
 
-[ "$#" -eq 1 ] || { echo "usage: $0 IMAGE" >&2; exit 2; }
+[ "$#" -ge 1 ] && [ "$#" -le 2 ] || { echo "usage: $0 IMAGE [orca|orca-dev]" >&2; exit 2; }
 image=$1
+target=${2:-orca}
+case $target in orca | orca-dev) ;; *) echo "unknown target '$target'" >&2; exit 2 ;; esac
 dockerfile="$(cd "$(dirname "$0")" && pwd)/Dockerfile"
 name="orca-smoke-$$"
+home=/srv/orca
 fail() {
   echo "FAIL: $*" >&2
   docker logs "$name" 2>&1 | tail -40 >&2 || true
@@ -23,52 +29,87 @@ cleanup() {
   docker volume rm "$name-home" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
+in_runtime() { docker exec "$name" "$@"; }
 
-as_chart=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges --shm-size 1g)
+echo "==> The image: $image ($target), $(docker image inspect -f '{{.Size}}' "$image" \
+  | awk '{ printf "%.0f MB", $1 / 1000000 }') unpacked"
+
+as_chart=(--user 1000:1000 --cap-drop ALL --security-opt no-new-privileges)
 docker volume create "$name-home" >/dev/null
 # The volume's root to the pod's user, as the pod's fsGroup does (docs/dev.md#the-home).
-docker run --rm --user 0 --mount "type=volume,source=$name-home,target=/srv/orca" \
-  --entrypoint chown "$image" 1000:1000 /srv/orca
+docker run --rm --user 0 --mount "type=volume,source=$name-home,target=$home" \
+  --entrypoint chown "$image" 1000:1000 "$home"
 echo "==> The runtime starts and its health check passes"
 docker run --detach --name "$name" "${as_chart[@]}" \
-  --mount "type=volume,source=$name-home,target=/srv/orca" \
+  --mount "type=volume,source=$name-home,target=$home" \
   --env ORCA_PAIRING_ADDRESS=192.0.2.10 \
   "$image" >/dev/null
 healthy=''
 for _ in $(seq 90); do
   [ "$(docker inspect -f '{{.State.Running}}' "$name")" = true ] || fail "the runtime exited"
-  if docker exec "$name" /usr/local/bin/orca-healthcheck >/dev/null 2>&1; then healthy=1; break; fi
+  if in_runtime /usr/local/bin/orca-healthcheck >/dev/null 2>&1; then healthy=1; break; fi
   sleep 2
 done
 [ -n "$healthy" ] || fail "the runtime's health check did not pass within 180 seconds"
-docker exec "$name" /usr/local/bin/orca-healthcheck
+in_runtime /usr/local/bin/orca-healthcheck
+[ "$(in_runtime id -u)" = 1000 ] || fail "the runtime does not run as UID 1000"
 
-echo "==> The pinned versions, updates blocked"
-pinned() { sed -n "s/^ARG $1=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" "$dockerfile"; }
-orca_version=$(docker exec "$name" cat /opt/orca/VERSION)
-[ "$orca_version" = "$(pinned ORCA_VERSION)" ] || fail "Orca $orca_version, not the pinned $(pinned ORCA_VERSION)"
-claude_version=$(docker exec "$name" claude --version)
-[[ $claude_version == "$(pinned CLAUDE_CODE_VERSION)"* ]] || fail "Claude Code $claude_version, not the pinned $(pinned CLAUDE_CODE_VERSION)"
-[ "$(docker exec "$name" printenv DISABLE_UPDATES)" = 1 ] || fail "DISABLE_UPDATES is not 1"
-[ "$(docker exec "$name" printenv DISABLE_AUTOUPDATER)" = 1 ] || fail "DISABLE_AUTOUPDATER is not 1"
-[ "$(docker exec "$name" id -u)" = 1000 ] || fail "the runtime does not run as UID 1000"
-echo "    Orca $orca_version, Claude Code $claude_version"
+echo "==> The running server is the pinned Orca"
+pinned=$(sed -n 's/^ARG ORCA_VERSION="\{0,1\}v\([^"]*\)"\{0,1\}$/\1/p' "$dockerfile")
+[ -n "$pinned" ] || fail "no ORCA_VERSION in $dockerfile"
+# The version the running server reports (not `orca-ide --version`, the copy on the PATH).
+served=$(in_runtime orca-ide status --json | jq -r '.result.runtime.appVersion // empty') \
+  || fail "orca-ide status does not answer"
+[ "$served" = "$pinned" ] || fail "the running server is Orca '$served', not the pinned $pinned"
+[ "$(in_runtime orca-ide --version)" = "$pinned" ] || fail "orca-ide on the PATH is not the pinned $pinned"
+in_runtime test ! -e "$home/.config/orca/.orca-remote" || fail "Orca installed an update into the home"
+echo "    Orca $served, as pinned"
+
+echo "==> No desktop library, agent, forge CLI or old update switch in the image"
+libs=$(in_runtime sh -c 'ldconfig -p | grep -oE "lib(gtk-3|gdk-3|X11|xcb|nss3|gbm|asound|cups|atk-1|GL|EGL|drm)\.so[^ ]*" | sort -u' || true)
+[ -z "$libs" ] || fail "desktop libraries in the image: $(echo "$libs" | xargs)"
+for path in /usr/bin/Xvfb /usr/local/bin/claude /usr/local/bin/gh /opt/tea /opt/orca; do
+  in_runtime test ! -e "$path" || fail "$path is in the image"
+done
+env_vars=$(docker image inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$image")
+for var in DISABLE_UPDATES DISABLE_AUTOUPDATER LIBGL_ALWAYS_SOFTWARE ORCA_NO_SANDBOX; do
+  ! grep -q "^$var=" <<<"$env_vars" || fail "the image sets $var"
+done
+# The tea wrapper stays, for the tea the console installs into the home.
+in_runtime tea --version >/dev/null 2>&1 && fail "tea runs although the home has none"
+
+echo "==> The machine ID is on the home, and follows it"
+[ "$(in_runtime readlink -f /etc/machine-id)" = "$home/.config/orca-machine-id" ] \
+  || fail "/etc/machine-id resolves to $(in_runtime readlink -f /etc/machine-id), not the home"
+machine_id=$(in_runtime cat /etc/machine-id)
+[[ $machine_id =~ ^[0-9a-f]{32}$ ]] || fail "the machine ID is not 32 hexadecimal digits: '$machine_id'"
+
+echo "==> The toolchain: $target"
+if [ "$target" = orca-dev ]; then
+  in_runtime sh -c 'printf "int main(void){return 0;}\n" | cc -x c -o /tmp/smoke - -lz && /tmp/smoke' \
+    || fail "orca-dev cannot compile and link C with zlib"
+else
+  in_runtime sh -c 'command -v cc' >/dev/null && fail "the light image has a C compiler"
+fi
 
 echo "==> The console: its health endpoint, and no access without Cloudflare Access"
 docker run --detach --name "$name-console" "${as_chart[@]}" --network "container:$name" \
-  --mount "type=volume,source=$name-home,target=/srv/orca" \
+  --mount "type=volume,source=$name-home,target=$home" \
   --env ORCA_PAIRING_ADDRESS=192.0.2.10 --env ORCA_CONSOLE_PORT=8093 \
   --env CF_ACCESS_TEAM_DOMAIN=https://example-team.cloudflareaccess.com \
   --env CF_ACCESS_AUD=smoke-test-placeholder \
   --entrypoint python3 "$image" /opt/orca-console/app.py >/dev/null
 answered=''
 for _ in $(seq 30); do
-  if docker exec "$name" curl -fsS -o /dev/null http://127.0.0.1:8093/healthz 2>/dev/null; then answered=1; break; fi
+  if in_runtime curl -fsS -o /dev/null http://127.0.0.1:8093/healthz 2>/dev/null; then answered=1; break; fi
   sleep 1
 done
 [ -n "$answered" ] || { docker logs "$name-console" 2>&1 | tail -20 >&2; fail "the console's /healthz does not answer"; }
 # Configured with a placeholder Access application: a request without a token is refused before
 # any key is fetched.
-status=$(docker exec "$name" curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8093/)
+status=$(in_runtime curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8093/)
 [ "$status" = 401 ] || fail "the console answers $status without a Cloudflare Access token, expected 401"
-echo "OK: $image"
+# Another container on the same home reads the same machine ID.
+[ "$(docker exec "$name-console" cat /etc/machine-id)" = "$machine_id" ] \
+  || fail "another container on the same home has another machine ID"
+echo "OK: $image ($target)"

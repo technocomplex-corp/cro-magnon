@@ -34,15 +34,6 @@ registry); a digest pins it by content too. The console falls back to the runtim
 {{- end }}
 {{- end -}}
 
-{{- /* The public address of the browser client. */ -}}
-{{- define "dev.publicAddress" -}}
-{{- if .Values.runtime.publicAddress }}
-{{- .Values.runtime.publicAddress }}
-{{- else if and .Values.ingress.enabled .Values.ingress.hosts.runtime }}
-{{- printf "https://%s" .Values.ingress.hosts.runtime }}
-{{- end }}
-{{- end -}}
-
 {{- /* The port the native clients dial, appended to a pairing address without one. */ -}}
 {{- /* A NodePort is reached on its node port, from outside the cluster. */ -}}
 {{- define "dev.pairingPort" -}}
@@ -102,8 +93,6 @@ with one as is, so the port is never added twice.
   value: {{ include "dev.pairingPort" . | quote }}
 - name: ORCA_PAIRING_ADDRESS
   value: {{ include "dev.pairingAddress" . | quote }}
-- name: ORCA_PUBLIC_ADDRESS
-  value: {{ include "dev.publicAddress" . | quote }}
 {{- if .Values.forge.enabled }}
 {{- $url := trimSuffix "/" (required "forge.url is required with forge.enabled" .Values.forge.url) }}
 # Orca's forge integration (Gitea and Forgejo), through the forge's Service.
@@ -163,3 +152,20 @@ would also block `claude install`, which Claude Code's installer runs.
 - name: OPENCODE_DISABLE_AUTOUPDATE
   value: "1"
 {{- end }}
+
+{{- /*
+Values of the AppImage image's chart, gone with the Orca Server image (docs/dev.md#migration-to-the-orca-server-image):
+refused rather than silently ignored, so that the instance's values drop them with the runtime's
+Ingress, its DNS record and its Access application.
+*/ -}}
+{{- define "dev.removedValues" -}}
+{{- if (.Values.ingress.hosts | default dict).runtime }}
+{{- fail "ingress.hosts.runtime: the runtime has no Ingress any more (Orca Server has no browser client); remove it, with its DNS record and Access application (docs/dev.md#migration-to-the-orca-server-image)" }}
+{{- end }}
+{{- if .Values.runtime.publicAddress }}
+{{- fail "runtime.publicAddress: there is no browser client any more (Orca Server has none); remove it (docs/dev.md#migration-to-the-orca-server-image)" }}
+{{- end }}
+{{- if hasKey .Values "shmSize" }}
+{{- fail "shmSize: Orca Server runs no Chromium; remove it (docs/dev.md#migration-to-the-orca-server-image)" }}
+{{- end }}
+{{- end -}}

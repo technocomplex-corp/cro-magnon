@@ -19,7 +19,9 @@
 #     organization's, whatever the host: the cluster pulls it as <forge domain>/<org>/<name>.
 #
 # Usage: scripts/ci/publish-image.sh DIR [TAG]
-#   DIR   a directory of images/ with a Dockerfile; the image is named after it
+#   DIR   a directory of images/ with a Dockerfile; the image is named after it (the Dockerfile's
+#         default target). DIR/TARGETS, when it exists, names more targets of the same Dockerfile,
+#         one per line, each published as an image of that name (images/orca: orca-dev)
 #   TAG   the tag to publish (default: the content of DIR/VERSION)
 #
 # Environment:
@@ -32,7 +34,7 @@
 #   OIDC_URL                 optional: where to ask for the ID token instead of FORGE_URL (tests)
 #
 # A tag already in the registry is never pushed again (a published version is never rebuilt): it
-# is reported and left as it is.
+# is reported and left as it is. Each image passes DIR/smoke-test.sh IMAGE [TARGET] before its push.
 set -euo pipefail
 
 fail() {
@@ -87,8 +89,15 @@ case $ACTIONS_ID_TOKEN_REQUEST_URL in
   *) fail "ACTIONS_ID_TOKEN_REQUEST_URL has no /api/actions/ path" ;;
 esac
 id_token_url=$oidc/$token_path
-repository=$owner/$name
-image=$registry/$repository:$tag
+# The images: the default target, named after DIR, then each target of DIR/TARGETS.
+images=("$name:")
+if [ -f "$dir/TARGETS" ]; then
+  while read -r target _; do
+    case $target in '' | '#'*) continue ;; esac
+    [[ $target =~ ^[a-z0-9][a-z0-9._-]*$ ]] || fail "$dir/TARGETS: '$target' is not an image name"
+    images+=("$target:$target")
+  done <"$dir/TARGETS"
+fi
 
 work=$(mktemp -d)
 export DOCKER_CONFIG=$work/docker
@@ -137,25 +146,33 @@ login
 
 # Built only when the registry says the tag does not exist (404): any other answer (the registry
 # down, a refused token) stops here, rather than push again over a version that may be published.
-bearer=$(header Authorization "Bearer $registry_token")
-code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -I -H "@$bearer" \
-  -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-  "$forge/v2/$repository/manifests/$tag") || fail "cannot reach the forge's registry at $forge"
-case $code in
-  200)
-    echo "$repository:$tag is already published: a published version is never rebuilt."
-    exit 0 ;;
-  404) ;;
-  *) fail "cannot tell whether $repository:$tag is published: the registry answered HTTP $code" ;;
-esac
-echo "==> Build $repository:$tag"
-docker build --file "$dir/Dockerfile" --tag "$image" .
-if [ -x "$dir/smoke-test.sh" ]; then
-  echo "==> Smoke test of $repository:$tag"
-  "$dir/smoke-test.sh" "$image"
-fi
-echo "==> Push $repository:$tag (to the forge's registry, at $registry in the cluster)"
-login
-docker push "$image"
-docker rmi "$image" >/dev/null 2>&1 || true
-echo "Published $repository:$tag"
+publish() { # NAME TARGET (empty: the Dockerfile's default)
+  local name=$1 target=$2 repository image bearer code
+  repository=$owner/$name
+  image=$registry/$repository:$tag
+  bearer=$(header Authorization "Bearer $registry_token")
+  code=$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' -I -H "@$bearer" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+    "$forge/v2/$repository/manifests/$tag") || fail "cannot reach the forge's registry at $forge"
+  case $code in
+    200)
+      echo "$repository:$tag is already published: a published version is never rebuilt."
+      return 0 ;;
+    404) ;;
+    *) fail "cannot tell whether $repository:$tag is published: the registry answered HTTP $code" ;;
+  esac
+  echo "==> Build $repository:$tag${target:+ (target $target)}"
+  docker build --file "$dir/Dockerfile" ${target:+--target "$target"} --tag "$image" .
+  if [ -x "$dir/smoke-test.sh" ]; then
+    echo "==> Smoke test of $repository:$tag"
+    "$dir/smoke-test.sh" "$image" ${target:+"$target"}
+  fi
+  echo "==> Push $repository:$tag (to the forge's registry, at $registry in the cluster)"
+  login
+  docker push "$image"
+  docker rmi "$image" >/dev/null 2>&1 || true
+  echo "Published $repository:$tag"
+}
+for entry in "${images[@]}"; do
+  publish "${entry%%:*}" "${entry#*:}"
+done

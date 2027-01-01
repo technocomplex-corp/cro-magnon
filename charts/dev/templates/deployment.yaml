@@ -2,6 +2,7 @@
 One pod: the Orca runtime, its console and its preview proxy share its network and its home volume,
 as the three containers of a single host did. Pod Security `restricted` (docs/dev.md#pod-security).
 */ -}}
+{{- include "dev.removedValues" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -54,10 +55,6 @@ spec:
             {{- include "dev.commonEnv" . | nindent 12 }}
             - name: ORCA_JSON
               value: "true"
-            # No user namespaces in a pod at Pod Security `restricted`: Chromium's sandbox is off,
-            # and the pod is the boundary.
-            - name: ORCA_NO_SANDBOX
-              value: "true"
             - name: ORCA_EXTRA_ARGS
               value: {{ .Values.runtime.extraArgs | quote }}
             {{- include "dev.agentsEnv" . | nindent 12 }}
@@ -92,8 +89,6 @@ spec:
           volumeMounts:
             - name: home
               mountPath: {{ .Values.home.path }}
-            - name: shm
-              mountPath: /dev/shm
             - name: backup-script
               mountPath: /etc/dev-backup
               readOnly: true
@@ -202,10 +197,6 @@ spec:
         - name: home
           persistentVolumeClaim:
             claimName: {{ .Values.persistence.claimName }}
-        - name: shm
-          emptyDir:
-            medium: Memory
-            sizeLimit: {{ .Values.shmSize }}
         - name: backup-script
           configMap:
             name: {{ .Release.Name }}-backup-script

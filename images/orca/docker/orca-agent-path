@@ -2,10 +2,7 @@
 # Print the PATH the agents run with: $PATH, with the bin directories of agents
 # installed under $HOME by hand (~/.local/bin, bun, cargo, nvm) put in front of it.
 #
-# The single source of truth for that PATH. The entrypoint uses it for the
-# runtime (whose agents inherit it), and the console uses it to show which
-# `claude` the agents resolve: the console runs python3 directly, so it never
-# goes through the entrypoint.
+# The entrypoint uses it for the runtime, whose agents inherit it.
 #
 # Only directories that exist count. The runtime computes this once, at start,
 # so a directory created later reaches the agents after a restart.

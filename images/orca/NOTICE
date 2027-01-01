@@ -6,10 +6,11 @@ Orca
 Orca — the Agent Development Environment (ADE).
   https://github.com/stablyai/orca        (MIT)
   Copyright (c) 2026 Lovecast Inc.
-The image downloads the upstream Orca AppImage (pinned by ORCA_VERSION) and
-installs Orca's own MIT license text at /usr/share/licenses/orca/LICENSE.
-Electron's and Chromium's license files travel inside Orca's bundle under
-/opt/orca/app.
+The image downloads the upstream Orca Server package (pinned by ORCA_VERSION
+and its SHA-256), which carries Orca's MIT license text (/opt/orca-server/LICENSE)
+and the license of the Node.js runtime it bundles
+(/opt/orca-server/runtimes/NODE-LICENSE); both are linked from
+/usr/share/licenses/orca/.
 
 Packaging recipe
 ----------------
@@ -73,8 +74,8 @@ license:
 
 Layout inside the image
 -----------------------
-  /opt/orca/app                      extracted Orca AppImage contents
-  /opt/orca/bin/orca-ide             stable CLI entry point
+  /opt/orca-server                   the Orca Server package
+  /opt/orca-server/bin/orca-ide      its CLI entry point (on the PATH)
   /opt/orca-console                  operator console
-  /usr/share/licenses/orca/LICENSE   Orca's MIT notice (fetched at build time)
+  /usr/share/licenses/orca/          Orca's MIT notice and Node's license (links)
   /usr/share/licenses/orca-headless/ this NOTICE

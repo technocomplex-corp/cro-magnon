@@ -1,4 +1,5 @@
-# The runtime, the console and the preview, for the Ingresses.
+# The runtime, the console and the preview, inside the cluster (the Ingresses of the console and
+# the preview).
 apiVersion: v1
 kind: Service
 metadata:
