@@ -56,6 +56,33 @@ registry); a digest pins it by content too. The console falls back to the runtim
 {{- end }}
 {{- end -}}
 
+{{- /*
+The address the native clients dial, computed once for the runtime and the console (the console
+passes it as is to `orca-ide pair --address`, which otherwise writes the runtime's own port into
+the link): the pairing port is added only to an address without one that is not a URL, and an IPv6
+address gets its brackets. The image's entrypoint keeps the same rule, with ORCA_HOST_PORT, for the
+image run on its own; it leaves an address with a port as is, so the port is never added twice.
+*/ -}}
+{{- define "dev.pairingAddress" -}}
+{{- $address := required "runtime.pairingAddress is required: the address the native clients dial (docs/dev.md#access)" (.Values.runtime.pairingAddress | default "" | toString | trim) }}
+{{- $port := include "dev.pairingPort" . }}
+{{- if contains "://" $address }}
+{{- $address }}
+{{- else if regexMatch "^\\[[^]]+\\]:[0-9]+$" $address }}
+{{- $address }}
+{{- else if regexMatch "^\\[[^]]+\\]$" $address }}
+{{- printf "%s:%s" $address $port }}
+{{- else if gt (len (splitList ":" $address)) 2 }}
+{{- printf "[%s]:%s" $address $port }}
+{{- else if regexMatch "^[^:]+:[0-9]+$" $address }}
+{{- $address }}
+{{- else if not (contains ":" $address) }}
+{{- printf "%s:%s" $address $port }}
+{{- else }}
+{{- fail (printf "runtime.pairingAddress '%s': a host, host:port, [IPv6]:port or a URL (docs/dev.md#access)" $address) }}
+{{- end }}
+{{- end -}}
+
 {{- /* The environment the runtime and the console share. */ -}}
 {{- define "dev.commonEnv" -}}
 - name: HOME
@@ -65,7 +92,7 @@ registry); a digest pins it by content too. The console falls back to the runtim
 - name: ORCA_HOST_PORT
   value: {{ include "dev.pairingPort" . | quote }}
 - name: ORCA_PAIRING_ADDRESS
-  value: {{ required "runtime.pairingAddress is required: the address the native clients dial (docs/dev.md#access)" .Values.runtime.pairingAddress | quote }}
+  value: {{ include "dev.pairingAddress" . | quote }}
 - name: ORCA_PUBLIC_ADDRESS
   value: {{ include "dev.publicAddress" . | quote }}
 {{- if .Values.forge.enabled }}

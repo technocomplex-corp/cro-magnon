@@ -43,8 +43,9 @@ persistence:
 # The Orca runtime: its port, and the address the native clients (desktop app, Orca Mobile) dial.
 runtime:
   port: 6768
-  # The address the native clients reach the runtime at (a LAN or VPN address or name, with the
-  # port of the pairing Service below when it is not the runtime's): written into pairing links.
+  # The address the native clients reach the runtime at (a LAN or VPN address or name), written
+  # into pairing links. Without a port (and not a URL), the pairing Service's port is added (the
+  # node port of a NodePort); with one, it is kept. An IPv6 address gets its brackets.
   # Required: the instance's.
   pairingAddress: ""
   # The public https:// address of the browser client, for browser pairing links (a page served

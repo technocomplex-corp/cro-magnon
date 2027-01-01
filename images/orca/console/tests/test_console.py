@@ -19,6 +19,7 @@ import time
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -412,6 +413,16 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(last, ["pair", "--address", "192.0.2.10", "--mobile", "--rotate"])
         d = json.loads(self.req("POST", "/api/pair", {"target": "nope"})[2])
         self.assertFalse(d["ok"])
+
+    def test_pair_address_passed_as_is(self):
+        # The chart adds the pairing Service's port; the console adds nothing.
+        for address in ("192.0.2.10:30768", "[2001:db8::10]:30768", "ws://192.0.2.10:30768"):
+            with self.subTest(address), mock.patch.object(self.app, "PAIRING_ADDRESS", address):
+                for target in ("desktop", "mobile"):
+                    d = json.loads(self.req("POST", "/api/pair", {"target": target})[2])
+                    self.assertTrue(d["ok"])
+                    last = json.loads(self.log.read_text().splitlines()[-1])
+                    self.assertEqual(last[:3], ["pair", "--address", address])
 
     def test_revoke(self):
         d = json.loads(self.req("POST", "/api/devices/revoke", {"deviceId": "--rotate"})[2])

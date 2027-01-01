@@ -8,7 +8,8 @@
 #      (kubeconform, the API server's pod rules); the values an instance must give are refused when
 #      missing (images, pairing address) or unpinned (latest); the main values: the console's
 #      image, the parts turned off, one Ingress per host set, the public address, the pairing
-#      Service and its port, the forge's Service, resources, the home kept;
+#      Service and its port, the pairing address (its port added once, for the runtime and the
+#      console alike), the forge's Service, resources, the home kept;
 #   3. Pod Security `restricted` on every render (Kyverno CLI), and the policy refuses a pod that
 #      breaks it;
 #   4. the Secrets: the ExternalSecrets of values/dev/external-secrets.yaml give the Secrets and keys
@@ -91,6 +92,7 @@ refused "an image tagged latest" "${instance[@]}" --set images.runtime.tag=lates
 refused "without a pairing address" "${instance[@]}" --set runtime.pairingAddress=
 refused "a NodePort pairing Service without its node port" "${instance[@]}" --set pairingService.enabled=true \
   --set pairingService.type=NodePort
+refused "a pairing address with a port that is not a number" "${instance[@]}" --set runtime.pairingAddress=orca.example.com:x
 render default.yaml "${instance[@]}"
 render backup.yaml "${instance[@]}" --values "$root/values/dev/backup.yaml" --set 'homeBackup.excludes[0]=./.cache' \
   --set 'homeBackup.excludes[1]=node_modules' --set 'homeBackup.excludes[2]=./scratch'
@@ -160,8 +162,8 @@ done
 # Addresses: the browser client's from its host; the native clients' port is the pairing Service's.
 [[ "$(env_of runtime ORCA_PUBLIC_ADDRESS full.yaml)" == https://orca.example.com \
   && "$(env_of runtime ORCA_PUBLIC_ADDRESS default.yaml)" == "" ]] || fail "the public address"
-[[ "$(env_of runtime ORCA_PAIRING_ADDRESS default.yaml)" == orca.example.com \
-  && "$(env_of console ORCA_PAIRING_ADDRESS default.yaml)" == orca.example.com ]] || fail "the pairing address"
+[[ "$(env_of runtime ORCA_PAIRING_ADDRESS default.yaml)" == orca.example.com:6768 \
+  && "$(env_of console ORCA_PAIRING_ADDRESS default.yaml)" == orca.example.com:6768 ]] || fail "the pairing address"
 [[ "$(env_of runtime ORCA_HOST_PORT default.yaml)" == 6768 && "$(env_of runtime ORCA_HOST_PORT full.yaml)" == 16768 ]] \
   || fail "the pairing port must be the pairing Service's"
 pairing="$(yq -N 'select(.kind == "Service" and .metadata.name == "dev-pairing")' "$out/full.yaml")"
@@ -172,6 +174,22 @@ pairing="$(yq -N 'select(.kind == "Service" and .metadata.name == "dev-pairing")
 [[ "$(env_of runtime ORCA_HOST_PORT nodeport.yaml)" == 30768 \
   && "$(yq 'select(.metadata.name == "dev-pairing") | .spec.ports[0].nodePort' "$out/nodeport.yaml")" == 30768 ]] \
   || fail "the pairing port of a NodePort Service must be its node port"
+# The pairing address the native clients dial: the runtime and the console get the same, the node
+# port added once, only to an address without a port that is not a URL; an IPv6 address bracketed.
+for case in "orca.example.com orca.example.com:30768" "orca.example.com:30768 orca.example.com:30768" \
+  "orca.example.com:40000 orca.example.com:40000" "ws://orca.example.com:30768 ws://orca.example.com:30768" \
+  "2001:db8::10 [2001:db8::10]:30768" "[2001:db8::10] [2001:db8::10]:30768" \
+  "[2001:db8::10]:30768 [2001:db8::10]:30768"; do
+  given="${case% *}" want="${case#* }"
+  render pairing.yaml "${instance[@]}" --set pairingService.enabled=true --set pairingService.type=NodePort \
+    --set pairingService.nodePort=30768 --set-string "runtime.pairingAddress=$given"
+  for c in runtime console; do
+    [[ "$(env_of $c ORCA_PAIRING_ADDRESS pairing.yaml)" == "$want" ]] \
+      || fail "the $c's pairing address for $given: $(env_of $c ORCA_PAIRING_ADDRESS pairing.yaml), not $want"
+  done
+done
+[[ "$(env_of console ORCA_PAIRING_ADDRESS nodeport.yaml)" == orca.example.com:30768 ]] \
+  || fail "the console's pairing address does not carry the node port"
 # The console reads its Access settings at its start only: the pod waits for them.
 [[ "$(container console '.env[] | select(.valueFrom.secretKeyRef) | .valueFrom.secretKeyRef.optional // false' default.yaml | sort -u | xargs)" == false ]] \
   || fail "the console starts without its Cloudflare Access settings"
