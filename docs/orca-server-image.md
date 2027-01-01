@@ -2,7 +2,9 @@
 
 Design for cro-magnon#145 (the design only: the implementation issues are cut once the owner has reviewed it). It changes the
 `dev` component's image ([`images/orca`](../images/orca/)) and its console, described today in
-[Dev in the cluster](dev.md). Every choice below is **Proposed** until the owner decides.
+[Dev in the cluster](dev.md). One choice is **Decided** by the owner (2027-01-01): the image pins
+Orca's version and Orca's auto-updater does not move it ([Orca's own updates](#orcas-own-updates)).
+Every other choice is **Proposed** until the owner decides.
 
 Checked on 2027-01-01 against Orca **v1.4.329** (released 2026-12-31), by running its official Orca
 Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's documentation
@@ -17,13 +19,17 @@ Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's doc
    console and a few system packages, and drops the AppImage, the desktop libraries, Xvfb, Claude
    Code, gh and tea. About **0.45 GB** instead of about **2 GB**. A second image built from the same
    Dockerfile adds the C toolchain for the factory's Dev, which builds code.
+   **Orca's version is the image's** (**Decided**, owner, 2027-01-01): the server's own updates
+   are turned off, and an Orca upgrade is a new image.
 2. **No browser client**: the runtime's public Ingress goes away. The desktop app and Orca Mobile
    pair on the LAN or VPN, as the owner already does. The preview stays.
 3. **Agents**: none in the image. Orca's desktop app already installs Claude Code, Codex and
    OpenCode on the server (it runs each one's official installer in a terminal there), signs in
-   Claude Code and Codex from the desktop, and keeps Claude Code and Codex up to date. The console
-   adds what Orca does not do: Gemini CLI (it needs Node.js), Mistral Vibe (Orca has no installer
-   for it), a list of versions, and removal. Everything lands in the home volume.
+   Claude Code and Codex from the desktop, and can keep Claude Code and Codex up to date. The
+   console adds what Orca does not do: Gemini CLI (it needs Node.js), Mistral Vibe (Orca has no
+   installer for it), a list of versions, and removal. Everything lands in the home volume.
+   **Question for the owner**: pin Claude Code and Codex too (their automatic updates can all be
+   turned off), or let them update themselves ([versions and updates](#versions-and-updates)).
 4. **Git accounts**: the forges' own CLIs sign in (gh and glab with a link and a code; Gitea and
    Forgejo with a token), and one small credential helper from the image picks the account per
    repository from rules the console writes (host, organization or repository prefix). Git
@@ -39,7 +45,10 @@ Server tarball ([how it was tested](#how-it-was-tested)), and against Orca's doc
   of cro-magnon#144 goes away with the browser client).
 - Pairing links from the console work the first time (today they carry the wrong port).
 - The first time, install the agents you want: from the desktop app (*Set up* on an agent) or from
-  the console; sign them in from the desktop app. They then update themselves.
+  the console; sign them in from the desktop app.
+- Orca on the server changes version only with a new image. The desktop app keeps updating itself;
+  when it says the server needs an update, the upgrade is the image's
+  ([Orca's own updates](#orcas-own-updates)).
 - Git accounts (GitHub, GitLab, Gitea or Forgejo, bots included) are added and removed from the
   console, with a link and a code where the forge allows it.
 - MCP servers are added once in the desktop app, with the server selected, and every agent there
@@ -126,18 +135,48 @@ estimate, the smoke test prints the real size.
 
 ### Orca's own updates
 
-A supervised Orca Server (`--supervise`) updates itself: it downloads a new release into
-`.orca-remote/` in its data directory, on the home volume, and restarts on it, regardless of the
-image's version. Tested: v1.4.327 run with `--supervise` reports automatic updates as available;
-run without it, it reports `manual-service-update-required`. (v1.4.329, the latest release, run
-without it, reported them as available too, with nothing newer to install, so the flag alone is
-not a guarantee.)
+**Decided** (owner, 2027-01-01): the image pins Orca's version (version and SHA-256, as today), and
+Orca's auto-updater does not move it. An Orca upgrade is a new image.
 
-**Recommendation**: keep the image the only way Orca changes version, as today. Run
-`orca-ide serve` without `--supervise` (Kubernetes restarts the container), and turn **Update
-automatically** off for the server once, in the desktop app (*Settings → General → Updates*, with
-the server selected). A newer image then always wins: Orca boots a base install newer than its
-`.orca-remote/` copy.
+**What Orca Server does by default**: it updates itself. It downloads a new release into
+`.orca-remote/` in its data directory (on the home volume) and restarts on it once nothing runs
+there, whatever the image's version. Its documentation ties this to `--supervise`, but on v1.4.329
+the plain `orca-ide serve` reports the same: `installMode: supervised-headless-serve`,
+`automatic: true` (tested). Leaving out `--supervise` is therefore not enough.
+
+**The supported switch**: a setting of the server, `serverAutomaticUpdates`, which the desktop app
+shows as **Update <server> automatically** (*Settings → General → Updates*, with the server
+selected; Orca Mobile has it in *Edit computer*). Off, the server stops installing updates by itself
+(its update schedule installs only while the setting is on). Tested on v1.4.329: it is on by
+default, set off it is saved in the server's profile on the home volume, and it is still off after
+the server restarts. There is no command-line flag or environment variable for it, and Orca's
+managed policy (`/etc/orca/managed-policy.json`) has no update key.
+
+**The design, then**:
+
+- `orca-ide serve` without `--supervise` (Kubernetes restarts the container), as today.
+- *Update <server> automatically* off, once, from the desktop app; it stays off across restarts and
+  new images (it lives in the home). The migration and the restore check it.
+- An Orca upgrade goes through the existing flow: `images/orca/bump.sh orca` in a pull request, the
+  next factory release publishes the image, the instance moves to its tag.
+- What the setting does not block: a person choosing **Update** for the server by hand in the
+  desktop app or in Orca Mobile (in their *Updates*). Don't: such an update lives in `.orca-remote/`
+  and stays ahead of the image until an image with a newer Orca replaces it (Orca boots a base
+  install strictly newer than its `.orca-remote/` copy, and ignores an equal or older one).
+
+**The desktop app and the server at different versions**: the desktop app updates itself (its own
+*Settings → General → Updates*, *Install* by default), so it is usually newer than the pinned
+server. They speak a versioned protocol: within what the server supports, everything works; a
+feature the server is too old for says so where it is used ("Update Orca on <server> to …"), and
+when the gap is too wide the server's row in *Settings → Remote hosts* reports an incompatible
+protocol version and the desktop cannot use it. Orca documents no supported gap. The desktop app
+also lists the server's update in its updates pill: ignore it.
+
+**How the owner upgrades both**: keep the desktop app on automatic updates; bump the image when the
+desktop starts asking for a newer server, or on a regular rhythm (for example with each factory
+release), so the gap stays small. If the server is ever reported incompatible: bump the image first
+(`bump.sh orca` to the desktop's version), then reconnect. For a long freeze, set the desktop app to
+*Check* instead of *Install*, and update it right after the image.
 
 ### Machine ID and saved credentials
 
@@ -229,16 +268,31 @@ home as the runtime's. Orca sees a new agent on its next check, without a restar
 
 ### Versions and updates
 
+Who updates Claude Code and Codex today, and how each one is turned off (checked on v1.4.329 and in
+the agents' own installers):
+
+| Updater | Claude Code | Codex | How to turn it off |
+| --- | --- | --- | --- |
+| Orca (*Settings → Agents → Auto-update*, on by default: it installs updates while the agent is idle; its check listed both, tested) | Yes | Yes | Switch it to reminders in the desktop app |
+| The agent itself | Claude Code's own auto-updater | The standalone Codex install updates itself only when installed from the `latest` channel (its installer writes `auto-update-version` only then) | Claude Code: `DISABLE_AUTOUPDATER=1` (and `DISABLE_UPDATES=1` for `claude update`), in the image's environment as today; Codex: install a given version (`install.sh --release <version>`) |
+
+Both official installers take a version (`install.sh <version>` for Claude Code, `--release
+<version>` for Codex), so a pinned version is possible without a catalog of our own. OpenCode,
+Gemini CLI and Mistral Vibe are not in Orca's update check; OpenCode updates itself.
+
 | Option | For | Against |
 | --- | --- | --- |
-| **A. Each agent's official installer, then its own updates and Orca's** (recommended) | What Orca itself does; Claude Code and Codex updated by Orca while idle, OpenCode by itself; nothing to maintain in this repository | The factory no longer pins agents by SHA-256 |
-| B. A catalog in the image, each agent pinned by version and SHA-256, installed by the console | Today's supply-chain check | A pull request per agent release, five agents; it fights Orca's and the agents' own updaters, which must then be turned off |
+| **A. Pinned, like Orca**: Orca's agent auto-update on reminders, the agents' own updaters off, each agent installed at a version the console records; an upgrade is a click in the console (or a new version in its list) | The same rule as Orca: nothing changes by itself; a bad release does not reach the agents unnoticed | New models can need a newer Claude Code or Codex (Orca says so in the model list); security fixes wait for the click; Orca's update reminders keep showing |
+| B. Automatic | Always the latest, nothing to do; what Orca does by default | An agent can change under a running factory; no version is recorded |
 
-**Recommendation: A**. The image no longer ships any agent, so there is nothing to pin in it; the
-console shows each version, and Orca's *Settings → Agents → Auto-update* switches Claude Code and
-Codex to reminders if the owner prefers. The forge CLIs (gh, glab, tea) stay pinned by version and
-SHA-256: they are few, rarely updated, and the console installs them from a catalog in the image
-([git](#git-accounts)).
+In both, the version is the agent's official release, not pinned by SHA-256 in this repository: a
+catalog with checksums for five agents released weekly (or daily) would be a pull request each
+time. The forge CLIs (gh, glab, tea) do stay pinned by version and SHA-256: they are few, rarely
+updated, and the console installs them from a catalog in the image ([git](#git-accounts)).
+
+**Question for the owner**: A or B for Claude Code and Codex? Recommended: **A**, for the same
+reason as Orca, with the console showing when a newer version is out. OpenCode, Gemini CLI and
+Mistral Vibe follow the same answer where their installers allow it (to check in the agents issue).
 
 **In the backup**: the agents are in the home, so the nightly backup holds them (about 2 GB for all
 five, deduplicated by restic from one night to the next). Their programs can be left out
@@ -376,7 +430,11 @@ In this order, once the new images are published:
    worktrees stay (the same profile path, `~/.config/orca`).
 3. **Machine ID**: the entrypoint finds the ID copied in step 1 and keeps it, so Orca's saved
    credentials keep opening.
-4. **Orca updates**: turn *Update automatically* off for the server in the desktop app.
+4. **Orca updates**: in the desktop app, *Settings → General → Updates*, select the server and turn
+   *Update <server> automatically* off; check it is still off after the next restart. Today's image
+   does not update itself (Orca does not update an extracted AppImage), so the server is exactly at
+   the image's version; check `orca-ide --version` in a terminal. With the owner's answer on agents
+   (A), also switch *Settings → Agents → Auto-update* to reminders.
 5. **Agents**: Claude Code was the image's (`/usr/local/bin/claude`); it is gone. Its login stays in
    `~/.claude`. Install it from the desktop app (*Set up*) or the console; if a newer one was already
    put in `~/.local/bin`, it keeps working. Install the other agents wanted.
@@ -390,7 +448,11 @@ In this order, once the new images are published:
 
 Rollback: the previous factory release as a whole (its chart and its image tag, with the instance's
 previous values: the old chart's runtime Ingress and public address come back with it); the home is
-compatible both ways (the agents installed in the home are then found before the image's).
+compatible both ways (the agents installed in the home are then found before the image's). The same
+holds for an Orca upgrade that goes wrong: the previous image's tag brings the previous Orca back,
+unless something in `.orca-remote/` is newer (an update someone clicked), which Orca then keeps
+booting: check `orca-ide --version` after a rollback. Orca's state in the home is not migrated back:
+roll back soon, or from the nightly backup ([restore](dev.md#restore)).
 
 ## Implementation issues
 
@@ -400,10 +462,13 @@ Proposed split, each one pull request, in this order:
    independent, can ship first with today's image.
 2. **feat(images): the Orca Server image** (the light image and `orca-dev`, the tarball pinned by
    version and SHA-256, `bump.sh`, the machine ID on the volume, no agents or CLIs, the smoke test
-   without a desktop library); the chart without the runtime's Ingress, `publicAddress` and
-   `shmSize`; `docs/dev.md` and the migration runbook. Closes cro-magnon#144 as moot.
+   without a desktop library, checking the version it serves is the pinned one); the chart without
+   the runtime's Ingress, `publicAddress` and `shmSize`; `docs/dev.md` (Orca's version pinned by
+   the image, *Update <server> automatically* off, the desktop app at another version) and the
+   migration runbook. Closes cro-magnon#144 as moot.
 3. **feat(console): the agents page** (install, update, remove; Node.js for Gemini CLI; versions
-   and sign-in status).
+   and sign-in status; with answer A, each agent installed at a recorded version, its own updater
+   off, and *Update* to a newer version, the Orca server's update setting shown).
 4. **feat(console): git accounts and forge CLIs** (the pinned catalog of gh, glab and tea,
    `orca-git-credential` and its rules, the tea wrapper running the tea installed in the home, device flows for GitHub and GitLab, tokens for Gitea and
    Forgejo, commit authors; tested without a cluster, with git and fake helpers).
@@ -502,11 +567,19 @@ reads `/etc/machine-id`.
 sign-in) stored the server under `~/.config/orca/mcp-servers` and `orca-ide mcp list` listed it;
 `https://mcp.example.com/mcp` was refused ("Can't reach this app").
 
-**Orca's updates** (v1.4.327, an older release, to have something to update to):
+**Orca's updates**:
 
-| Start | `updater.getStatus` after `updater.check` |
+| Version, start | Result |
 | --- | --- |
-| `orca-ide serve` | `installMode: unsupported-headless-serve`, `automatic: false`, `manual-service-update-required` |
-| `orca-ide serve --supervise` | `installMode: supervised-headless-serve`, `automatic: true`; the pairing link is hidden ("this supervised server is not writing to a terminal") |
+| v1.4.327 (an older release), `orca-ide serve` | `updater.getStatus`: `installMode: unsupported-headless-serve`, `automatic: false`, `manual-service-update-required` |
+| v1.4.327, `orca-ide serve --supervise` | `installMode: supervised-headless-serve`, `automatic: true`; the pairing link is hidden ("this supervised server is not writing to a terminal"); v1.4.327 has no `serverAutomaticUpdates` setting |
+| v1.4.329, `orca-ide serve` (no `--supervise`) | `installMode: supervised-headless-serve`, `automatic: true`, `reason: available` |
+| v1.4.329, `settings.get` on a new profile | `serverAutomaticUpdates: true` |
+| v1.4.329, `settings.update {"serverAutomaticUpdates": false}`, server stopped and started again | `settings.get`: `serverAutomaticUpdates: false`; `updater.getStatus`: `state: idle` |
+
+No release newer than v1.4.329 existed, so an update being refused with the setting off could not
+be observed; that it gates installs is read in the server's code (its update schedule installs only
+while `serverAutomaticUpdates` is on). Claude Code's and Codex's installers were read for their
+version arguments (`install.sh [stable|latest|VERSION]`, `install.sh --release VERSION`).
 
 Every test server, its terminal daemon and its home were removed afterwards.

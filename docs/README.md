@@ -37,7 +37,8 @@ content: documentation specific to one installation lives in the private infra r
   its nightly backup and restore; how to turn it on.
 - [Design: a light Orca Server image](orca-server-image.md): Dev's image on Orca's server-only
   package, without the browser client; agents, git accounts and forge CLIs à la carte from the
-  console, MCP servers in Orca's own settings (**Proposed**, cro-magnon#145), with what was tested.
+  console, MCP servers in Orca's own settings (cro-magnon#145; Orca's version pinned by the
+  image is **Decided**, the rest **Proposed**), with what was tested.
 - [Agent gateway](agent-gateway.md): `agent-gateway`, agentgateway in front of the factory's MCP
   servers: agents identified by their ServiceAccount token, every tool denied until an access rule
   allows it, every call logged; its version and how to bump it, how to turn it on.
