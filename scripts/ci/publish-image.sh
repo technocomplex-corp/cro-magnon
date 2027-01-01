@@ -92,7 +92,8 @@ id_token_url=$oidc/$token_path
 # The images: the default target, named after DIR, then each target of DIR/TARGETS.
 images=("$name:")
 if [ -f "$dir/TARGETS" ]; then
-  while read -r target _; do
+  # `|| [ -n ... ]`: a last line without its newline is read too.
+  while read -r target _ || [ -n "${target:-}" ]; do
     case $target in '' | '#'*) continue ;; esac
     [[ $target =~ ^[a-z0-9][a-z0-9._-]*$ ]] || fail "$dir/TARGETS: '$target' is not an image name"
     images+=("$target:$target")

@@ -68,6 +68,7 @@ RUN set -eux; \
     grep -qx "orca ${ORCA_VERSION#v}" /opt/orca-server/VERSION \
       || { echo "FATAL: the tarball is not Orca ${ORCA_VERSION}: $(head -1 /opt/orca-server/VERSION)" >&2; exit 1; }; \
     grep -q 'MIT License' /opt/orca-server/LICENSE; \
+    test -s /opt/orca-server/runtimes/NODE-LICENSE; \
     printf '%s\n' "${ORCA_VERSION}" > /opt/orca-server/PINNED_VERSION; \
     chmod -R a+rX,go-w /opt/orca-server; \
     rm -rf /tmp/orca-server.tar.gz /tmp/unpack
@@ -208,8 +209,10 @@ RUN chmod 0755 /usr/local/bin/orca-entrypoint /usr/local/bin/orca-healthcheck \
  # The persistent ~/.gitconfig is never touched.
  && printf '[include]\n\tpath = /run/orca-forge/gitconfig\n' > /etc/gitconfig \
  # `orca-ide`, deliberately not `orca` (upstream reserves the bare name for the GNOME screen
- # reader), is the tarball's launcher, on the PATH.
- && [ "$(orca-ide --version)" = "$(sed 's/^v//' /opt/orca-server/PINNED_VERSION)" ]
+ # reader), is the tarball's launcher, on the PATH. Checked with a throwaway HOME, so that nothing
+ # of root's lands in the image's home.
+ && [ "$(HOME=/tmp/orca-version orca-ide --version)" = "$(sed 's/^v//' /opt/orca-server/PINNED_VERSION)" ] \
+ && rm -rf /tmp/orca-version
 
 USER ${ORCA_USER}
 WORKDIR ${ORCA_HOME}

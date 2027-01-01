@@ -147,7 +147,8 @@ if publish env FORGE_URL=https://forge.example.com/sub >"$work/out" 2>&1; then f
 [ ! -s "$work/log" ] || fail "a request was made without an audience, a token or a valid FORGE_URL"
 # A TARGETS file: the default target as images/tool, then each target under its own name, smoke
 # tested with its target; one already published is left as it is, the others still published.
-printf '# more targets\ntool-extra\n' >"$work/repo/images/tool/TARGETS"
+# Its last line without a newline: read too.
+printf '# more targets\ntool-extra' >"$work/repo/images/tool/TARGETS"
 printf '#!/bin/sh\necho "smoke $*" >>"%s/log"\n' "$work" >"$work/repo/images/tool/smoke-test.sh"
 chmod +x "$work/repo/images/tool/smoke-test.sh"
 : >"$work/log"

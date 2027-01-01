@@ -488,8 +488,9 @@ order, with the factory release that publishes `orca` and `orca-dev`:
    Updates*, select the server, turn *Update <server> automatically* off. Restart Dev
    (`kubectl -n dev rollout restart deployment dev`), then check the setting is still off, the
    running version is the image's (`orca-ide status --json | jq -r .result.runtime.appVersion` in
-   an Orca terminal, or *Settings → Remote hosts*), and `~/.config/orca/.orca-remote/` does not
-   exist ([Orca's version](#orcas-version)). Check *Settings → Agents → Auto-update* is still on
+   an Orca terminal, or *Settings → Remote hosts*), `command -v orca-ide` is
+   `/opt/orca-server/bin/orca-ide` (no copy of the former image's left in `~/.local/bin`), and
+   `~/.config/orca/.orca-remote/` does not exist ([Orca's version](#orcas-version)). Check *Settings → Agents → Auto-update* is still on
    reminders.
 5. **Agents**: the image's Claude Code (`/usr/local/bin/claude`) is gone; the one installed in step
    1 takes over, with its login in `~/.claude`. Check the console's *Agents* card lists every agent

@@ -62,6 +62,13 @@ done
 # random ID, when it is missing; the migration from the AppImage image copies the old one there
 # first (docs/dev.md#migration-to-the-orca-server-image).
 machine_id_file="$(readlink /etc/machine-id 2>/dev/null || true)"
+case "$machine_id_file" in
+  '' | "${HOME%/}"/*) : ;;
+  *)
+    log "WARNING: /etc/machine-id links to ${machine_id_file}, outside the home ${HOME}: the home is not"
+    log "         the image's (set home.path to it), and the machine ID, with Orca's saved credentials,"
+    log "         is lost with this container." ;;
+esac
 if [ -n "$machine_id_file" ]; then
   if [ ! -s "$machine_id_file" ]; then
     mkdir -p "$(dirname "$machine_id_file")" 2>/dev/null || true
